@@ -303,12 +303,30 @@ En el run aparece **Permisos de opencode**:
 - Permitir siempre
 - Rechazar
 
-El run queda esperando hasta que decidas.
+El run queda esperando hasta que decidas. Si el proyecto tiene alertas de
+Telegram activas, también llega un mensaje con el pedido y podés responder:
+
+```text
+/permitir <run> <request> once
+/permitir <run> <request> always
+/permitir <run> <request> reject
+```
 
 ### Aprobación por paso
 
 En el paso se puede marcar **Pedir aprobación humana antes de ejecutar**.
 El run queda en **Esperando aprobación** hasta que lo apruebes.
+
+Si el proyecto tiene alertas de Telegram, llega el aviso con:
+
+```text
+/aprobar <run> <step>
+/rechazar <run> <step>
+```
+
+El check del paso es lo que activa el gate; el título del paso no alcanza. Los
+pasos que crea el asistente con un gate de aprobación ahora se guardan con
+`approval: true`.
 
 ### Secretos
 
@@ -375,6 +393,12 @@ segundo plano.
 Navegar, recargar o cerrar la pestaña no corta el turno. Un reinicio del daemon
 (`systemctl --user restart nexusd`) sí corta el turno en curso.
 
+### Alertas de avance
+
+En Proyecto → **Alertas** podés activar **Avisar el avance de cada paso**. El
+bot manda el paso que empieza y el detalle si falla. El aviso final sigue
+saliendo con el resultado del run.
+
 ### Telegram
 
 Página global **Telegram**:
@@ -431,6 +455,17 @@ Pendiente: cron, polling, llamada API y eventos.
   secretos.
 - Borrar una tarea borra sus runs y sesiones, no el plan.
 - Borrar un plan borra todos sus runs, sesiones y análisis.
+
+### Reintentar un run
+
+Si un run falla o se cancela, la cabecera muestra **Reintentar** y cada paso
+fallido o pendiente muestra **Reintentar desde este paso**.
+
+- Se conservan los pasos anteriores y su salida.
+- El paso elegido y los siguientes vuelven a pendiente.
+- El runner arranca desde ese paso, sin repetir los anteriores.
+- Si el paso anterior falló pero elegís uno posterior, se usa la última salida
+  completada como contexto.
 
 ### Análisis de un run
 
@@ -572,6 +607,17 @@ versiona `data/`, `bin/`, `dist/` ni `web/dist/`, así que no se suben bases,
 secretos, tokens ni binarios compilados.
 
 ## 9. Troubleshooting
+
+### NetworkError o conexión perdida
+
+Si el daemon se reinicia mientras mirás un run, la UI muestra **Conexión
+perdida con Nexus. Reintentando…** y sigue consultando. Cuando vuelve, se
+reconecta sola. También podés usar **Reintentar ahora**.
+
+Si el run quedó cancelado o fallido por el reinicio, usá **Reintentar** en la
+cabecera o **Reintentar desde este paso**. Los turnos del asistente en segundo
+plano también sobreviven a la navegación, pero un reinicio del daemon corta el
+turno en curso.
 
 ### 401 Unauthorized
 

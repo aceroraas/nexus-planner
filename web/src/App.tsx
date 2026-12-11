@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { ChatCircleDots, FolderPlus, Hexagon, Key, Plugs, Plus, Sparkle, X } from '@phosphor-icons/react'
 import { api } from './api'
+import { friendlyError } from './errors'
 import { newClientId } from './client'
 import type { AssistantMessage, OpenCodeProject, OpencodeStatus, Project } from './types'
 import { Modal } from './components/Ui'
@@ -38,7 +39,7 @@ export function App() {
       setProjects(list.data)
       setStatus(oc)
     } catch (err) {
-      setError((err as Error).message)
+      setError(friendlyError(err))
     } finally {
       setLoaded(true)
     }

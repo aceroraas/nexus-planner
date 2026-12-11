@@ -597,6 +597,7 @@ function TelegramAlertsPanel({
           {check('notify_success', 'Avisar runs completados')}
           {check('notify_failure', 'Avisar runs fallidos')}
           {check('notify_approval', 'Avisar aprobaciones pendientes')}
+          {check('notify_progress', 'Avisar el avance de cada paso')}
         </div>
         <div className="form-actions">
           <button className="btn btn-accent" onClick={() => void save()} disabled={busy}>

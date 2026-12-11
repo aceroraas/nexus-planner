@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowLeft,
+  ArrowsClockwise,
   Clock,
   PaperPlaneTilt,
   Sparkle,
@@ -20,6 +21,7 @@ import { Track } from '../components/Track'
 import { ErrorBox, Spinner, StatusPill } from '../components/Ui'
 import { ChatMessage } from '../components/Chat'
 import { runLabel } from './ProjectPage'
+import { friendlyError } from '../errors'
 
 export function RunPage() {
   const { id = '' } = useParams()
@@ -37,25 +39,29 @@ export function RunPage() {
   const [messagesError, setMessagesError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [connectionLost, setConnectionLost] = useState(false)
+
+  const load = async (silent = false) => {
+    if (!silent) setLoading(true)
+    try {
+      const r = await api.run(id)
+      setRun(r)
+      setError(null)
+      setConnectionLost(false)
+      void api.runChat(r.id).then((chat) => setRunMessages(chat.data)).catch(() => undefined)
+      if (!plan) setPlan(await api.plan(r.plan_id))
+      const running = r.steps.find((step) => step.status === 'running')
+      setSelected((prev) => prev || running?.id || r.steps[0]?.id || '')
+    } catch (err) {
+      setError(friendlyError(err))
+      setConnectionLost(true)
+    } finally {
+      if (!silent) setLoading(false)
+    }
+  }
 
   useEffect(() => {
-    let active = true
-    void (async () => {
-      try {
-        const r = await api.run(id)
-        if (!active) return
-        setRun(r)
-        void api.runChat(r.id).then((chat) => setRunMessages(chat.data)).catch(() => undefined)
-        setPlan(await api.plan(r.plan_id))
-        const running = r.steps.find((step) => step.status === 'running')
-        setSelected(running?.id ?? r.steps[0]?.id ?? '')
-      } catch (err) {
-        setError((err as Error).message)
-      } finally {
-        if (active) setLoading(false)
-      }
-    })()
-    return () => { active = false }
+    void load()
   }, [id])
 
   useEffect(() => {
@@ -63,12 +69,13 @@ export function RunPage() {
     const timer = window.setInterval(() => {
       void api.run(id).then((next) => {
         setRun(next)
+        setConnectionLost(false)
         const running = next.steps.find((step) => step.status === 'running')
         if (running) setSelected((prev) => {
           const current = next.steps.find((s) => s.id === prev)
           return current?.status === 'running' ? prev : running.id
         })
-      }).catch(() => undefined)
+      }).catch(() => setConnectionLost(true))
     }, 1200)
     return () => window.clearInterval(timer)
   }, [id, run])
@@ -85,7 +92,7 @@ export function RunPage() {
 
   const replyPermission = async (request: PermissionRequest, decision: 'once' | 'always' | 'reject') => {
     if (!run) return
-    await api.replyRunPermission(run.id, request.id, decision).catch((err) => setChatError((err as Error).message))
+    await api.replyRunPermission(run.id, request.id, decision).catch((err) => setChatError(friendlyError(err)))
     setPermissions((prev) => prev.filter((item) => item.id !== request.id))
   }
 
@@ -113,7 +120,7 @@ export function RunPage() {
       }, 2500)
     } catch (err) {
       setAnalyzing(false)
-      setChatError((err as Error).message)
+      setChatError(friendlyError(err))
     }
   }
 
@@ -130,7 +137,7 @@ export function RunPage() {
       setChatText('')
       setRunMessages((prev) => [...prev, result.user, result.reply])
     } catch (err) {
-      setChatError((err as Error).message)
+      setChatError(friendlyError(err))
     } finally {
       setChatSending(false)
     }
@@ -157,7 +164,7 @@ export function RunPage() {
         setMessages(result.data)
         setMessagesError(null)
       } catch (err) {
-        if (active) setMessagesError((err as Error).message)
+        if (active) setMessagesError(friendlyError(err))
       }
     }
     void load()
@@ -183,12 +190,42 @@ export function RunPage() {
 
   const cancel = async () => {
     if (!run || !window.confirm('¿Cancelar este run?')) return
-    await api.cancelRun(run.id).catch(() => undefined)
-    setRun(await api.run(run.id))
+    try {
+      await api.cancelRun(run.id)
+      setRun(await api.run(run.id))
+    } catch (err) {
+      setError(friendlyError(err))
+    }
+  }
+
+  const retry = async (stepId?: string) => {
+    if (!run) return
+    const step = stepId ? run.steps.find((item) => item.id === stepId) : undefined
+    const label = step ? `«${step.title}»` : 'el primer paso fallido'
+    if (!window.confirm(`¿Reintentar desde ${label}? Los pasos anteriores se conservan.`)) return
+    try {
+      const next = await api.retryRun(run.id, stepId)
+      setRun(next)
+      setError(null)
+      setConnectionLost(false)
+      setChatError(null)
+      setSelected(stepId ?? '')
+    } catch (err) {
+      setError(friendlyError(err))
+    }
   }
 
   if (loading) return <Spinner label="Cargando run…" />
-  if (!run) return <ErrorBox error={error ?? 'Run no encontrado'} />
+  if (!run) {
+    return (
+      <div className="page">
+        <ErrorBox error={error ?? 'Run no encontrado'} />
+        <div className="head-actions">
+          <button className="btn btn-accent" onClick={() => void load()}>Reintentar conexión</button>
+        </div>
+      </div>
+    )
+  }
 
   const done = run.steps.filter((step) => step.status === 'completed').length
 
@@ -210,6 +247,11 @@ export function RunPage() {
           </div>
         </div>
         <div className="head-actions">
+          {(run.status === 'failed' || run.status === 'canceled') && (
+            <button className="btn btn-accent" onClick={() => void retry()}>
+              <ArrowsClockwise size={15} /> Reintentar
+            </button>
+          )}
           {(run.status === 'running' || run.status === 'queued' || run.status === 'waiting_approval') && (
             <button className="btn btn-ghost danger" onClick={() => void cancel()}>
               <Stop size={15} weight="fill" /> Cancelar
@@ -226,6 +268,12 @@ export function RunPage() {
       </header>
 
       <ErrorBox error={error} />
+      {connectionLost && (
+        <div className="error-box">
+          <Warning size={16} /> Conexión perdida con Nexus. Reintentando…
+          <button className="btn btn-ghost" onClick={() => void load(true)}>Reintentar ahora</button>
+        </div>
+      )}
 
       {permissions.length > 0 && (
         <section className="panel permission-panel">
@@ -272,7 +320,7 @@ export function RunPage() {
         </div>
       </section>
 
-      {current && <StepDetail step={current} runID={run.id} onCite={() => cite(`Sobre el paso «${current.title}»:`)} onChanged={async () => setRun(await api.run(run.id))} />}
+      {current && <StepDetail step={current} runID={run.id} canRetry={run.status === 'failed' || run.status === 'canceled'} onRetry={() => void retry(current.id)} onCite={() => cite(`Sobre el paso «${current.title}»:`)} onChanged={async () => setRun(await api.run(run.id))} />}
       {current?.session_id && <Transcript messages={messages} error={messagesError} running={current.status === 'running'} />}
 
       <section className="panel">
@@ -370,11 +418,15 @@ export function RunPage() {
 function StepDetail({
   step,
   runID,
+  canRetry,
+  onRetry,
   onCite,
   onChanged,
 }: {
   step: RunStep
   runID: string
+  canRetry: boolean
+  onRetry: () => void
   onCite: () => void
   onChanged: () => Promise<void>
 }) {
@@ -409,6 +461,11 @@ function StepDetail({
       )}
       <div className="step-cite-row">
         <button className="btn btn-ghost" onClick={onCite}>Citar este paso en el chat</button>
+        {canRetry && (step.status === 'failed' || step.status === 'pending') && (
+          <button className="btn btn-accent" onClick={onRetry}>
+            <ArrowsClockwise size={14} /> Reintentar desde este paso
+          </button>
+        )}
       </div>
       <div className="detail-grid">
         <div>

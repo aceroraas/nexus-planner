@@ -289,4 +289,5 @@ export type ProjectTelegram = {
   notify_success: boolean
   notify_failure: boolean
   notify_approval: boolean
+  notify_progress: boolean
 }

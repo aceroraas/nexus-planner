@@ -35,14 +35,17 @@ type Runner struct {
 	defaultModel string
 	stepTimeout  time.Duration
 
-	mu         sync.Mutex
-	cancels    map[string]context.CancelFunc
-	approvals  map[string]chan bool
-	notify     func(ctx context.Context, projectID, runID, stepID, title string)
-	onComplete func(ctx context.Context, runID string)
-	onFinished func(ctx context.Context, projectID, runID, title, status, detail string)
-	vault      *vault.Vault
-	dataDir    string
+	mu           sync.Mutex
+	cancels      map[string]context.CancelFunc
+	startAt      map[string]int
+	approvals    map[string]chan bool
+	notify       func(ctx context.Context, projectID, runID, stepID, title string)
+	onStep       func(ctx context.Context, projectID, runID, runTitle, stepTitle string, position, total int, status, detail string)
+	onPermission func(ctx context.Context, projectID, runID, stepID, stepTitle string, req opencode.PermissionRequest)
+	onComplete   func(ctx context.Context, runID string)
+	onFinished   func(ctx context.Context, projectID, runID, title, status, detail string)
+	vault        *vault.Vault
+	dataDir      string
 }
 
 func New(store *planner.Store, oc OpenCode, defaultModel string, stepTimeout time.Duration, logger *slog.Logger) *Runner {
@@ -59,25 +62,51 @@ func New(store *planner.Store, oc OpenCode, defaultModel string, stepTimeout tim
 		defaultModel: defaultModel,
 		stepTimeout:  stepTimeout,
 		cancels:      make(map[string]context.CancelFunc),
+		startAt:      make(map[string]int),
 		approvals:    make(map[string]chan bool),
 	}
 }
 
 // Start launches the run in the background and returns at once.
 func (r *Runner) Start(parent context.Context, runID string) {
+	r.StartAt(parent, runID, 0)
+}
+
+// StartAt launches a run from a specific step position. Completed or failed
+// steps before startAt are kept in the history but not executed again.
+func (r *Runner) StartAt(parent context.Context, runID string, startAt int) {
 	ctx, cancel := context.WithCancel(parent)
 	r.mu.Lock()
+	if _, exists := r.cancels[runID]; exists {
+		r.mu.Unlock()
+		cancel()
+		r.logger.Warn("run.already_running", "run", runID)
+		return
+	}
+	if startAt < 0 {
+		startAt = 0
+	}
 	r.cancels[runID] = cancel
+	r.startAt[runID] = startAt
 	r.mu.Unlock()
 	go func() {
 		defer func() {
 			r.mu.Lock()
 			delete(r.cancels, runID)
+			delete(r.startAt, runID)
 			r.mu.Unlock()
 			cancel()
 		}()
 		r.execute(ctx, runID)
 	}()
+}
+
+// Running reports whether the process currently owns a live run.
+func (r *Runner) Running(runID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.cancels[runID]
+	return ok
 }
 
 // SetOnFinished wires the run-finished notification (Telegram alerts, etc.).
@@ -90,6 +119,16 @@ func (r *Runner) SetOnFinished(fn func(ctx context.Context, projectID, runID, ti
 func (r *Runner) SetSecrets(v *vault.Vault, dataDir string) {
 	r.vault = v
 	r.dataDir = dataDir
+}
+
+// SetOnStep wires step progress notifications (Telegram, chat, etc.).
+func (r *Runner) SetOnStep(fn func(ctx context.Context, projectID, runID, runTitle, stepTitle string, position, total int, status, detail string)) {
+	r.onStep = fn
+}
+
+// SetOnPermission wires tool-level permission notifications (Telegram, chat).
+func (r *Runner) SetOnPermission(fn func(ctx context.Context, projectID, runID, stepID, stepTitle string, req opencode.PermissionRequest)) {
+	r.onPermission = fn
 }
 
 // SetOnComplete wires the post-run analysis (assistant suggestions).
@@ -137,6 +176,10 @@ func (r *Runner) Stop() {
 }
 
 func (r *Runner) execute(ctx context.Context, runID string) {
+	r.mu.Lock()
+	startAt := r.startAt[runID]
+	delete(r.startAt, runID)
+	r.mu.Unlock()
 	run, err := r.store.GetRun(ctx, runID)
 	if err != nil {
 		r.logger.Error("run.load", "run", runID, "err", err)
@@ -163,6 +206,16 @@ func (r *Runner) execute(ctx context.Context, runID string) {
 	var failure string
 	for i := range run.Steps {
 		rs := &run.Steps[i]
+		if i < startAt {
+			if rs.Output != "" {
+				lastOutput = rs.Output
+			}
+			continue
+		}
+		if rs.Status == planner.StepCompleted {
+			lastOutput = rs.Output
+			continue
+		}
 		if ctx.Err() != nil {
 			r.finishStepCanceled(ctx, rs)
 			failure = "cancelado"
@@ -172,6 +225,7 @@ func (r *Runner) execute(ctx context.Context, runID string) {
 		now := time.Now().UTC()
 		rs.StartedAt = &now
 		_ = r.store.UpdateRunStep(ctx, *rs)
+		r.emitStep(plan.ProjectID, run.ID, run.Title, rs.Title, i+1, len(run.Steps), "running", "")
 
 		dir, derr := resolveDir(project.Path, rs.Directory)
 		if derr != nil {
@@ -257,9 +311,7 @@ func (r *Runner) execute(ctx context.Context, runID string) {
 			break
 		}
 
-		waitCtx, cancel := context.WithTimeout(ctx, r.stepTimeout)
-		werr := r.oc.Wait(waitCtx, session.ID)
-		cancel()
+		werr := r.waitStep(ctx, session.ID, project.Path, plan.ProjectID, run.ID, rs.ID, rs.Title)
 		cleanup()
 		if ctx.Err() != nil {
 			r.finishStepCanceled(ctx, rs)
@@ -322,12 +374,72 @@ func (r *Runner) execute(ctx context.Context, runID string) {
 		}
 	}
 	_ = r.store.FinishRun(context.Background(), runID, status, failure)
+	if status == planner.RunFailed {
+		for i := range run.Steps {
+			if run.Steps[i].Status == planner.StepFailed {
+				r.emitStep(plan.ProjectID, run.ID, run.Title, run.Steps[i].Title, i+1, len(run.Steps), "failed", run.Steps[i].Error)
+				break
+			}
+		}
+	}
 	if r.onComplete != nil && status != planner.RunCanceled {
 		go r.onComplete(context.Background(), runID)
 	}
 	if r.onFinished != nil && status != planner.RunCanceled {
 		go r.onFinished(context.Background(), plan.ProjectID, runID, run.Title, status, failure)
 	}
+}
+
+type permissionLister interface {
+	Permissions(context.Context, string) ([]opencode.PermissionRequest, error)
+}
+
+// waitStep waits for opencode and, while waiting, polls pending tool
+// permissions so the person can be warned in Telegram even if the web UI is
+// closed. Clients without the permission API just fall back to Wait.
+func (r *Runner) waitStep(ctx context.Context, sessionID, directory, projectID, runID, stepID, stepTitle string) error {
+	lister, ok := r.oc.(permissionLister)
+	if !ok {
+		waitCtx, cancel := context.WithTimeout(ctx, r.stepTimeout)
+		defer cancel()
+		return r.oc.Wait(waitCtx, sessionID)
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, r.stepTimeout)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- r.oc.Wait(waitCtx, sessionID) }()
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	seen := map[string]bool{}
+	for {
+		select {
+		case err := <-done:
+			return err
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+			items, err := lister.Permissions(ctx, directory)
+			if err != nil {
+				continue
+			}
+			for _, item := range items {
+				if item.SessionID != sessionID || seen[item.ID] {
+					continue
+				}
+				seen[item.ID] = true
+				if r.onPermission != nil {
+					go r.onPermission(context.Background(), projectID, runID, stepID, stepTitle, item)
+				}
+			}
+		}
+	}
+}
+
+func (r *Runner) emitStep(projectID, runID, runTitle, stepTitle string, position, total int, status, detail string) {
+	if r.onStep == nil {
+		return
+	}
+	go r.onStep(context.Background(), projectID, runID, runTitle, stepTitle, position, total, status, detail)
 }
 
 func (r *Runner) failStep(rs *planner.RunStep, err error) {

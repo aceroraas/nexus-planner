@@ -121,3 +121,72 @@ func TestClearGlobalAssistantMessages(t *testing.T) {
 		t.Fatalf("messages = %+v", items)
 	}
 }
+
+func TestRetryRunFromResetsOnlyTheChosenTail(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer store.Close()
+
+	project, err := store.CreateProject(ctx, Project{Name: "Demo", Path: "/tmp/demo", Description: "test"})
+	if err != nil {
+		t.Fatalf("project: %v", err)
+	}
+	plan, err := store.CreatePlan(ctx, Plan{
+		ProjectID: project.ID, Name: "Plan", Enabled: true,
+		Steps: []Step{
+			{Stage: "Uno", Title: "Primero", Prompt: "uno"},
+			{Stage: "Dos", Title: "Segundo", Prompt: "dos"},
+			{Stage: "Tres", Title: "Tercero", Prompt: "tres"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("plan: %v", err)
+	}
+	run, err := store.CreateRun(ctx, plan.ID, "", "manual")
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	run.Status = RunFailed
+	run.Error = "falló"
+	if err := store.UpdateRun(ctx, run); err != nil {
+		t.Fatalf("update run: %v", err)
+	}
+	steps, err := store.ListRunSteps(ctx, run.ID)
+	if err != nil {
+		t.Fatalf("steps: %v", err)
+	}
+	steps[0].Status = StepCompleted
+	steps[0].Output = "hecho"
+	steps[1].Status = StepFailed
+	steps[1].Error = "boom"
+	steps[2].Status = StepPending
+	for _, step := range steps {
+		if err := store.UpdateRunStep(ctx, step); err != nil {
+			t.Fatalf("update step: %v", err)
+		}
+	}
+
+	retried, start, err := store.RetryRunFrom(ctx, run.ID, "")
+	if err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if start != 1 {
+		t.Fatalf("start = %d, quiero 1", start)
+	}
+	if retried.Status != RunQueued {
+		t.Fatalf("status = %q, quiero %q", retried.Status, RunQueued)
+	}
+	if retried.Steps[0].Status != StepCompleted || retried.Steps[0].Output != "hecho" {
+		t.Fatalf("step 0 changed: %+v", retried.Steps[0])
+	}
+	if retried.Steps[1].Status != StepPending || retried.Steps[1].Error != "" {
+		t.Fatalf("step 1 not reset: %+v", retried.Steps[1])
+	}
+	if retried.Steps[2].Status != StepPending {
+		t.Fatalf("step 2 not reset: %+v", retried.Steps[2])
+	}
+
+}

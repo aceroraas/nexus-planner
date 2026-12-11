@@ -1,0 +1,59 @@
+// Package permissions resolves tool-level opencode permission requests for a
+// run. The web UI and Telegram both use the same validation path.
+package permissions
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"nexus/internal/opencode"
+	"nexus/internal/planner"
+)
+
+type Service struct {
+	store *planner.Store
+	oc    *opencode.Client
+}
+
+func New(store *planner.Store, oc *opencode.Client) *Service {
+	return &Service{store: store, oc: oc}
+}
+
+func (s *Service) ReplyPermission(ctx context.Context, runID, requestID, decision string) error {
+	if s.oc == nil {
+		return fmt.Errorf("opencode no está disponible")
+	}
+	decision = strings.TrimSpace(decision)
+	if decision != "once" && decision != "always" && decision != "reject" {
+		return fmt.Errorf("decisión inválida: usá once, always o reject")
+	}
+	run, err := s.store.GetRun(ctx, runID)
+	if err != nil {
+		return err
+	}
+	plan, err := s.store.GetPlan(ctx, run.PlanID)
+	if err != nil {
+		return err
+	}
+	project, err := s.store.GetProject(ctx, plan.ProjectID)
+	if err != nil {
+		return err
+	}
+	sessions := map[string]bool{}
+	for _, step := range run.Steps {
+		if step.SessionID != "" {
+			sessions[step.SessionID] = true
+		}
+	}
+	items, err := s.oc.Permissions(ctx, project.Path)
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		if item.ID == requestID && sessions[item.SessionID] {
+			return s.oc.ReplyPermission(ctx, item.SessionID, item.ID, decision, "")
+		}
+	}
+	return fmt.Errorf("permiso no encontrado para esta ejecución")
+}

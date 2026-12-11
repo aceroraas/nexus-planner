@@ -200,3 +200,87 @@ func TestAssistantReadyHonorsPresence(t *testing.T) {
 		t.Fatalf("sent = %v", sent)
 	}
 }
+
+func TestNotifyRunStepHonorsProgress(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	defer store.Close()
+	if _, err := store.CreateTelegramChannel(ctx, planner.TelegramChannel{
+		Name: "Demo", Token: "test", ChatID: "777", Enabled: true,
+	}); err != nil {
+		t.Fatalf("channel: %v", err)
+	}
+	var mu sync.Mutex
+	sent := []string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/sendMessage") {
+			http.NotFound(w, r)
+			return
+		}
+		var body struct {
+			ChatID string `json:"chat_id"`
+			Text   string `json:"text"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		sent = append(sent, body.ChatID+":"+body.Text)
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	}))
+	defer srv.Close()
+
+	bot := New(store, fakeAssistant{}, fakeApprover{}, nil)
+	bot.SetBaseURL(srv.URL)
+	bot.NotifyRunStep(ctx, "project-1", "run-1", "Plan demo", "Paso uno", 1, 3, "running", "")
+	mu.Lock()
+	if len(sent) != 1 || !strings.Contains(sent[0], "Paso 1/3") || !strings.Contains(sent[0], "Paso uno") {
+		t.Fatalf("sent = %v", sent)
+	}
+	mu.Unlock()
+}
+
+func TestNotifyPermissionIncludesCommand(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	defer store.Close()
+	if _, err := store.CreateTelegramChannel(ctx, planner.TelegramChannel{
+		Name: "Demo", Token: "test", ChatID: "777", Enabled: true,
+	}); err != nil {
+		t.Fatalf("channel: %v", err)
+	}
+	var mu sync.Mutex
+	sent := []string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/sendMessage") {
+			http.NotFound(w, r)
+			return
+		}
+		var body struct {
+			ChatID string `json:"chat_id"`
+			Text   string `json:"text"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		sent = append(sent, body.ChatID+":"+body.Text)
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	}))
+	defer srv.Close()
+
+	bot := New(store, fakeAssistant{}, fakeApprover{}, nil)
+	bot.SetBaseURL(srv.URL)
+	bot.NotifyPermission(ctx, "project-1", "run-1", "step-1", "Paso uno", opencode.PermissionRequest{
+		ID: "req-1", Action: "shell", Resources: []string{"npm test"},
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	if len(sent) != 1 || !strings.Contains(sent[0], "/permitir run-1 req-1 once") {
+		t.Fatalf("sent = %v", sent)
+	}
+}

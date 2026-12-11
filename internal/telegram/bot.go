@@ -35,14 +35,19 @@ type PresenceChecker interface {
 	WebActive() bool
 }
 
+type PermissionApprover interface {
+	ReplyPermission(ctx context.Context, runID, requestID, decision string) error
+}
+
 type Bot struct {
-	store     *planner.Store
-	assistant Assistant
-	approver  Approver
-	presence  PresenceChecker
-	logger    *slog.Logger
-	baseURL   string
-	client    *http.Client
+	store       *planner.Store
+	assistant   Assistant
+	approver    Approver
+	presence    PresenceChecker
+	permissions PermissionApprover
+	logger      *slog.Logger
+	baseURL     string
+	client      *http.Client
 
 	mu      sync.Mutex
 	running map[string]context.CancelFunc
@@ -64,6 +69,31 @@ func New(store *planner.Store, assistant Assistant, approver Approver, logger *s
 func (b *Bot) SetBaseURL(u string) { b.baseURL = strings.TrimRight(u, "/") }
 
 func (b *Bot) SetPresence(p PresenceChecker) { b.presence = p }
+
+func (b *Bot) SetPermissioner(p PermissionApprover) { b.permissions = p }
+
+// NotifyPermission warns the project chat that opencode is waiting for a
+// tool-level decision. The person can answer with /permitir from Telegram.
+func (b *Bot) NotifyPermission(ctx context.Context, projectID, runID, stepID, stepTitle string, req opencode.PermissionRequest) {
+	token, chatID, settings, ok := b.alertTarget(ctx, projectID)
+	if !ok || !settings.NotifyApproval {
+		return
+	}
+	name := "proyecto"
+	if project, err := b.store.GetProject(ctx, projectID); err == nil {
+		name = project.Name
+	}
+	detail := strings.TrimSpace(req.Message)
+	if detail == "" {
+		detail = strings.Join(req.Resources, ", ")
+	}
+	if detail == "" {
+		detail = "sin detalle"
+	}
+	msg := fmt.Sprintf("Permiso pendiente en %s: %s\nAcción: %s\n%s\n\n/permitir %s %s once\n/permitir %s %s always\n/permitir %s %s reject",
+		name, stepTitle, req.Action, detail, runID, req.ID, runID, req.ID, runID, req.ID)
+	_ = b.send(ctx, token, chatID, msg)
+}
 
 // AssistantReady sends a background assistant reply to the linked Telegram
 // chats, but only when the web UI is not visible and focused.
@@ -212,6 +242,24 @@ func (b *Bot) handle(ctx context.Context, ch planner.TelegramChannel, msg messag
 		b.sendStatus(ctx, ch, chatID)
 		return
 	}
+	if strings.HasPrefix(text, "/permitir ") || strings.HasPrefix(text, "/permit ") {
+		fields := strings.Fields(text)
+		if len(fields) != 4 || b.permissions == nil {
+			_ = b.send(ctx, ch.Token, chatID, "Uso: /permitir <run> <request> once|always|reject")
+			return
+		}
+		decision := fields[3]
+		if decision != "once" && decision != "always" && decision != "reject" {
+			_ = b.send(ctx, ch.Token, chatID, "Decisión inválida: usá once, always o reject")
+			return
+		}
+		if err := b.permissions.ReplyPermission(ctx, fields[1], fields[2], decision); err != nil {
+			_ = b.send(ctx, ch.Token, chatID, "No pude registrar el permiso: "+err.Error())
+			return
+		}
+		_ = b.send(ctx, ch.Token, chatID, "Permiso registrado. La ejecución continúa.")
+		return
+	}
 	if msg.Voice != nil {
 		b.handleVoice(ctx, ch, chatID, msg.Voice.FileID)
 		return
@@ -300,6 +348,38 @@ func (b *Bot) NotifyRunFinished(ctx context.Context, projectID, runID, title, st
 		msg += "\n" + detail
 	}
 	_ = b.send(ctx, token, chatID, msg)
+}
+
+// NotifyRunStep reports step progress to the project's alert chat.
+func (b *Bot) NotifyRunStep(ctx context.Context, projectID, runID, runTitle, stepTitle string, position, total int, status, detail string) {
+	token, chatID, settings, ok := b.alertTarget(ctx, projectID)
+	if !ok || !settings.NotifyProgress {
+		return
+	}
+	if status == "completed" {
+		return
+	}
+	name := "proyecto"
+	if project, err := b.store.GetProject(ctx, projectID); err == nil {
+		name = project.Name
+	}
+	label := "en ejecución"
+	if status == "failed" {
+		label = "falló"
+	}
+	msg := fmt.Sprintf("Proyecto: %s\nRun: %s\nPaso %d/%d: %s\n%s", name, runTitle, position, total, stepTitle, label)
+	if strings.TrimSpace(detail) != "" {
+		msg += "\n" + truncateRunes(detail, 1200)
+	}
+	_ = b.send(ctx, token, chatID, msg)
+}
+
+func truncateRunes(s string, max int) string {
+	runes := []rune(strings.TrimSpace(s))
+	if len(runes) <= max {
+		return string(runes)
+	}
+	return string(runes[:max]) + "…"
 }
 
 // NotifyApproval sends the pending gate to the project's alert chat.

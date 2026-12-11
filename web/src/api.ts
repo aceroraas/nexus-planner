@@ -126,6 +126,8 @@ export const api = {
 
   run: (id: string, signal?: AbortSignal) => request<Run>(`/api/runs/${id}`, { signal }),
   deleteRun: (id: string) => request<void>(`/api/runs/${id}`, { method: 'DELETE' }),
+  retryRun: (id: string, stepId?: string) =>
+    request<Run>(`/api/runs/${id}/retry`, { method: 'POST', body: JSON.stringify({ step_id: stepId ?? '' }) }),
   runChat: (id: string) => request<{ data: AssistantMessage[] }>(`/api/runs/${id}/chat`),
   runChatSend: (id: string, text: string, files: PromptFile[] = []) =>
     request<{ user: AssistantMessage; reply: AssistantMessage }>(`/api/runs/${id}/chat`, {

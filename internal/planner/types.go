@@ -198,4 +198,5 @@ type ProjectTelegram struct {
 	NotifySuccess  bool   `json:"notify_success"`
 	NotifyFailure  bool   `json:"notify_failure"`
 	NotifyApproval bool   `json:"notify_approval"`
+	NotifyProgress bool   `json:"notify_progress"`
 }

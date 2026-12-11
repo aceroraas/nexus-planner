@@ -180,6 +180,7 @@ CREATE TABLE IF NOT EXISTS project_telegram (
   notify_success INTEGER NOT NULL DEFAULT 1,
   notify_failure INTEGER NOT NULL DEFAULT 1,
   notify_approval INTEGER NOT NULL DEFAULT 1,
+  notify_progress INTEGER NOT NULL DEFAULT 1,
   updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS telegram_channels (
@@ -247,6 +248,7 @@ CREATE TABLE IF NOT EXISTS secrets (
 		{"run_steps", "secrets", "TEXT NOT NULL DEFAULT '[]'"},
 		{"plans", "hidden", "INTEGER NOT NULL DEFAULT 0"},
 		{"runs", "title", "TEXT NOT NULL DEFAULT ''"},
+		{"project_telegram", "notify_progress", "INTEGER NOT NULL DEFAULT 1"},
 	} {
 		if err := s.ensureColumn(ctx, col.table, col.name, col.def); err != nil {
 			return err
@@ -882,6 +884,61 @@ func (s *Store) ListRuns(ctx context.Context, projectID string, limit int) ([]Ru
 		out = append(out, r)
 	}
 	return out, nil
+}
+
+// RetryRunFrom resets a failed/canceled run so the runner can continue from a
+// chosen step. Steps before that position keep their history; the chosen step
+// and the ones after it go back to pending.
+func (s *Store) RetryRunFrom(ctx context.Context, runID, stepID string) (Run, int, error) {
+	run, err := s.GetRun(ctx, runID)
+	if err != nil {
+		return Run{}, 0, err
+	}
+	if run.Status == RunRunning || run.Status == RunQueued || run.Status == RunWaiting {
+		return Run{}, 0, fmt.Errorf("la ejecución todavía está activa")
+	}
+	start := -1
+	if stepID != "" {
+		for i, step := range run.Steps {
+			if step.ID == stepID {
+				start = i
+				break
+			}
+		}
+		if start < 0 {
+			return Run{}, 0, fmt.Errorf("paso no encontrado")
+		}
+	} else {
+		for i, step := range run.Steps {
+			if step.Status == StepFailed || step.Status == StepPending {
+				start = i
+				break
+			}
+		}
+	}
+	if start < 0 {
+		return Run{}, 0, fmt.Errorf("no hay un paso fallido o pendiente para reintentar")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Run{}, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `UPDATE runs SET status=?, error='', started_at=?, finished_at=NULL WHERE id=?`,
+		RunQueued, stamp(now()), runID); err != nil {
+		return Run{}, 0, err
+	}
+	for i := start; i < len(run.Steps); i++ {
+		if _, err := tx.ExecContext(ctx, `UPDATE run_steps SET status=?, session_id='', output='', error='', model_used='', input_tokens=0, output_tokens=0, cost_usd=0, started_at=NULL, finished_at=NULL WHERE id=?`,
+			StepPending, run.Steps[i].ID); err != nil {
+			return Run{}, 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return Run{}, 0, err
+	}
+	updated, err := s.GetRun(ctx, runID)
+	return updated, start, err
 }
 
 func (s *Store) UpdateRun(ctx context.Context, r Run) error {
@@ -1690,12 +1747,12 @@ func (s *Store) DeleteTelegramChannel(ctx context.Context, id string) error {
 func (s *Store) ProjectTelegram(ctx context.Context, projectID string) (ProjectTelegram, error) {
 	settings := ProjectTelegram{
 		ProjectID: projectID, Enabled: true, UseGlobalChat: true,
-		NotifySuccess: true, NotifyFailure: true, NotifyApproval: true,
+		NotifySuccess: true, NotifyFailure: true, NotifyApproval: true, NotifyProgress: true,
 	}
-	var enabled, useGlobal, success, failure, approval int
+	var enabled, useGlobal, success, failure, approval, progress int
 	var chatID string
-	err := s.db.QueryRowContext(ctx, `SELECT enabled,chat_id,use_global_chat,notify_success,notify_failure,notify_approval FROM project_telegram WHERE project_id=?`, projectID).
-		Scan(&enabled, &chatID, &useGlobal, &success, &failure, &approval)
+	err := s.db.QueryRowContext(ctx, `SELECT enabled,chat_id,use_global_chat,notify_success,notify_failure,notify_approval,notify_progress FROM project_telegram WHERE project_id=?`, projectID).
+		Scan(&enabled, &chatID, &useGlobal, &success, &failure, &approval, &progress)
 	if errors.Is(err, sql.ErrNoRows) {
 		return settings, nil
 	}
@@ -1708,15 +1765,16 @@ func (s *Store) ProjectTelegram(ctx context.Context, projectID string) (ProjectT
 	settings.NotifySuccess = success == 1
 	settings.NotifyFailure = failure == 1
 	settings.NotifyApproval = approval == 1
+	settings.NotifyProgress = progress == 1
 	return settings, nil
 }
 
 func (s *Store) SetProjectTelegram(ctx context.Context, settings ProjectTelegram) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO project_telegram(project_id,enabled,chat_id,use_global_chat,notify_success,notify_failure,notify_approval,updated_at)
-		VALUES(?,?,?,?,?,?,?,?)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO project_telegram(project_id,enabled,chat_id,use_global_chat,notify_success,notify_failure,notify_approval,notify_progress,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(project_id) DO UPDATE SET enabled=excluded.enabled,chat_id=excluded.chat_id,use_global_chat=excluded.use_global_chat,
-		notify_success=excluded.notify_success,notify_failure=excluded.notify_failure,notify_approval=excluded.notify_approval,updated_at=excluded.updated_at`,
+		notify_success=excluded.notify_success,notify_failure=excluded.notify_failure,notify_approval=excluded.notify_approval,notify_progress=excluded.notify_progress,updated_at=excluded.updated_at`,
 		settings.ProjectID, boolInt(settings.Enabled), settings.ChatID, boolInt(settings.UseGlobalChat),
-		boolInt(settings.NotifySuccess), boolInt(settings.NotifyFailure), boolInt(settings.NotifyApproval), stamp(now()))
+		boolInt(settings.NotifySuccess), boolInt(settings.NotifyFailure), boolInt(settings.NotifyApproval), boolInt(settings.NotifyProgress), stamp(now()))
 	return err
 }

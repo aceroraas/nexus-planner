@@ -18,6 +18,7 @@ import (
 	"nexus/internal/assistant"
 	"nexus/internal/config"
 	"nexus/internal/opencode"
+	"nexus/internal/permissions"
 	"nexus/internal/planner"
 	"nexus/internal/presence"
 	"nexus/internal/runner"
@@ -83,9 +84,12 @@ func main() {
 	assistantSvc := assistant.New(store, oc.Client(), run, logger)
 	telegramBot := telegram.New(store, assistantSvc, run, logger)
 	telegramBot.SetPresence(presenceTracker)
+	telegramBot.SetPermissioner(permissions.New(store, oc.Client()))
 	assistantSvc.SetNotifier(telegramBot)
 	run.SetNotifier(telegramBot.NotifyApproval)
 	run.SetOnFinished(telegramBot.NotifyRunFinished)
+	run.SetOnStep(telegramBot.NotifyRunStep)
+	run.SetOnPermission(telegramBot.NotifyPermission)
 	go func() {
 		if err := telegramBot.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 			logger.Warn("telegram.stopped", "err", err)

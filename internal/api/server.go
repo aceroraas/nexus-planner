@@ -126,6 +126,7 @@ func New(d Deps) *Server {
 	mux.HandleFunc("POST /api/runs/delete", s.deleteRuns)
 	mux.HandleFunc("GET /api/sessions/{id}/messages", s.sessionMessages)
 	mux.HandleFunc("POST /api/runs/{id}/cancel", s.cancelRun)
+	mux.HandleFunc("POST /api/runs/{id}/retry", s.retryRun)
 	mux.HandleFunc("POST /api/runs/{id}/steps/{stepID}/approval", s.approveStep)
 	mux.HandleFunc("GET /api/runs/{id}/chat", s.runChat)
 	mux.HandleFunc("POST /api/runs/{id}/chat", s.runChatSend)
@@ -203,6 +204,7 @@ func (s *Server) setProjectTelegram(w http.ResponseWriter, r *http.Request) {
 		NotifySuccess  bool   `json:"notify_success"`
 		NotifyFailure  bool   `json:"notify_failure"`
 		NotifyApproval bool   `json:"notify_approval"`
+		NotifyProgress bool   `json:"notify_progress"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -211,6 +213,7 @@ func (s *Server) setProjectTelegram(w http.ResponseWriter, r *http.Request) {
 		ProjectID: r.PathValue("id"), Enabled: in.Enabled, ChatID: strings.TrimSpace(in.ChatID),
 		UseGlobalChat: in.UseGlobalChat, NotifySuccess: in.NotifySuccess,
 		NotifyFailure: in.NotifyFailure, NotifyApproval: in.NotifyApproval,
+		NotifyProgress: in.NotifyProgress,
 	}
 	if err := s.store.SetProjectTelegram(r.Context(), settings); err != nil {
 		s.fail(w, err)
@@ -1836,6 +1839,27 @@ func (s *Server) cancelRun(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	s.runner.Cancel(id)
 	writeJSON(w, http.StatusAccepted, map[string]any{"id": id, "status": "canceling"})
+}
+
+func (s *Server) retryRun(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if s.runner.Running(id) {
+		writeError(w, http.StatusConflict, "la ejecución anterior todavía se está cerrando", "esperá un segundo y reintentá")
+		return
+	}
+	var in struct {
+		StepID string `json:"step_id"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	run, startAt, err := s.store.RetryRunFrom(r.Context(), id, strings.TrimSpace(in.StepID))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "no se puede reintentar", err.Error())
+		return
+	}
+	s.runner.StartAt(context.Background(), run.ID, startAt)
+	writeJSON(w, http.StatusOK, run)
 }
 
 func (s *Server) listProjectRuns(w http.ResponseWriter, r *http.Request) {
