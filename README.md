@@ -23,6 +23,7 @@ muestra.
 - Reintento de un run desde el paso fallido o desde cualquier paso pendiente.
 - Avisos de avance y permisos tool-level por Telegram con botones.
 - Asistente global (sin proyecto): conoce todos los proyectos, avisa de cuál habla y exige `project_id` en acciones.
+- Botón flotante global del asistente en todas las pantallas, con el mismo hilo que `/assistant` y contexto de la página actual (ruta, proyecto, plan o run).
 - Bot de Telegram global, uno o varios, contra el mismo asistente.
 - Análisis por run bajo demanda + chat con el asistente para mejorar el plan.
 - Panel de opencode con versión, última release, changelog, actualización, UI, CLI y pairing.
@@ -188,7 +189,8 @@ Cada proyecto tiene **Alertas**: activa/desactiva avisos, elige un chat/grupo
 propio o el chat global, y qué eventos avisar (éxito, fallo, aprobación, avance
 de cada paso). Los permisos tool-level de opencode se responden con
 botones **Permitir una vez**, **Permitir siempre** y **Rechazar**. Los comandos
-`/permitir ...` quedan como respaldo.
+`/permitir ...` quedan como respaldo. Si decidís desde la UI, el mensaje de
+Telegram se edita y muestra la decisión, sin botones.
 
 Los tokens se guardan en la SQLite local. Es un daemon de confianza; no expongas
 la base ni el puerto a Internet sin auth.
@@ -224,6 +226,10 @@ Documentación completa: [`docs/como-arrancar.md`](docs/como-arrancar.md).
 - Los turnos corren en segundo plano: navegar o recargar no los corta.
 - Aviso en la app al terminar y mensaje por Telegram si la ventana no está
   visible/enfocada.
+- Botón flotante global (abajo a la derecha) en todas las páginas: abre el
+  mismo hilo que `/assistant` sin cambiar de ruta. Cada turno envía el contexto
+  de la página actual (ruta y, si aplica, proyecto, plan o run) como snapshot
+  acotado; no incluye secretos, formularios ni historial.
 - Ventana **Flotante** con Document Picture-in-Picture (Chrome/Edge en
   localhost o HTTPS) o popup en LAN HTTP.
 

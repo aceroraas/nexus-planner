@@ -28,6 +28,11 @@ import (
 	"nexus/internal/webui"
 )
 
+type DecisionResolver interface {
+	ResolveApproval(ctx context.Context, runID, stepID string, approved bool)
+	ResolvePermission(ctx context.Context, runID, requestID, decision string)
+}
+
 type Server struct {
 	store     *planner.Store
 	runner    *runner.Runner
@@ -35,6 +40,7 @@ type Server struct {
 	vault     *vault.Vault
 	oc        *opencode.Manager
 	presence  *presence.Tracker
+	resolver  DecisionResolver
 	webDir    string
 	authUser  string
 	authPass  string
@@ -45,6 +51,7 @@ type Server struct {
 type Deps struct {
 	Store     *planner.Store
 	Presence  *presence.Tracker
+	Resolver  DecisionResolver
 	Runner    *runner.Runner
 	Assistant *assistant.Service
 	Vault     *vault.Vault
@@ -60,7 +67,7 @@ func New(d Deps) *Server {
 	if d.Logger == nil {
 		d.Logger = slog.Default()
 	}
-	s := &Server{store: d.Store, runner: d.Runner, assistant: d.Assistant, vault: d.Vault, oc: d.OC, presence: d.Presence, webDir: d.WebDir, authUser: d.AuthUser, authPass: d.AuthPass, logger: d.Logger}
+	s := &Server{store: d.Store, runner: d.Runner, assistant: d.Assistant, vault: d.Vault, oc: d.OC, presence: d.Presence, resolver: d.Resolver, webDir: d.WebDir, authUser: d.AuthUser, authPass: d.AuthPass, logger: d.Logger}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/opencode/status", s.opencodeStatus)
@@ -1755,6 +1762,9 @@ func (s *Server) replyRunPermission(w http.ResponseWriter, r *http.Request) {
 				s.fail(w, err)
 				return
 			}
+			if s.resolver != nil {
+				go s.resolver.ResolvePermission(context.Background(), r.PathValue("id"), item.ID, in.Decision)
+			}
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 			return
 		}
@@ -1831,6 +1841,9 @@ func (s *Server) approveStep(w http.ResponseWriter, r *http.Request) {
 	if !s.runner.Approve(r.PathValue("id"), r.PathValue("stepID"), in.Approved) {
 		writeError(w, http.StatusNotFound, "no hay una aprobación pendiente para ese paso", "")
 		return
+	}
+	if s.resolver != nil {
+		go s.resolver.ResolveApproval(context.Background(), r.PathValue("id"), r.PathValue("stepID"), in.Approved)
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"approved": in.Approved})
 }

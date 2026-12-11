@@ -409,3 +409,71 @@ func TestApprovalCallbackUsesToken(t *testing.T) {
 		t.Fatalf("edited = %q", edited)
 	}
 }
+
+func TestResolveApprovalEditsPendingMessage(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	defer store.Close()
+	var edited string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/editMessageText") {
+			http.NotFound(w, r)
+			return
+		}
+		var body struct {
+			Text string `json:"text"`
+		}
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
+		edited = body.Text
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	}))
+	defer srv.Close()
+
+	bot := New(store, fakeAssistant{}, fakeApprover{}, nil)
+	bot.SetBaseURL(srv.URL)
+	bot.rememberPending(approvalKey("run-1", "step-1"), pendingMessage{
+		Token: "test", ChatID: "777", MessageID: 10, Text: "Aprobación pendiente",
+	})
+	bot.ResolveApproval(ctx, "run-1", "step-1", true)
+	if !strings.Contains(edited, "Aprobado desde la UI") {
+		t.Fatalf("edited = %q", edited)
+	}
+}
+
+func TestResolvePermissionEditsPendingMessage(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	defer store.Close()
+	var edited string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/editMessageText") {
+			http.NotFound(w, r)
+			return
+		}
+		var body struct {
+			Text string `json:"text"`
+		}
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
+		edited = body.Text
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	}))
+	defer srv.Close()
+
+	bot := New(store, fakeAssistant{}, fakeApprover{}, nil)
+	bot.SetBaseURL(srv.URL)
+	bot.rememberPending(permissionKey("run-1", "req-1"), pendingMessage{
+		Token: "test", ChatID: "777", MessageID: 10, Text: "Permiso pendiente",
+	})
+	bot.ResolvePermission(ctx, "run-1", "req-1", "reject")
+	if !strings.Contains(edited, "rechazado desde la UI") {
+		t.Fatalf("edited = %q", edited)
+	}
+}

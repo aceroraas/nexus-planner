@@ -99,6 +99,7 @@ func main() {
 	srv := api.New(api.Deps{
 		Store:     store,
 		Presence:  presenceTracker,
+		Resolver:  telegramBot,
 		Runner:    run,
 		Assistant: assistantSvc,
 		Vault:     secVault,

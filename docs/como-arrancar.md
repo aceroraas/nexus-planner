@@ -304,13 +304,15 @@ En el run aparece **Permisos de opencode**:
 - Rechazar
 
 El run queda esperando hasta que decidas. Si el proyecto tiene alertas de
-Telegram activas, también llega un mensaje con el pedido y podés responder:
+Telegram activas, también llega un mensaje con **botones**:
 
-```text
-/permitir <run> <request> once
-/permitir <run> <request> always
-/permitir <run> <request> reject
-```
+- **Permitir una vez**
+- **Permitir siempre**
+- **Rechazar**
+
+Los comandos `/permitir ...` siguen aceptándose como respaldo. Si decidís
+desde la UI, el mensaje de Telegram se edita y queda como
+“Aprobado/Rechazado desde la UI”, sin botones.
 
 ### Aprobación por paso
 
@@ -319,7 +321,8 @@ El run queda en **Esperando aprobación** hasta que lo apruebes.
 
 Si el proyecto tiene alertas de Telegram, llega el aviso con **botones**
 **Aprobar** y **Rechazar**. Los comandos `/aprobar` y `/rechazar` siguen
-aceptándose como respaldo.
+aceptándose como respaldo. Si aprobás desde la UI, el mensaje de Telegram se
+edita y muestra “Aprobado desde la UI”, sin botones.
 
 El check del paso es lo que activa el gate; el título del paso no alcanza. Los
 pasos que crea el asistente con un gate de aprobación ahora se guardan con

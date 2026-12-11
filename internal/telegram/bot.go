@@ -56,6 +56,16 @@ type Bot struct {
 
 	callbackMu sync.Mutex
 	callbacks  map[string]callbackAction
+
+	pendingMu sync.Mutex
+	pending   map[string]pendingMessage
+}
+
+type pendingMessage struct {
+	Token     string
+	ChatID    string
+	MessageID int64
+	Text      string
 }
 
 func New(store *planner.Store, assistant Assistant, approver Approver, logger *slog.Logger) *Bot {
@@ -68,6 +78,7 @@ func New(store *planner.Store, assistant Assistant, approver Approver, logger *s
 		client:    &http.Client{Timeout: 40 * time.Second},
 		running:   make(map[string]context.CancelFunc),
 		callbacks: make(map[string]callbackAction),
+		pending:   make(map[string]pendingMessage),
 	}
 }
 
@@ -109,7 +120,11 @@ func (b *Bot) NotifyPermission(ctx context.Context, projectID, runID, stepID, st
 		{{Text: "✅ Permitir siempre", CallbackData: "nx:" + always}},
 		{{Text: "⛔ Rechazar", CallbackData: "nx:" + reject}},
 	}
-	_ = b.sendButtons(ctx, token, chatID, msg, rows)
+	if messageID, err := b.sendButtons(ctx, token, chatID, msg, rows); err == nil {
+		b.rememberPending(permissionKey(runID, req.ID), pendingMessage{
+			Token: token, ChatID: chatID, MessageID: messageID, Text: msg,
+		})
+	}
 }
 
 // AssistantReady sends a background assistant reply to the linked Telegram
@@ -244,6 +259,91 @@ func (b *Bot) registerCallback(action callbackAction) string {
 	return token
 }
 
+func approvalKey(runID, stepID string) string {
+	return "approval:" + runID + ":" + stepID
+}
+
+func permissionKey(runID, requestID string) string {
+	return "permission:" + runID + ":" + requestID
+}
+
+func (b *Bot) rememberPending(key string, message pendingMessage) {
+	if key == "" || message.MessageID == 0 {
+		return
+	}
+	b.pendingMu.Lock()
+	if len(b.pending) > 800 {
+		b.pending = make(map[string]pendingMessage)
+	}
+	b.pending[key] = message
+	b.pendingMu.Unlock()
+}
+
+func (b *Bot) takePending(key string) (pendingMessage, bool) {
+	b.pendingMu.Lock()
+	defer b.pendingMu.Unlock()
+	message, ok := b.pending[key]
+	if ok {
+		delete(b.pending, key)
+	}
+	return message, ok
+}
+
+// ResolveApproval closes the Telegram approval message when the decision was
+// made in the web UI.
+func (b *Bot) ResolveApproval(ctx context.Context, runID, stepID string, approved bool) {
+	message, ok := b.takePending(approvalKey(runID, stepID))
+	if !ok {
+		return
+	}
+	label := "✅ Aprobado desde la UI."
+	if !approved {
+		label = "⛔ Rechazado desde la UI."
+	}
+	_ = b.editMessage(ctx, message.Token, message.ChatID, message.MessageID, message.Text+"\n\n"+label)
+}
+
+// ResolvePermission closes the Telegram permission message when the decision
+// was made in the web UI.
+func (b *Bot) ResolvePermission(ctx context.Context, runID, requestID, decision string) {
+	message, ok := b.takePending(permissionKey(runID, requestID))
+	if !ok {
+		return
+	}
+	label := map[string]string{
+		"once":   "✅ Permiso aprobado una vez desde la UI.",
+		"always": "✅ Permiso aprobado siempre desde la UI.",
+		"reject": "⛔ Permiso rechazado desde la UI.",
+	}[decision]
+	if label == "" {
+		label = "El permiso ya no está pendiente."
+	}
+	_ = b.editMessage(ctx, message.Token, message.ChatID, message.MessageID, message.Text+"\n\n"+label)
+}
+
+// resolveRunMessages closes any leftover buttons for a finished run.
+func (b *Bot) resolveRunMessages(ctx context.Context, runID, label string) {
+	prefixes := []string{"approval:" + runID + ":", "permission:" + runID + ":"}
+	b.pendingMu.Lock()
+	var keys []string
+	for key := range b.pending {
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(key, prefix) {
+				keys = append(keys, key)
+				break
+			}
+		}
+	}
+	b.pendingMu.Unlock()
+	for _, key := range keys {
+		message, ok := b.takePending(key)
+		if !ok {
+			continue
+		}
+		_ = b.editMessage(ctx, message.Token, message.ChatID, message.MessageID, message.Text+"\n\n"+label)
+	}
+}
+
 func (b *Bot) takeCallback(token string) (callbackAction, bool) {
 	b.callbackMu.Lock()
 	defer b.callbackMu.Unlock()
@@ -269,6 +369,7 @@ func (b *Bot) handleCallback(ctx context.Context, ch planner.TelegramChannel, cq
 	text := strings.TrimSpace(cq.Message.Text)
 	switch action.Kind {
 	case "approval":
+		b.takePending(approvalKey(action.RunID, action.StepID))
 		approved := action.Decision == "approve"
 		if b.approver == nil || !b.approver.Approve(action.RunID, action.StepID, approved) {
 			_ = b.send(ctx, ch.Token, chatID, "No hay una aprobación pendiente con esos datos.")
@@ -281,6 +382,7 @@ func (b *Bot) handleCallback(ctx context.Context, ch planner.TelegramChannel, cq
 		_ = b.answerCallback(ctx, ch.Token, cq.ID, strings.TrimSpace(label))
 		_ = b.editMessage(ctx, ch.Token, chatID, cq.Message.MessageID, text+"\n\n"+label)
 	case "permission":
+		b.takePending(permissionKey(action.RunID, action.RequestID))
 		if b.permissions == nil {
 			_ = b.send(ctx, ch.Token, chatID, "No puedo responder permisos en este momento.")
 			return
@@ -416,6 +518,7 @@ func (b *Bot) alertTarget(ctx context.Context, projectID string) (string, string
 
 // NotifyRunFinished reports a completed/failed run to the project's alert chat.
 func (b *Bot) NotifyRunFinished(ctx context.Context, projectID, runID, title, status, detail string) {
+	b.resolveRunMessages(ctx, runID, "El run terminó; este aviso ya no está activo.")
 	token, chatID, settings, ok := b.alertTarget(ctx, projectID)
 	if !ok {
 		return
@@ -494,7 +597,11 @@ func (b *Bot) NotifyApproval(ctx context.Context, projectID, runID, stepID, titl
 		{Text: "✅ Aprobar", CallbackData: "nx:" + approveToken},
 		{Text: "⛔ Rechazar", CallbackData: "nx:" + rejectToken},
 	}}
-	_ = b.sendButtons(ctx, token, chatID, msg, rows)
+	if messageID, err := b.sendButtons(ctx, token, chatID, msg, rows); err == nil {
+		b.rememberPending(approvalKey(runID, stepID), pendingMessage{
+			Token: token, ChatID: chatID, MessageID: messageID, Text: msg,
+		})
+	}
 }
 
 func (b *Bot) handleVoice(ctx context.Context, ch planner.TelegramChannel, chatID, fileID string) {
@@ -679,16 +786,22 @@ func (b *Bot) getUpdates(ctx context.Context, token string, offset int64) ([]upd
 	return resp.Result, nil
 }
 
-func (b *Bot) sendButtons(ctx context.Context, token, chatID, text string, rows [][]inlineButton) error {
+func (b *Bot) sendButtons(ctx context.Context, token, chatID, text string, rows [][]inlineButton) (int64, error) {
 	body := map[string]any{
 		"chat_id": chatID, "text": text, "disable_web_page_preview": true,
 		"reply_markup": map[string]any{"inline_keyboard": rows},
 	}
 	var resp struct {
-		OK          bool   `json:"ok"`
+		OK     bool `json:"ok"`
+		Result struct {
+			MessageID int64 `json:"message_id"`
+		} `json:"result"`
 		Description string `json:"description"`
 	}
-	return b.call(ctx, token, "sendMessage", nil, body, &resp)
+	if err := b.call(ctx, token, "sendMessage", nil, body, &resp); err != nil {
+		return 0, err
+	}
+	return resp.Result.MessageID, nil
 }
 
 func (b *Bot) editMessage(ctx context.Context, token, chatID string, messageID int64, text string) error {
