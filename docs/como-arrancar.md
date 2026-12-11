@@ -591,6 +591,32 @@ NEXUS_OPENCODE_BIN=/ruta/absoluta/opencode
 
 y reiniciá Nexus.
 
+### MCP falla
+
+La página **MCP** muestra el estado real que reporta opencode. Si un MCP local
+usa `npx`, el servicio systemd necesita Node en `PATH`.
+
+En `~/.nexus-planner/data/nexusd.env`:
+
+```bash
+PATH=/home/USER/.nvm/versions/node/vXX/bin:/usr/local/bin:/usr/bin:/bin
+```
+
+Después:
+
+```bash
+systemctl --user restart nexusd
+```
+
+El instalador de Linux copia el `PATH` con el que se ejecutó, así que si
+instalaste desde una terminal con Node disponible no deberías tocarlo. Para
+GitLab, verificá también el token y la URL:
+
+```bash
+curl -H "PRIVATE-TOKEN: $(cat ~/.secrets/gitlab.token)" \
+  http://TU_GITLAB/api/v4/version
+```
+
 ### Run trabado en permisos
 
 El agente espera una decisión. Abrí el run y usá **Permitir una vez**,

@@ -558,7 +558,40 @@ func (c *Client) Prompt(ctx context.Context, sessionID, text string, skills []st
 }
 
 func (c *Client) Wait(ctx context.Context, sessionID string) error {
-	return c.do(ctx, http.MethodPost, "/api/experimental/session/"+sessionID+"/wait", nil, nil)
+	var err error
+	for attempt := 0; attempt < waitAttempts; attempt++ {
+		err = c.do(ctx, http.MethodPost, "/api/experimental/session/"+sessionID+"/wait", nil, nil)
+		if err == nil {
+			return nil
+		}
+		if !transientError(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(attempt+1) * 750 * time.Millisecond):
+		}
+	}
+	return err
+}
+
+const waitAttempts = 3
+
+func transientError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, needle := range []string{"eof", "connection reset", "broken pipe", "connection refused"} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Client) Session(ctx context.Context, sessionID string) (Session, error) {

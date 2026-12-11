@@ -539,7 +539,7 @@ func (s *Server) assistantSend(w http.ResponseWriter, r *http.Request) {
 	}
 	user, reply, err := s.assistant.ReplyWithFiles(r.Context(), r.PathValue("projectID"), in.Text, in.Files)
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, assistantFailure(err))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"user": user, "reply": reply})
@@ -1574,7 +1574,7 @@ func (s *Server) globalAssistantSend(w http.ResponseWriter, r *http.Request) {
 	}
 	user, reply, err := s.assistant.GlobalReplyWithFiles(r.Context(), in.Text, in.Files)
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, assistantFailure(err))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"user": user, "reply": reply})
@@ -1816,6 +1816,19 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 		status = http.StatusNotFound
 	}
 	writeError(w, status, http.StatusText(status), err.Error())
+}
+
+func assistantFailure(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := strings.ToLower(err.Error())
+	for _, needle := range []string{"eof", "connection reset", "broken pipe", "connection refused"} {
+		if strings.Contains(msg, needle) {
+			return fmt.Errorf("opencode se reinició o cerró la conexión. Reintentá el mensaje. (%v)", err)
+		}
+	}
+	return err
 }
 
 func prepareDir(input string) (string, error) {
