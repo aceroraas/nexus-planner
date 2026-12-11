@@ -1,0 +1,685 @@
+# Cómo arrancar Nexus Planner
+
+Nexus Planner es un daemon Go con UI web que ordena proyectos, tareas, planes,
+runs y aprobaciones sobre **opencode**. Nexus no reemplaza a opencode: opencode
+ejecuta las sesiones; Nexus las planifica, dispara, muestra y audita.
+
+```
+Nexus (Go + SQLite + React)  ──HTTP──►  opencode serve (127.0.0.1:4098)
+        │
+        ├── proyectos, planes, pasos, runs
+        ├── secretos cifrados
+        ├── asistente global
+        └── Telegram / triggers / MCP
+```
+
+## 1. Requisitos
+
+- Linux (x86_64 o arm64) o Windows (x64 o arm64).
+- `opencode` v2. El instalador lo detecta y, si falta, lo instala solo.
+- `curl` en Linux; PowerShell 5.1+ en Windows.
+- Opcional: ZeroTier para acceso remoto.
+- Opcional: un bot de Telegram.
+
+Para **instalar un release no necesitás Go ni Node**. Solo hacen falta para
+compilar desde el código fuente:
+
+- Go 1.26 o superior.
+- Node 22 o superior.
+
+## 2. Instalación
+
+### Un solo comando
+
+Linux, desde el repositorio publicado:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/main/scripts/install.sh \
+  | NEXUS_REPO=OWNER/REPO bash
+```
+
+Windows, desde PowerShell:
+
+```powershell
+$s = "$env:TEMP\nexus-install.ps1"
+irm https://raw.githubusercontent.com/OWNER/REPO/main/scripts/install.ps1 -OutFile $s
+& $s -Repo OWNER/REPO
+```
+
+Reemplazá `OWNER/REPO` por el repositorio real.
+El modo de un solo comando descarga el **último release**. Si todavía no
+publicaste un tag, usá el clone o generá el paquete con `make dist` /
+`make windows-dist` (ver CI y releases).
+
+El instalador hace todo:
+
+1. Comprueba si `opencode` está instalado. Si falta, instala el CLI oficial.
+2. Busca el binario de Nexus: build local si hay Go/Node, o descarga el release.
+3. Copia el binario a `~/.local/bin/nexusd` (Linux) o
+   `%LOCALAPPDATA%\NexusPlanner\bin\nexusd.exe` (Windows).
+4. Crea los datos en `~/.nexus-planner/data` o
+   `%LOCALAPPDATA%\NexusPlanner\data`.
+5. Genera `nexusd.env` con una password aleatoria.
+6. Instala el servicio: systemd de usuario en Linux, tarea al iniciar sesión en
+   Windows. Si no hay systemd, deja el daemon en segundo plano.
+7. Espera el health check e imprime URL, usuario y password.
+
+Es idempotente: si ya hay datos o `nexusd.env`, los conserva.
+
+### Desde un clone
+
+```bash
+git clone https://github.com/OWNER/REPO.git nexus
+cd nexus
+bash scripts/install.sh
+```
+
+Si tenés Go y Node, compila. Si no, descarga el release del repositorio
+detectado en `origin`. También podés forzar el build:
+
+```bash
+bash scripts/install.sh --build
+```
+
+### Tarball de Linux
+
+```bash
+make dist
+# dist/nexus-planner-linux-x86_64.tar.gz
+```
+
+Se extrae y se ejecuta el instalador incluido:
+
+```bash
+mkdir -p nexus && tar xzf dist/nexus-planner-linux-x86_64.tar.gz -C nexus
+bash nexus/scripts/install.sh
+```
+
+### ZIP de Windows
+
+```bash
+make windows-dist
+# dist/nexus-planner-windows-x64.zip
+```
+
+En Windows se descomprime y se ejecuta:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1
+```
+
+El ZIP ya trae `bin/nexusd.exe`; no necesita Go ni Node.
+
+### Build manual (desarrollo)
+
+```bash
+make build
+./bin/nexusd
+```
+
+Eso hace:
+
+1. `cd web && npm run build` → `web/dist`.
+2. Copia el bundle a `internal/webui/dist` para embeberlo.
+3. `go build -o bin/nexusd ./cmd/nexusd`.
+
+El binario resultante **incluye la UI**. No necesita `web/dist` ni Node en
+runtime. Pesa ~18 MB.
+
+```bash
+NEXUS_ADDR=127.0.0.1:8080 \
+NEXUS_DATA_DIR=./data \
+./bin/nexusd
+```
+
+Abrí <http://127.0.0.1:8080>.
+
+Si `data/` no existe, Nexus lo crea con SQLite y la master key del vault.
+
+### Primer arranque
+
+La primera vez que abrís la UI sin proyectos, Nexus entra al **Asistente** y
+muestra el tour de primeros pasos: proyecto, plan, modelo, ejecución, permisos,
+secretos y Telegram. Desde ahí podés crear el primer proyecto o pedirle al
+asistente que te guíe.
+
+Después de instalar:
+
+```bash
+# Linux
+systemctl --user status nexusd
+
+# Windows
+Get-ScheduledTask NexusPlanner
+```
+
+El instalador imprime la URL y la password. No necesita `NEXUS_WEB_DIR`.
+
+## 3. Configuración
+
+Toda la configuración es por variables de entorno. La UI embebida no necesita
+`NEXUS_WEB_DIR`; esa variable queda solo para desarrollo o para servir un bundle
+externo.
+
+| Variable | Default | Uso |
+|---|---|---|
+| `NEXUS_ADDR` | `127.0.0.1:8080` | Dirección HTTP. Usá `0.0.0.0:8080` para LAN/ZeroTier. |
+| `NEXUS_DATA_DIR` | `./data` | SQLite, master key, secretos temporales y env del servicio. |
+| `NEXUS_WEB_DIR` | `./web/dist` | UI construida. |
+| `NEXUS_AUTH_USER` | `nexus` | Usuario de Basic Auth. |
+| `NEXUS_AUTH_PASSWORD` | vacío | Password de Basic Auth. Vacío desactiva auth. |
+| `NEXUS_OPENCODE_BIN` | `opencode` | Binario de opencode. |
+| `NEXUS_OPENCODE_PORT` | `4098` | Puerto del `opencode serve` privado. |
+| `NEXUS_OPENCODE_URL` | vacío | Servidor opencode existente. Si se setea, no se spawnéa uno. |
+| `NEXUS_OPENCODE_PASSWORD` | vacío | Password del servidor opencode existente. Basic user: `opencode`. |
+| `NEXUS_DEFAULT_MODEL` | vacío | Modelo por defecto de los pasos. Formato `provider/model`. |
+| `NEXUS_STEP_TIMEOUT` | `1800` | Timeout de un paso, en segundos. |
+| `NEXUS_LOG_LEVEL` | `info` | `debug`, `info`, `warn` o `error`. |
+
+### Archivo de entorno
+
+Para producción local se usa `data/nexusd.env` con permisos `600`:
+
+```bash
+mkdir -p data
+cat > data/nexusd.env <<'EOF'
+NEXUS_ADDR=0.0.0.0:8080
+NEXUS_DATA_DIR=/home/USER/.nexus-planner/data
+NEXUS_OPENCODE_PORT=4098
+NEXUS_OPENCODE_BIN=/home/USER/.opencode/bin/opencode
+NEXUS_AUTH_USER=nexus
+NEXUS_AUTH_PASSWORD=cambiar-por-una-password-larga
+NEXUS_LOG_LEVEL=info
+EOF
+chmod 600 data/nexusd.env
+```
+
+El instalador genera este archivo por vos. `data/` está ignorado por git y no
+debe subirse al repositorio.
+
+## 4. Servicio persistente con systemd
+
+El instalador ya crea y activa el servicio. Esta sección es para hacerlo a mano.
+
+El repo trae `deploy/nexusd.service` y `deploy/nexusd.env.example`, pensados para
+la ruta `~/.nexus-planner` y el binario `~/.local/bin/nexusd`.
+
+Instalar como servicio de usuario:
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp deploy/nexusd.service ~/.config/systemd/user/nexusd.service
+systemctl --user daemon-reload
+systemctl --user enable --now nexusd
+```
+
+Para que siga vivo después del logout:
+
+```bash
+loginctl enable-linger "$USER"
+```
+
+Operación:
+
+```bash
+systemctl --user status nexusd
+systemctl --user restart nexusd
+systemctl --user stop nexusd
+journalctl --user -u nexusd -f
+```
+
+El servicio usa `~/.nexus-planner/data/nexusd.env`, arranca
+`~/.local/bin/nexusd` y reinicia solo si falla. Si preferís el layout del repo,
+editá `WorkingDirectory`, `EnvironmentFile` y `ExecStart`.
+
+## 5. Acceso por red
+
+Para LAN o ZeroTier, `NEXUS_ADDR` debe ser `0.0.0.0:8080`.
+
+Averiguar las IPs:
+
+```bash
+ip -4 -o addr show
+hostname -I
+```
+
+Ejemplo:
+
+- LAN: `http://IP_LAN:8080`
+- ZeroTier: `http://IP_ZEROTIER:8080`
+
+El navegador pide Basic Auth:
+
+- usuario: `NEXUS_AUTH_USER` (`nexus` por defecto)
+- password: `NEXUS_AUTH_PASSWORD`
+
+Probar desde otra máquina:
+
+```bash
+curl -u nexus:LA_PASSWORD http://IP:8080/api/health
+```
+
+Sin auth debe responder `401`. Con auth debe responder `200`.
+
+No expongas el puerto a Internet sin HTTPS y una password fuerte. Para acceso
+remoto, ZeroTier o una VPN es preferible a abrir el router.
+
+`opencode` sigue escuchando en `127.0.0.1:4098`: no se expone a la red.
+
+## 6. Primer uso
+
+### Crear proyecto
+
+1. **Proyecto**.
+2. Elegí una carpeta que opencode ya conozca o escribí una ruta existente.
+3. Guardar.
+
+### Crear un plan
+
+1. Abrí el proyecto → **Planes** → **Plan**.
+2. Poné nombre y objetivo.
+3. Agregá pasos.
+4. En cada paso:
+   - etapa
+   - título
+   - instrucción para opencode
+   - subcarpeta opcional
+   - modelo y esfuerzo (o heredar del plan)
+   - skills de refuerzo
+   - secretos que necesita
+   - aprobación humana opcional
+5. **Guardar** y **Ejecutar**.
+
+Cada paso abre una sesión real de opencode. La UI muestra el track, tokens,
+costo, modelo usado y la sesión en vivo.
+
+### Permisos tool-level
+
+Las sesiones piden permiso para `shell`, `edit`, `write` y `webfetch`.
+
+En el run aparece **Permisos de opencode**:
+
+- Permitir una vez
+- Permitir siempre
+- Rechazar
+
+El run queda esperando hasta que decidas.
+
+### Aprobación por paso
+
+En el paso se puede marcar **Pedir aprobación humana antes de ejecutar**.
+El run queda en **Esperando aprobación** hasta que lo apruebes.
+
+### Secretos
+
+Globales:
+
+- Página **Secretos** de la barra lateral.
+- Nombre obligatorio `NEXUS_GLOBAL_X`.
+- Ejemplo: `NEXUS_GLOBAL_DEPLOY_TOKEN`.
+
+De proyecto:
+
+- Proyecto → **Secretos**.
+- Nombre obligatorio `NEXUS_X`.
+- Ejemplo: `NEXUS_DEPLOY_TOKEN`.
+
+Resolución de un paso que pide `NEXUS_DEPLOY_TOKEN`:
+
+1. secreto de proyecto `NEXUS_DEPLOY_TOKEN`
+2. si no existe, `NEXUS_GLOBAL_DEPLOY_TOKEN`
+
+El valor se entrega como archivo temporal `0600` adjunto al prompt. Nexus no
+devuelve el valor por API.
+
+### Asistente global
+
+Página **Asistente**. No depende de un proyecto.
+
+Puede:
+
+- consultar todos los proyectos
+- crear tareas, planes y skills
+- ejecutar planes
+- explicar opencode y Nexus
+
+Las acciones exigen `project_id`; el asistente avisa sobre qué proyecto habla y
+pregunta si falta contexto.
+
+El modelo se elige en **Asistente → Modelo**. Tiene buscador y filtros:
+
+- free
+- audio
+- imagen
+
+El mismo modelo lo usa Telegram.
+
+### Telegram
+
+Página global **Telegram**:
+
+1. Creá un bot con @BotFather.
+2. Pegá el token.
+3. Mandá `/start` al bot.
+4. El chat queda vinculado al asistente global.
+
+Comandos:
+
+- `/estado` — proyectos y planes
+- `/aprobar <run> <step>`
+- `/rechazar <run> <step>`
+
+Alertas por proyecto:
+
+- Proyecto → **Alertas**.
+- Activar/desactivar.
+- Usar el chat global o un grupo propio.
+- Elegir avisos de éxito, fallo y aprobación.
+
+### MCP
+
+Página global **MCP**. Muestra lo que opencode tiene configurado: ClickUp,
+Engram, GitLab, etc. Engram aparece como **Engram detectado**.
+
+Nexus no configura MCP: esa configuración vive en opencode.
+
+### Automations de opencode
+
+Proyecto → **Autom.**.
+
+Necesita opencode 2.5 o superior. En 2.2.7 la API no existe y la UI avisa.
+Actualizá opencode desde Inicio → **Actualizar** y reiniciá Nexus.
+
+### Triggers de Nexus
+
+Proyecto → **Triggers**.
+
+Implementado:
+
+- **Intervalo**: 5m, 15m, 1h, 6h, 1d.
+- **Webhook**: URL propia por trigger, con copia al portapapeles.
+- Destino: plan o tarea directa.
+
+Pendiente: cron, polling, llamada API y eventos.
+
+### Tareas repetitivas y directas
+
+- **Repetir** en una tarea: ejecuta su plan o instrucción cada intervalo.
+- Conserva los últimos 3 runs y borra los anteriores con sus sesiones.
+- **Directa**: tarea sin plan, con instrucción, modelo, esfuerzo, skills y
+  secretos.
+- Borrar una tarea borra sus runs y sesiones, no el plan.
+- Borrar un plan borra todos sus runs, sesiones y análisis.
+
+### Análisis de un run
+
+No es automático.
+
+En el run:
+
+1. **Analizar ejecución**.
+2. El asistente analiza el run.
+3. Podés seguir en el chat del run.
+4. **Citar ejecución** o **Citar este paso** inserta contexto en el chat.
+
+## 7. Operación
+
+### Logs
+
+```bash
+journalctl --user -u nexusd -f
+```
+
+### Reiniciar
+
+```bash
+systemctl --user restart nexusd
+```
+
+### Actualizar Nexus
+
+Si instalaste desde un release, volvé a ejecutar el instalador: descarga la
+última versión y conserva los datos.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/main/scripts/install.sh \
+  | NEXUS_REPO=OWNER/REPO bash
+```
+
+Si trabajás desde un clone:
+
+```bash
+git pull
+make build
+systemctl --user restart nexusd
+```
+
+Las migraciones de SQLite son aditivas y corren al arrancar.
+
+### Actualizar opencode
+
+Inicio → tarjeta de opencode → **Actualizar**.
+
+Después:
+
+```bash
+systemctl --user restart nexusd
+```
+
+### Backup
+
+```bash
+systemctl --user stop nexusd
+tar czf nexus-data-$(date +%F).tgz data
+systemctl --user start nexusd
+```
+
+El backup incluye `nexus.db`, `master.key`, `nexusd.env` y los archivos
+temporales de secretos. Sin `master.key` no se pueden descifrar los secretos.
+
+### Restore
+
+```bash
+systemctl --user stop nexusd
+mv data data.old
+tar xzf nexus-data-FECHA.tgz
+systemctl --user start nexusd
+```
+
+## 8. Desarrollo
+
+```bash
+make dev
+```
+
+- Backend: `http://127.0.0.1:8080`
+- Vite: `http://127.0.0.1:5173`
+- Datos: `./data`
+- Proxy `/api` al backend.
+
+Para apuntar el frontend a otro backend:
+
+```bash
+NEXUS_API_URL=http://127.0.0.1:8099 npm run dev --prefix web
+```
+
+### Tests
+
+```bash
+make test
+```
+
+Equivale a:
+
+```bash
+go test -race ./...
+cd web && npm run build
+```
+
+También:
+
+```bash
+go vet ./...
+cd web && npx tsc --noEmit
+```
+
+`make clean` borra `bin/`, `web/dist/` y `data/`. **No lo uses si querés
+conservar la base.**
+
+### CI y releases
+
+`.github/workflows/ci.yml` corre `go vet`, tests con `-race`, build de la UI y
+cross-build de Windows en cada push o pull request.
+
+`.github/workflows/release.yml` se dispara con un tag:
+
+```bash
+git tag v0.1.0
+git push origin main --tags
+```
+
+Publica en el release:
+
+- `nexus-planner-linux-x86_64.tar.gz`
+- `nexus-planner-linux-arm64.tar.gz`
+- `nexus-planner-windows-x64.zip`
+- `nexus-planner-windows-arm64.zip`
+- `SHA256SUMS.txt`
+
+Esos son los nombres que usa el instalador de un solo comando. El repositorio no
+versiona `data/`, `bin/`, `dist/` ni `web/dist/`, así que no se suben bases,
+secretos, tokens ni binarios compilados.
+
+## 9. Troubleshooting
+
+### 401 Unauthorized
+
+Falta Basic Auth o la password no coincide.
+
+```bash
+curl -u nexus:LA_PASSWORD http://IP:8080/api/health
+```
+
+Revisá `NEXUS_AUTH_USER` y `NEXUS_AUTH_PASSWORD` en `data/nexusd.env` y
+reiniciá el servicio.
+
+### `address already in use`
+
+Hay otro proceso en 8080:
+
+```bash
+ss -ltnp | grep ':8080'
+systemctl --user stop nexusd
+```
+
+Matá el proceso viejo y arrancá el servicio.
+
+### opencode no detectado
+
+El instalador lo comprueba primero y lo instala si falta. Si el daemon no lo
+encuentra:
+
+```bash
+opencode --version
+```
+
+Si no está en `PATH`, configurá la ruta absoluta en `data/nexusd.env`:
+
+```bash
+NEXUS_OPENCODE_BIN=/ruta/absoluta/opencode
+```
+
+y reiniciá Nexus.
+
+### Run trabado en permisos
+
+El agente espera una decisión. Abrí el run y usá **Permitir una vez**,
+**Permitir siempre** o **Rechazar**.
+
+### Run trabado en aprobación
+
+El paso tiene aprobación humana. Abrí el run y aprobá o rechazá.
+
+### Automations no aparecen
+
+Tu opencode no expone la API de automations. Actualizá a 2.5+ desde Inicio.
+La UI muestra el motivo exacto.
+
+### Telegram no responde
+
+- El token debe estar en la página global **Telegram**, no en el proyecto.
+- Mandá `/start` para vincular el chat.
+- Revisá logs:
+
+```bash
+journalctl --user -u nexusd -f | grep telegram
+```
+
+### Secretos no encontrados
+
+- Global: `NEXUS_GLOBAL_X`.
+- Proyecto: `NEXUS_X`.
+- El paso debe pedir el nombre del proyecto (`NEXUS_X`), no el global.
+- Revisá que el secreto exista y que el paso lo tenga seleccionado.
+
+### SQLite locked
+
+Suele haber dos daemons apuntando al mismo `data/`:
+
+```bash
+pgrep -af nexusd
+systemctl --user status nexusd
+```
+
+Dejá uno solo.
+
+### La UI está vieja
+
+```bash
+make build
+systemctl --user restart nexusd
+```
+
+Y en el navegador: `Ctrl+Shift+R`.
+
+## 10. Seguridad
+
+- Basic Auth protege todo el daemon.
+- No expongas 8080 a Internet sin HTTPS/VPN.
+- `opencode` queda en loopback (`127.0.0.1:4098`).
+- Las sesiones piden permiso para shell/edit/write/webfetch.
+- Los secretos se cifran con AES-256-GCM y `data/master.key` (`0600`).
+- Los tokens de Telegram quedan en SQLite local.
+- No commitees `data/`, `bin/` ni `web/dist/`.
+- Las acciones del asistente exigen `project_id`; no actúa a ciegas entre
+  proyectos.
+
+## 11. Límites actuales
+
+- Triggers: intervalo y webhook. Faltan cron, polling, llamada API y eventos.
+- Apps propias de Nexus: pendientes.
+- Permisos tool-level por Telegram: la UI ya los resuelve; falta el aviso/acción
+  en el bot.
+- Audio real de Telegram: el camino existe, falta probarlo con notas de voz.
+- Automations: requieren opencode 2.5+.
+- Análisis de runs: manual, no automático.
+- Windows: el binario y el instalador están generados y compilan, pero la
+  instalación no se probó todavía en una máquina Windows real.
+- El tour inicial es del asistente; no hay un recorrido visual paso a paso
+  sobre la interfaz.
+
+## 12. Estructura
+
+```
+cmd/nexusd/              daemon
+internal/api/            HTTP + auth + SSE/polling
+internal/assistant/      asistente global y análisis
+internal/opencode/       cliente de opencode, modelos, MCP, automations
+internal/planner/        SQLite, proyectos, planes, tareas, runs
+internal/runner/         ejecución de pasos y sesiones
+internal/scheduler/      tareas recurrentes y triggers
+internal/telegram/       bot global y alertas
+internal/vault/          AES-256-GCM
+web/                     React + Vite
+deploy/                  systemd y env de ejemplo
+```

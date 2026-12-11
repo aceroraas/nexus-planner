@@ -1,0 +1,629 @@
+// Package opencode is the small HTTP client Nexus Planner uses to drive the
+// local opencode server: sessions, prompts, waits and message reads. It never
+// reimplements the agent runtime; opencode owns the tools and the model loop.
+package opencode
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type Config struct {
+	URL      string
+	Password string
+	Port     int
+	Binary   string
+	Logger   *slog.Logger
+}
+
+type Manager struct {
+	cfg    Config
+	url    string
+	pass   string
+	client *Client
+	cmd    *exec.Cmd
+	logger *slog.Logger
+}
+
+func NewManager(cfg Config) *Manager {
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+	return &Manager{cfg: cfg, logger: cfg.Logger}
+}
+
+// Start connects to a configured server or spawns a private `opencode serve`.
+func (m *Manager) Start(ctx context.Context) error {
+	if strings.TrimSpace(m.cfg.URL) != "" {
+		m.url = strings.TrimRight(strings.TrimSpace(m.cfg.URL), "/")
+		m.pass = m.cfg.Password
+		m.client = NewClient(m.url, m.pass)
+		return m.waitReady(ctx, 15*time.Second)
+	}
+
+	pass := m.cfg.Password
+	if pass == "" {
+		var b [24]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			return err
+		}
+		pass = hex.EncodeToString(b[:])
+	}
+	binary := m.cfg.Binary
+	if binary == "" {
+		binary = "opencode"
+	}
+	if _, err := exec.LookPath(binary); err != nil {
+		return fmt.Errorf("opencode binary not found: %w", err)
+	}
+
+	port := m.cfg.Port
+	if port <= 0 {
+		port = 4098
+	}
+	for attempt := 0; attempt < 20; attempt++ {
+		if portFree(port) {
+			break
+		}
+		port++
+	}
+	m.url = fmt.Sprintf("http://127.0.0.1:%d", port)
+	m.pass = pass
+	m.client = NewClient(m.url, pass)
+
+	cmd := Command(binary, "serve", "--hostname", "127.0.0.1", "--port", strconv.Itoa(port))
+	cmd.Env = append(os.Environ(), "OPENCODE_SERVER_PASSWORD="+pass)
+	cmd.Stdout = os.Stderr
+	cmd.Stderr = os.Stderr
+	configureProcess(cmd)
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start opencode serve: %w", err)
+	}
+	m.cmd = cmd
+	m.logger.Info("opencode.started", "url", m.url, "pid", cmd.Process.Pid)
+	if err := m.waitReady(ctx, 30*time.Second); err != nil {
+		_ = m.Stop()
+		return err
+	}
+	return nil
+}
+
+func portFree(port int) bool {
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		return false
+	}
+	_ = ln.Close()
+	return true
+}
+
+func (m *Manager) waitReady(ctx context.Context, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		callCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		_, err := m.client.Info(callCtx)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(350 * time.Millisecond):
+		}
+	}
+	return errors.New("opencode server did not answer /api/info")
+}
+
+func (m *Manager) Stop() error {
+	if m.cmd == nil || m.cmd.Process == nil {
+		return nil
+	}
+	return stopProcess(m.cmd)
+}
+
+func (m *Manager) Client() *Client { return m.client }
+func (m *Manager) URL() string     { return m.url }
+func (m *Manager) Binary() string  { return m.cfg.Binary }
+
+type Status struct {
+	Running bool   `json:"running"`
+	URL     string `json:"url"`
+	Version string `json:"version,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
+func (m *Manager) Status(ctx context.Context) Status {
+	st := Status{URL: m.url}
+	if m.client == nil {
+		st.Error = "opencode no iniciado"
+		return st
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	info, err := m.client.Info(callCtx)
+	if err != nil {
+		st.Error = err.Error()
+		return st
+	}
+	st.Running = true
+	st.Version = info.Version
+	return st
+}
+
+// ---- client ----
+
+type Client struct {
+	baseURL string
+	pass    string
+	http    *http.Client
+}
+
+func NewClient(baseURL, password string) *Client {
+	return &Client{
+		baseURL: strings.TrimRight(baseURL, "/"),
+		pass:    password,
+		http:    &http.Client{},
+	}
+}
+
+type Info struct {
+	Version string   `json:"version"`
+	URLs    []string `json:"urls"`
+}
+
+type Model struct {
+	ID           string         `json:"id"`
+	ModelID      string         `json:"modelID"`
+	ProviderID   string         `json:"providerID"`
+	Name         string         `json:"name"`
+	Type         string         `json:"type"`
+	Variants     []ModelVariant `json:"variants"`
+	Enabled      bool           `json:"enabled"`
+	Status       string         `json:"status"`
+	Capabilities struct {
+		Tools bool     `json:"tools"`
+		Input []string `json:"input"`
+	} `json:"capabilities"`
+	Limit struct {
+		Context int `json:"context"`
+		Output  int `json:"output"`
+	} `json:"limit"`
+}
+
+type ModelVariant struct {
+	ID string `json:"id"`
+}
+
+type Project struct {
+	ID        string `json:"id"`
+	Canonical string `json:"canonical"`
+	VCS       string `json:"vcs"`
+	Time      struct {
+		Created float64 `json:"created"`
+		Updated float64 `json:"updated"`
+		Active  float64 `json:"active"`
+	} `json:"time"`
+}
+
+type Skill struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Path        string `json:"path"`
+}
+
+type Automation struct {
+	ID          string  `json:"id"`
+	Name        string  `json:"name"`
+	Directory   string  `json:"directory"`
+	Status      string  `json:"status"`
+	NextDueAt   float64 `json:"nextDueAt"`
+	RunCount    int     `json:"runCount"`
+	LastRunAt   float64 `json:"lastRunAt"`
+	LastOutcome string  `json:"lastOutcome"`
+	LastOutput  string  `json:"lastOutput"`
+	Running     bool    `json:"running"`
+	Trigger     any     `json:"trigger"`
+	Action      any     `json:"action"`
+}
+
+func (c *Client) Automations(ctx context.Context, directory string) ([]Automation, error) {
+	path := "/api/experimental/automation"
+	if strings.TrimSpace(directory) != "" {
+		path += "?directory=" + url.QueryEscape(directory)
+	}
+	var resp struct {
+		Data []Automation `json:"data"`
+	}
+	err := c.do(ctx, http.MethodGet, path, nil, &resp)
+	return resp.Data, err
+}
+
+func (c *Client) AutomationControl(ctx context.Context, id, action string) error {
+	return c.do(ctx, http.MethodPost, "/api/experimental/automation/"+id+"/"+action, nil, nil)
+}
+
+type MCP struct {
+	Name          string `json:"name"`
+	IntegrationID string `json:"integrationID"`
+	Status        struct {
+		Status string `json:"status"`
+		Detail string `json:"detail"`
+	} `json:"status"`
+}
+
+func (c *Client) MCPs(ctx context.Context, directory string) ([]MCP, error) {
+	path := "/api/mcp"
+	if strings.TrimSpace(directory) != "" {
+		path += "?location%5Bdirectory%5D=" + url.QueryEscape(directory)
+	}
+	var resp struct {
+		Data []MCP `json:"data"`
+	}
+	err := c.do(ctx, http.MethodGet, path, nil, &resp)
+	return resp.Data, err
+}
+
+type EnvSecret struct {
+	ID        string  `json:"id"`
+	Name      string  `json:"name"`
+	Scope     string  `json:"scope"`
+	ProjectID string  `json:"projectID"`
+	Created   float64 `json:"timeCreated"`
+	Updated   float64 `json:"timeUpdated"`
+}
+
+func (c *Client) Pair(ctx context.Context) (string, error) {
+	var resp struct {
+		Code string `json:"code"`
+	}
+	if err := c.do(ctx, http.MethodPost, "/api/pair", nil, &resp); err != nil {
+		return "", err
+	}
+	return resp.Code, nil
+}
+
+func (c *Client) Info(ctx context.Context) (Info, error) {
+	var out Info
+	err := c.do(ctx, http.MethodGet, "/api/info", nil, &out)
+	return out, err
+}
+
+func (c *Client) Models(ctx context.Context) ([]Model, error) {
+	var resp struct {
+		Data []Model `json:"data"`
+	}
+	err := c.do(ctx, http.MethodGet, "/api/model", nil, &resp)
+	return resp.Data, err
+}
+
+// Projects lists the folders opencode knows about in this server instance.
+func (c *Client) Projects(ctx context.Context) ([]Project, error) {
+	var out []Project
+	err := c.do(ctx, http.MethodGet, "/api/project", nil, &out)
+	return out, err
+}
+
+// Skills lists the skills available in one location (empty = server default).
+func (c *Client) Skills(ctx context.Context, directory string) ([]Skill, error) {
+	path := "/api/skill"
+	if strings.TrimSpace(directory) != "" {
+		path += "?location%5Bdirectory%5D=" + url.QueryEscape(directory)
+	}
+	var resp struct {
+		Data []Skill `json:"data"`
+	}
+	err := c.do(ctx, http.MethodGet, path, nil, &resp)
+	return resp.Data, err
+}
+
+func (c *Client) ProjectForPath(ctx context.Context, path string) (Project, bool) {
+	projects, err := c.Projects(ctx)
+	if err != nil {
+		return Project{}, false
+	}
+	clean := strings.TrimRight(path, "/")
+	for _, p := range projects {
+		if strings.TrimRight(p.Canonical, "/") == clean {
+			return p, true
+		}
+	}
+	return Project{}, false
+}
+
+func (c *Client) ListSecrets(ctx context.Context, projectID string) ([]EnvSecret, error) {
+	path := "/api/experimental/secret"
+	if projectID != "" {
+		path += "?projectID=" + url.QueryEscape(projectID)
+	}
+	var resp struct {
+		Data []EnvSecret `json:"data"`
+	}
+	err := c.do(ctx, http.MethodGet, path, nil, &resp)
+	return resp.Data, err
+}
+
+func (c *Client) SetSecret(ctx context.Context, name, value, scope, projectID string) error {
+	body := map[string]any{"name": name, "value": value, "scope": scope}
+	if projectID != "" {
+		body["projectID"] = projectID
+	}
+	return c.do(ctx, http.MethodPut, "/api/experimental/secret", body, nil)
+}
+
+func (c *Client) DeleteSecret(ctx context.Context, name, scope, projectID string) error {
+	q := url.Values{}
+	q.Set("name", name)
+	q.Set("scope", scope)
+	if projectID != "" {
+		q.Set("projectID", projectID)
+	}
+	return c.do(ctx, http.MethodDelete, "/api/experimental/secret?"+q.Encode(), nil, nil)
+}
+
+func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, reader)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.pass != "" {
+		req.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("opencode:"+c.pass)))
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		detail := strings.TrimSpace(string(raw))
+		if len(detail) > 600 {
+			detail = detail[:600]
+		}
+		return fmt.Errorf("opencode %s %s: HTTP %d: %s", method, path, resp.StatusCode, detail)
+	}
+	if out != nil && len(raw) > 0 {
+		if err := json.Unmarshal(raw, out); err != nil {
+			return fmt.Errorf("opencode %s: decode: %w", path, err)
+		}
+	}
+	return nil
+}
+
+type ModelRef struct {
+	ProviderID string `json:"providerID"`
+	ID         string `json:"id"`
+	Variant    string `json:"variant,omitempty"`
+}
+
+type Session struct {
+	ID        string    `json:"id"`
+	ParentID  string    `json:"parentID"`
+	ProjectID string    `json:"projectID"`
+	Title     string    `json:"title"`
+	Model     *ModelRef `json:"model,omitempty"`
+	Cost      float64   `json:"cost"`
+	Tokens    Tokens    `json:"tokens"`
+	Outcome   string    `json:"outcome"`
+	Location  struct {
+		Directory string `json:"directory"`
+	} `json:"location"`
+	Time struct {
+		Created float64 `json:"created"`
+		Updated float64 `json:"updated"`
+		Busy    float64 `json:"busy"`
+		Idle    float64 `json:"idle"`
+	} `json:"time"`
+}
+
+type Tokens struct {
+	Input     int `json:"input"`
+	Output    int `json:"output"`
+	Reasoning int `json:"reasoning"`
+}
+
+type createSession struct {
+	Title       string       `json:"title,omitempty"`
+	Location    *Location    `json:"location,omitempty"`
+	Model       *ModelRef    `json:"model,omitempty"`
+	Permissions []Permission `json:"permissions,omitempty"`
+}
+
+type Location struct {
+	Directory string `json:"directory"`
+}
+
+type Permission struct {
+	Action   string `json:"action"`
+	Resource string `json:"resource"`
+	Effect   string `json:"effect"`
+}
+
+func (c *Client) CreateSession(ctx context.Context, title, directory, model, effort string) (Session, error) {
+	body := createSession{
+		Title:    title,
+		Location: &Location{Directory: directory},
+		// Dangerous tools ask the human; Nexus bridges the request. Reads and
+		// planning stay frictionless. Opencode still applies its own agent rules
+		// on top of this.
+		Permissions: []Permission{
+			{Action: "bash", Resource: "*", Effect: "ask"},
+			{Action: "shell", Resource: "*", Effect: "ask"},
+			{Action: "edit", Resource: "*", Effect: "ask"},
+			{Action: "write", Resource: "*", Effect: "ask"},
+			{Action: "webfetch", Resource: "*", Effect: "ask"},
+		},
+	}
+	if strings.TrimSpace(model) != "" {
+		provider, id, ok := strings.Cut(strings.TrimSpace(model), "/")
+		if ok && provider != "" && id != "" {
+			body.Model = &ModelRef{ProviderID: provider, ID: id}
+			if strings.TrimSpace(effort) != "" {
+				body.Model.Variant = strings.TrimSpace(effort)
+			}
+		}
+	}
+	var resp struct {
+		Data Session `json:"data"`
+	}
+	if err := c.do(ctx, http.MethodPost, "/api/session", body, &resp); err != nil {
+		return Session{}, err
+	}
+	return resp.Data, nil
+}
+
+type PermissionRequest struct {
+	ID        string   `json:"id"`
+	SessionID string   `json:"sessionID"`
+	Action    string   `json:"action"`
+	Resources []string `json:"resources"`
+	Message   string   `json:"message"`
+	Metadata  any      `json:"metadata"`
+}
+
+func (c *Client) Permissions(ctx context.Context, directory string) ([]PermissionRequest, error) {
+	path := "/api/permission/request"
+	if strings.TrimSpace(directory) != "" {
+		path += "?location%5Bdirectory%5D=" + url.QueryEscape(directory)
+	}
+	var resp struct {
+		Data []PermissionRequest `json:"data"`
+	}
+	err := c.do(ctx, http.MethodGet, path, nil, &resp)
+	return resp.Data, err
+}
+
+func (c *Client) ReplyPermission(ctx context.Context, sessionID, requestID, decision, message string) error {
+	body := map[string]any{"decision": decision}
+	if strings.TrimSpace(message) != "" {
+		body["message"] = message
+	}
+	return c.do(ctx, http.MethodPost, "/api/session/"+sessionID+"/permission/"+requestID+"/reply", body, nil)
+}
+
+type PromptFile struct {
+	URI  string `json:"uri"`
+	Name string `json:"name,omitempty"`
+}
+
+func (c *Client) Prompt(ctx context.Context, sessionID, text string, skills []string, files []PromptFile) error {
+	body := map[string]any{"text": text}
+	if len(files) > 0 {
+		body["files"] = files
+	}
+	if len(skills) > 0 {
+		refs := make([]map[string]string, 0, len(skills))
+		for _, id := range skills {
+			if strings.TrimSpace(id) != "" {
+				refs = append(refs, map[string]string{"id": id})
+			}
+		}
+		if len(refs) > 0 {
+			body["skills"] = refs
+		}
+	}
+	return c.do(ctx, http.MethodPost, "/api/session/"+sessionID+"/prompt", body, nil)
+}
+
+func (c *Client) Wait(ctx context.Context, sessionID string) error {
+	return c.do(ctx, http.MethodPost, "/api/experimental/session/"+sessionID+"/wait", nil, nil)
+}
+
+func (c *Client) Session(ctx context.Context, sessionID string) (Session, error) {
+	var resp struct {
+		Data Session `json:"data"`
+	}
+	err := c.do(ctx, http.MethodGet, "/api/session/"+sessionID, nil, &resp)
+	return resp.Data, err
+}
+
+func (c *Client) Interrupt(ctx context.Context, sessionID string) error {
+	return c.do(ctx, http.MethodPost, "/api/session/"+sessionID+"/interrupt", nil, nil)
+}
+
+func (c *Client) DeleteSession(ctx context.Context, sessionID string) error {
+	return c.do(ctx, http.MethodDelete, "/api/session/"+sessionID, nil, nil)
+}
+
+type Message struct {
+	ID      string  `json:"id"`
+	Type    string  `json:"type"`
+	Text    string  `json:"text"`
+	Content []Part  `json:"content"`
+	Cost    float64 `json:"cost"`
+	Tokens  Tokens  `json:"tokens"`
+	Finish  string  `json:"finish"`
+	Error   *struct {
+		Type    string `json:"type"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+type Part struct {
+	Type     string          `json:"type"`
+	Text     string          `json:"text"`
+	ID       string          `json:"id"`
+	Name     string          `json:"name"`
+	Executed bool            `json:"executed"`
+	State    json.RawMessage `json:"state"`
+}
+
+// Messages returns the session transcript, oldest first.
+func (c *Client) Messages(ctx context.Context, sessionID string) ([]Message, error) {
+	var resp struct {
+		Data []Message `json:"data"`
+	}
+	err := c.do(ctx, http.MethodGet, "/api/session/"+sessionID+"/message?order=asc&limit=200", nil, &resp)
+	return resp.Data, err
+}
+
+// Output concatenates the assistant text of a completed session.
+func Output(messages []Message) string {
+	var b strings.Builder
+	for _, m := range messages {
+		if m.Type != "assistant" {
+			continue
+		}
+		for _, p := range m.Content {
+			if p.Type == "text" && strings.TrimSpace(p.Text) != "" {
+				if b.Len() > 0 {
+					b.WriteString("\n\n")
+				}
+				b.WriteString(p.Text)
+			}
+		}
+	}
+	return b.String()
+}

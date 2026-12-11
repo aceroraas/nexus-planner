@@ -1,0 +1,500 @@
+// Package telegram runs the project chatbots. One bot token belongs to one
+// project; the bot forwards text to that project's Nexus assistant and answers
+// with the assistant's reply plus any actions it executed.
+package telegram
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"nexus/internal/opencode"
+	"nexus/internal/planner"
+)
+
+type Assistant interface {
+	GlobalReplyWithFiles(ctx context.Context, text string, files []opencode.PromptFile) (planner.AssistantMessage, planner.AssistantMessage, error)
+	Supports(ctx context.Context, capability string) bool
+}
+
+type Approver interface {
+	Approve(runID, stepID string, approved bool) bool
+}
+
+type Bot struct {
+	store     *planner.Store
+	assistant Assistant
+	approver  Approver
+	logger    *slog.Logger
+	baseURL   string
+	client    *http.Client
+
+	mu      sync.Mutex
+	running map[string]context.CancelFunc
+}
+
+func New(store *planner.Store, assistant Assistant, approver Approver, logger *slog.Logger) *Bot {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Bot{
+		store: store, assistant: assistant, approver: approver, logger: logger,
+		baseURL: "https://api.telegram.org",
+		client:  &http.Client{Timeout: 40 * time.Second},
+		running: make(map[string]context.CancelFunc),
+	}
+}
+
+// SetBaseURL changes the Telegram API root (tests use a local double).
+func (b *Bot) SetBaseURL(u string) { b.baseURL = strings.TrimRight(u, "/") }
+
+func (b *Bot) Run(ctx context.Context) error {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	b.sync(ctx)
+	for {
+		select {
+		case <-ctx.Done():
+			b.stopAll()
+			return ctx.Err()
+		case <-ticker.C:
+			b.sync(ctx)
+		}
+	}
+}
+
+func (b *Bot) stopAll() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, cancel := range b.running {
+		cancel()
+	}
+	b.running = map[string]context.CancelFunc{}
+}
+
+func (b *Bot) sync(ctx context.Context) {
+	channels, err := b.store.ListEnabledTelegramChannels(ctx)
+	if err != nil {
+		b.logger.Warn("telegram.channels", "err", err)
+		return
+	}
+	active := map[string]bool{}
+	for _, ch := range channels {
+		active[ch.ID] = true
+		b.mu.Lock()
+		_, exists := b.running[ch.ID]
+		if !exists && strings.TrimSpace(ch.Token) != "" {
+			runCtx, cancel := context.WithCancel(ctx)
+			b.running[ch.ID] = cancel
+			go b.poll(runCtx, ch)
+			b.logger.Info("telegram.started", "channel", ch.ID)
+		}
+		b.mu.Unlock()
+	}
+	b.mu.Lock()
+	for id, cancel := range b.running {
+		if !active[id] {
+			cancel()
+			delete(b.running, id)
+		}
+	}
+	b.mu.Unlock()
+}
+
+func (b *Bot) poll(ctx context.Context, ch planner.TelegramChannel) {
+	offset := int64(0)
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		updates, err := b.getUpdates(ctx, ch.Token, offset)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			b.logger.Warn("telegram.poll", "channel", ch.ID, "err", err)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(3 * time.Second):
+			}
+			continue
+		}
+		for _, update := range updates {
+			if update.UpdateID >= offset {
+				offset = update.UpdateID + 1
+			}
+			if update.Message == nil {
+				continue
+			}
+			b.handle(ctx, ch, *update.Message)
+		}
+	}
+}
+
+func (b *Bot) handle(ctx context.Context, ch planner.TelegramChannel, msg message) {
+	chatID := fmt.Sprintf("%d", msg.Chat.ID)
+	if ch.ChatID != "" && ch.ChatID != chatID {
+		return
+	}
+	if ch.ChatID == "" {
+		if err := b.store.UpdateTelegramChatID(ctx, ch.ID, chatID); err != nil {
+			b.logger.Warn("telegram.bind_chat", "channel", ch.ID, "err", err)
+		}
+		ch.ChatID = chatID
+	}
+	text := strings.TrimSpace(msg.Text)
+	if text == "/start" || text == "/help" || text == "" {
+		_ = b.send(ctx, ch.Token, chatID, "Soy el asistente de Nexus Planner. Contame qué plan, rutina o skill querés armar. También podés preguntarme por el estado del proyecto.")
+		return
+	}
+	if strings.HasPrefix(text, "/aprobar ") || strings.HasPrefix(text, "/rechazar ") {
+		fields := strings.Fields(text)
+		if len(fields) != 3 || b.approver == nil {
+			_ = b.send(ctx, ch.Token, chatID, "Uso: /aprobar <run> <step> o /rechazar <run> <step>")
+			return
+		}
+		approved := fields[0] == "/aprobar"
+		if b.approver.Approve(fields[1], fields[2], approved) {
+			_ = b.send(ctx, ch.Token, chatID, "Decisión registrada. El run continúa.")
+		} else {
+			_ = b.send(ctx, ch.Token, chatID, "No hay una aprobación pendiente con esos IDs.")
+		}
+		return
+	}
+	if text == "/estado" || text == "/status" {
+		b.sendStatus(ctx, ch, chatID)
+		return
+	}
+	if msg.Voice != nil {
+		b.handleVoice(ctx, ch, chatID, msg.Voice.FileID)
+		return
+	}
+	if len(msg.Photo) > 0 {
+		b.handlePhoto(ctx, ch, chatID, msg.Photo[len(msg.Photo)-1].FileID)
+		return
+	}
+
+	_ = b.chatAction(ctx, ch.Token, chatID, "typing")
+	_, reply, err := b.assistant.GlobalReplyWithFiles(ctx, text, nil)
+	if err != nil {
+		b.logger.Warn("telegram.assistant", "channel", ch.ID, "err", err)
+		_ = b.send(ctx, ch.Token, chatID, "No pude responder: "+err.Error())
+		return
+	}
+	out := reply.Content
+	var actions []struct {
+		Detail string `json:"detail"`
+		OK     bool   `json:"ok"`
+	}
+	if json.Unmarshal([]byte(reply.Actions), &actions) == nil && len(actions) > 0 {
+		var lines []string
+		for _, a := range actions {
+			if a.Detail != "" {
+				lines = append(lines, "• "+a.Detail)
+			}
+		}
+		if len(lines) > 0 {
+			out += "\n\n" + strings.Join(lines, "\n")
+		}
+	}
+	_ = b.send(ctx, ch.Token, chatID, out)
+}
+
+// alertTarget resolves where a project wants its alerts and which global bot
+// token sends them. The assistant chat and an alert group can differ.
+func (b *Bot) alertTarget(ctx context.Context, projectID string) (string, string, planner.ProjectTelegram, bool) {
+	settings, err := b.store.ProjectTelegram(ctx, projectID)
+	if err != nil || !settings.Enabled {
+		return "", "", settings, false
+	}
+	channels, err := b.store.ListEnabledTelegramChannels(ctx)
+	if err != nil || len(channels) == 0 {
+		return "", "", settings, false
+	}
+	token := channels[0].Token
+	chatID := strings.TrimSpace(settings.ChatID)
+	if chatID == "" && settings.UseGlobalChat {
+		for _, ch := range channels {
+			if strings.TrimSpace(ch.ChatID) != "" {
+				chatID = ch.ChatID
+				token = ch.Token
+				break
+			}
+		}
+	}
+	if chatID == "" {
+		return "", "", settings, false
+	}
+	return token, chatID, settings, true
+}
+
+// NotifyRunFinished reports a completed/failed run to the project's alert chat.
+func (b *Bot) NotifyRunFinished(ctx context.Context, projectID, runID, title, status, detail string) {
+	token, chatID, settings, ok := b.alertTarget(ctx, projectID)
+	if !ok {
+		return
+	}
+	if status == "completed" && !settings.NotifySuccess {
+		return
+	}
+	if status == "failed" && !settings.NotifyFailure {
+		return
+	}
+	name := "proyecto"
+	if project, err := b.store.GetProject(ctx, projectID); err == nil {
+		name = project.Name
+	}
+	label := "terminó"
+	if status == "failed" {
+		label = "falló"
+	}
+	msg := fmt.Sprintf("Proyecto: %s\nRun: %s\nLa ejecución %s.", name, title, label)
+	if strings.TrimSpace(detail) != "" {
+		msg += "\n" + detail
+	}
+	_ = b.send(ctx, token, chatID, msg)
+}
+
+// NotifyApproval sends the pending gate to the project's alert chat.
+func (b *Bot) NotifyApproval(ctx context.Context, projectID, runID, stepID, title string) {
+	token, chatID, settings, ok := b.alertTarget(ctx, projectID)
+	if !ok || !settings.NotifyApproval {
+		return
+	}
+	name := "proyecto"
+	if project, err := b.store.GetProject(ctx, projectID); err == nil {
+		name = project.Name
+	}
+	msg := fmt.Sprintf("Aprobación pendiente en %s: %s\n\n/aprobar %s %s\n/rechazar %s %s", name, title, runID, stepID, runID, stepID)
+	_ = b.send(ctx, token, chatID, msg)
+}
+
+func (b *Bot) handleVoice(ctx context.Context, ch planner.TelegramChannel, chatID, fileID string) {
+	if !b.assistant.Supports(ctx, "audio") {
+		_ = b.send(ctx, ch.Token, chatID, "El modelo del asistente no acepta audio. Elegí un modelo con audio en Nexus → Asistente → Modelo.")
+		return
+	}
+	path, cleanup, err := b.download(ctx, ch.Token, fileID, "audio.ogg")
+	if err != nil {
+		_ = b.send(ctx, ch.Token, chatID, "No pude descargar el audio: "+err.Error())
+		return
+	}
+	defer cleanup()
+	_ = b.chatAction(ctx, ch.Token, chatID, "typing")
+	_, reply, err := b.assistant.GlobalReplyWithFiles(ctx, "Transcribí el audio adjunto y respondé al pedido que contiene.", []opencode.PromptFile{{URI: "file://" + path, Name: "audio.ogg"}})
+	if err != nil {
+		_ = b.send(ctx, ch.Token, chatID, "No pude procesar el audio: "+err.Error())
+		return
+	}
+	_ = b.send(ctx, ch.Token, chatID, reply.Content)
+}
+
+func (b *Bot) handlePhoto(ctx context.Context, ch planner.TelegramChannel, chatID, fileID string) {
+	if !b.assistant.Supports(ctx, "image") {
+		_ = b.send(ctx, ch.Token, chatID, "El modelo del asistente no acepta imágenes. Elegí un modelo con imagen en Nexus → Asistente → Modelo.")
+		return
+	}
+	path, cleanup, err := b.download(ctx, ch.Token, fileID, "image.jpg")
+	if err != nil {
+		_ = b.send(ctx, ch.Token, chatID, "No pude descargar la imagen: "+err.Error())
+		return
+	}
+	defer cleanup()
+	_ = b.chatAction(ctx, ch.Token, chatID, "typing")
+	_, reply, err := b.assistant.GlobalReplyWithFiles(ctx, "Mirá la imagen adjunta y respondé al pedido que la acompaña.", []opencode.PromptFile{{URI: "file://" + path, Name: "image.jpg"}})
+	if err != nil {
+		_ = b.send(ctx, ch.Token, chatID, "No pude procesar la imagen: "+err.Error())
+		return
+	}
+	_ = b.send(ctx, ch.Token, chatID, reply.Content)
+}
+
+func (b *Bot) download(ctx context.Context, token, fileID, name string) (string, func(), error) {
+	var info struct {
+		OK     bool `json:"ok"`
+		Result struct {
+			FilePath string `json:"file_path"`
+		} `json:"result"`
+	}
+	if err := b.call(ctx, token, "getFile", url.Values{"file_id": {fileID}}, nil, &info); err != nil {
+		return "", func() {}, err
+	}
+	if !info.OK || info.Result.FilePath == "" {
+		return "", func() {}, fmt.Errorf("telegram no devolvió file_path")
+	}
+	dir, err := os.MkdirTemp("", "nexus-telegram-*")
+	if err != nil {
+		return "", func() {}, err
+	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
+	path := filepath.Join(dir, name)
+	endpoint := fmt.Sprintf("%s/file/bot%s/%s", b.baseURL, token, info.Result.FilePath)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		cleanup()
+		return "", func() {}, err
+	}
+	resp, err := b.client.Do(req)
+	if err != nil {
+		cleanup()
+		return "", func() {}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		cleanup()
+		return "", func() {}, fmt.Errorf("telegram file HTTP %d", resp.StatusCode)
+	}
+	out, err := os.Create(path)
+	if err != nil {
+		cleanup()
+		return "", func() {}, err
+	}
+	if _, err := io.Copy(out, io.LimitReader(resp.Body, 20<<20)); err != nil {
+		out.Close()
+		cleanup()
+		return "", func() {}, err
+	}
+	out.Close()
+	return path, cleanup, nil
+}
+
+func (b *Bot) sendStatus(ctx context.Context, ch planner.TelegramChannel, chatID string) {
+	projects, err := b.store.ListProjects(ctx)
+	if err != nil {
+		_ = b.send(ctx, ch.Token, chatID, "No pude leer los proyectos.")
+		return
+	}
+	var lines []string
+	for _, p := range projects {
+		plans, _ := b.store.ListPlans(ctx, p.ID)
+		var planLines []string
+		for _, plan := range plans {
+			status := plan.LastRunStatus
+			if status == "" {
+				status = "sin ejecutar"
+			}
+			planLines = append(planLines, fmt.Sprintf("%s=%s", plan.Name, status))
+		}
+		lines = append(lines, fmt.Sprintf("• %s: %s", p.Name, strings.Join(planLines, ", ")))
+	}
+	if len(lines) == 0 {
+		lines = []string{"No hay proyectos todavía."}
+	}
+	_ = b.send(ctx, ch.Token, chatID, "Estado:\n"+strings.Join(lines, "\n"))
+}
+
+// ---- Telegram HTTP ----
+
+type update struct {
+	UpdateID int64    `json:"update_id"`
+	Message  *message `json:"message"`
+}
+
+type message struct {
+	MessageID int64  `json:"message_id"`
+	Text      string `json:"text"`
+	Chat      struct {
+		ID   int64  `json:"id"`
+		Type string `json:"type"`
+	} `json:"chat"`
+	Voice *struct {
+		FileID   string `json:"file_id"`
+		Duration int    `json:"duration"`
+		MimeType string `json:"mime_type"`
+	} `json:"voice"`
+	Photo []struct {
+		FileID   string `json:"file_id"`
+		FileSize int    `json:"file_size"`
+		Width    int    `json:"width"`
+		Height   int    `json:"height"`
+	} `json:"photo"`
+}
+
+func (b *Bot) getUpdates(ctx context.Context, token string, offset int64) ([]update, error) {
+	q := url.Values{}
+	q.Set("timeout", "25")
+	if offset > 0 {
+		q.Set("offset", fmt.Sprintf("%d", offset))
+	}
+	var resp struct {
+		OK          bool     `json:"ok"`
+		Result      []update `json:"result"`
+		Description string   `json:"description"`
+	}
+	if err := b.call(ctx, token, "getUpdates", q, nil, &resp); err != nil {
+		return nil, err
+	}
+	if !resp.OK {
+		return nil, fmt.Errorf("telegram: %s", resp.Description)
+	}
+	return resp.Result, nil
+}
+
+func (b *Bot) send(ctx context.Context, token, chatID, text string) error {
+	for len(text) > 4000 {
+		if err := b.send(ctx, token, chatID, text[:4000]); err != nil {
+			return err
+		}
+		text = text[4000:]
+	}
+	body := map[string]any{"chat_id": chatID, "text": text, "disable_web_page_preview": true}
+	var resp struct {
+		OK          bool   `json:"ok"`
+		Description string `json:"description"`
+	}
+	return b.call(ctx, token, "sendMessage", nil, body, &resp)
+}
+
+func (b *Bot) chatAction(ctx context.Context, token, chatID, action string) error {
+	body := map[string]any{"chat_id": chatID, "action": action}
+	return b.call(ctx, token, "sendChatAction", nil, body, nil)
+}
+
+func (b *Bot) call(ctx context.Context, token, method string, query url.Values, body any, out any) error {
+	endpoint := fmt.Sprintf("%s/bot%s/%s", b.baseURL, token, method)
+	if len(query) > 0 {
+		endpoint += "?" + query.Encode()
+	}
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, reader)
+	if err != nil {
+		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := b.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return fmt.Errorf("telegram %s: HTTP %d: %s", method, resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	if out != nil {
+		return json.Unmarshal(raw, out)
+	}
+	return nil
+}

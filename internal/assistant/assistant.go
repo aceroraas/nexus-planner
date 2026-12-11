@@ -1,0 +1,843 @@
+// Package assistant implements the chat that helps a person create and improve
+// plans. It is one persistent opencode session per project plus a tiny action
+// protocol: the model can emit <nexus-action> JSON blocks that Nexus executes.
+package assistant
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"time"
+
+	"nexus/internal/opencode"
+	"nexus/internal/planner"
+)
+
+type Runner interface {
+	Start(ctx context.Context, runID string)
+}
+
+// Version is the Nexus Planner version the assistant knows about.
+const Version = "0.4.0"
+
+type Service struct {
+	store  *planner.Store
+	client *opencode.Client
+	runner Runner
+	logger *slog.Logger
+}
+
+func New(store *planner.Store, client *opencode.Client, runner Runner, logger *slog.Logger) *Service {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Service{store: store, client: client, runner: runner, logger: logger}
+}
+
+type action struct {
+	Action       string         `json:"action"`
+	ProjectID    string         `json:"project_id"`
+	Title        string         `json:"title"`
+	Description  string         `json:"description"`
+	Status       string         `json:"status"`
+	Priority     int            `json:"priority"`
+	PlanID       string         `json:"plan_id"`
+	TaskID       string         `json:"task_id"`
+	Name         string         `json:"name"`
+	Model        string         `json:"model"`
+	Effort       string         `json:"effort"`
+	Instructions string         `json:"instructions"`
+	Steps        []planner.Step `json:"steps"`
+}
+
+type ActionResult struct {
+	Type   string `json:"type"`
+	OK     bool   `json:"ok"`
+	Detail string `json:"detail"`
+	PlanID string `json:"plan_id,omitempty"`
+	RunID  string `json:"run_id,omitempty"`
+	TaskID string `json:"task_id,omitempty"`
+}
+
+var (
+	blockRe  = regexp.MustCompile(`(?s)<nexus-action>\s*(\{.*?\})\s*</nexus-action>`)
+	fenceRe  = regexp.MustCompile("(?s)```nexus-action\\s*(\\{.*?\\})\\s*```")
+	actionRe = regexp.MustCompile(`(?s)<nexus-action>.*?</nexus-action>|` + "```nexus-action.*?```")
+)
+
+func (s *Service) Reply(ctx context.Context, projectID, text string) (planner.AssistantMessage, planner.AssistantMessage, error) {
+	return s.ReplyWithFiles(ctx, projectID, text, nil)
+}
+
+func (s *Service) ReplyWithFiles(ctx context.Context, projectID, text string, files []opencode.PromptFile) (planner.AssistantMessage, planner.AssistantMessage, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return planner.AssistantMessage{}, planner.AssistantMessage{}, fmt.Errorf("mensaje vacío")
+	}
+	if s.client == nil {
+		return planner.AssistantMessage{}, planner.AssistantMessage{}, fmt.Errorf("opencode no está disponible")
+	}
+	project, err := s.store.GetProject(ctx, projectID)
+	if err != nil {
+		return planner.AssistantMessage{}, planner.AssistantMessage{}, err
+	}
+	user, err := s.store.AddAssistantMessage(ctx, planner.AssistantMessage{
+		ProjectID: projectID, Role: "user", Content: text,
+	})
+	if err != nil {
+		return planner.AssistantMessage{}, planner.AssistantMessage{}, err
+	}
+
+	sessionID, err := s.ensureSession(ctx, project)
+	if err != nil {
+		return user, planner.AssistantMessage{}, err
+	}
+	prompt := s.prompt(ctx, project, text)
+	callCtx, cancel := context.WithTimeout(ctx, 6*time.Minute)
+	defer cancel()
+	if err := s.client.Prompt(callCtx, sessionID, prompt, nil, files); err != nil {
+		return user, planner.AssistantMessage{}, err
+	}
+	if err := s.client.Wait(callCtx, sessionID); err != nil {
+		return user, planner.AssistantMessage{}, err
+	}
+	msgs, err := s.client.Messages(callCtx, sessionID)
+	if err != nil {
+		return user, planner.AssistantMessage{}, err
+	}
+	raw := lastAssistantText(msgs)
+	results := s.runActions(ctx, project, raw)
+	clean := strings.TrimSpace(actionRe.ReplaceAllString(raw, ""))
+	if clean == "" {
+		clean = "Listo."
+	}
+	actionsJSON, _ := json.Marshal(results)
+	reply, err := s.store.AddAssistantMessage(ctx, planner.AssistantMessage{
+		ProjectID: projectID, Role: "assistant", Content: clean, Actions: string(actionsJSON),
+	})
+	return user, reply, err
+}
+
+func (s *Service) ensureSession(ctx context.Context, project planner.Project) (string, error) {
+	if id, err := s.store.AssistantSession(ctx, project.ID); err == nil && id != "" {
+		// The private opencode server may have restarted since the session was
+		// stored. A dead id is replaced instead of failing the chat forever.
+		if _, err := s.client.Session(ctx, id); err == nil {
+			return id, nil
+		}
+	}
+	model, effort := s.assistantModel(ctx)
+	session, err := s.client.CreateSession(ctx, "Nexus Assistant · "+project.Name, project.Path, model, effort)
+	if err != nil {
+		return "", err
+	}
+	if err := s.store.SetAssistantSession(ctx, project.ID, session.ID); err != nil {
+		return "", err
+	}
+	return session.ID, nil
+}
+
+func (s *Service) prompt(ctx context.Context, project planner.Project, text string) string {
+	plans, _ := s.store.ListPlans(ctx, project.ID)
+	tasks, _ := s.store.ListTasks(ctx, project.ID)
+	contextJSON, _ := json.Marshal(map[string]any{
+		"project": map[string]string{"id": project.ID, "name": project.Name, "path": project.Path},
+		"plans":   plans,
+		"tasks":   tasks,
+	})
+	var b strings.Builder
+	b.WriteString("Sos el asistente de Nexus Planner, un plano de control sobre opencode.\n")
+	b.WriteString("Ayudás a crear, ordenar y mejorar planes, tareas y skills. Respondé breve y concreto.\n")
+	b.WriteString("No edites archivos. No ejecutes comandos. Tu salida es para una persona.\n")
+	b.WriteString("Si el MCP Engram está disponible, usalo para buscar y guardar memoria del proyecto.\n\n")
+	b.WriteString(s.systemContext(ctx))
+	b.WriteString("\n\n")
+	b.WriteString("Contexto actual (JSON):\n")
+	b.Write(contextJSON)
+	b.WriteString("\n\nAcciones disponibles. Para ejecutar una, incluí un bloque EXACTO:\n")
+	b.WriteString(`<nexus-action>{"action":"create_task","title":"...","description":"...","status":"todo","priority":1,"plan_id":""}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"create_plan","name":"...","description":"...","model":"provider/model","effort":"high","steps":[{"stage":"...","title":"...","prompt":"...","model":"","effort":"","skills":[]}]}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"update_plan","plan_id":"...","name":"...","description":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"run_plan","plan_id":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"create_skill","name":"...","description":"...","instructions":"..."}</nexus-action>` + "\n\n")
+	b.WriteString("Reglas: create_plan usa el proyecto actual. Los pasos deben ser instrucciones concretas. ")
+	b.WriteString("Si el usuario pide algo que no podés hacer con esas acciones, explicá qué falta. ")
+	b.WriteString("Después de las acciones, agregá una respuesta breve para la persona.\n\n")
+	b.WriteString("Mensaje de la persona:\n" + text)
+	return b.String()
+}
+
+func (s *Service) runActions(ctx context.Context, project planner.Project, raw string) []ActionResult {
+	var out []ActionResult
+	matches := blockRe.FindAllStringSubmatch(raw, -1)
+	matches = append(matches, fenceRe.FindAllStringSubmatch(raw, -1)...)
+	for _, match := range matches {
+		if len(match) < 2 {
+			continue
+		}
+		var a action
+		if err := json.Unmarshal([]byte(match[1]), &a); err != nil {
+			out = append(out, ActionResult{Type: "invalid", OK: false, Detail: err.Error()})
+			continue
+		}
+		out = append(out, s.execute(ctx, project, a))
+	}
+	if out == nil {
+		out = []ActionResult{}
+	}
+	return out
+}
+
+func (s *Service) execute(ctx context.Context, project planner.Project, a action) ActionResult {
+	switch a.Action {
+	case "create_task":
+		title := strings.TrimSpace(a.Title)
+		if title == "" {
+			return ActionResult{Type: a.Action, OK: false, Detail: "falta title"}
+		}
+		status := strings.TrimSpace(a.Status)
+		if status == "" {
+			status = planner.TaskTodo
+		}
+		var planID *string
+		if strings.TrimSpace(a.PlanID) != "" {
+			planID = &a.PlanID
+		}
+		task, err := s.store.CreateTask(ctx, planner.Task{
+			ProjectID: project.ID, Title: title, Description: strings.TrimSpace(a.Description),
+			Status: status, Priority: a.Priority, PlanID: planID,
+		})
+		if err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		return ActionResult{Type: a.Action, OK: true, Detail: "Tarea creada: " + task.Title, TaskID: task.ID}
+
+	case "create_plan":
+		name := strings.TrimSpace(a.Name)
+		if name == "" {
+			return ActionResult{Type: a.Action, OK: false, Detail: "falta name"}
+		}
+		steps := cleanSteps(a.Steps)
+		if err := validateDirs(project.Path, steps); err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		plan, err := s.store.CreatePlan(ctx, planner.Plan{
+			ProjectID: project.ID, Name: name, Description: strings.TrimSpace(a.Description),
+			Model: strings.TrimSpace(a.Model), Effort: strings.TrimSpace(a.Effort),
+			Enabled: true, Steps: steps,
+		})
+		if err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		return ActionResult{Type: a.Action, OK: true, Detail: fmt.Sprintf("Plan creado: %s (%d pasos)", plan.Name, len(plan.Steps)), PlanID: plan.ID}
+
+	case "update_plan":
+		plan, err := s.store.GetPlan(ctx, a.PlanID)
+		if err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		if strings.TrimSpace(a.Name) != "" {
+			plan.Name = strings.TrimSpace(a.Name)
+		}
+		if strings.TrimSpace(a.Description) != "" {
+			plan.Description = strings.TrimSpace(a.Description)
+		}
+		if strings.TrimSpace(a.Model) != "" {
+			plan.Model = strings.TrimSpace(a.Model)
+		}
+		if strings.TrimSpace(a.Effort) != "" {
+			plan.Effort = strings.TrimSpace(a.Effort)
+		}
+		if len(a.Steps) > 0 {
+			plan.Steps = cleanSteps(a.Steps)
+			if err := validateDirs(project.Path, plan.Steps); err != nil {
+				return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+			}
+		}
+		if _, err := s.store.SavePlan(ctx, plan); err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		return ActionResult{Type: a.Action, OK: true, Detail: "Plan actualizado: " + plan.Name, PlanID: plan.ID}
+
+	case "run_plan":
+		run, err := s.store.CreateRun(ctx, a.PlanID, "", "assistant")
+		if err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		s.runner.Start(context.Background(), run.ID)
+		return ActionResult{Type: a.Action, OK: true, Detail: "Run iniciado", PlanID: a.PlanID, RunID: run.ID}
+
+	case "create_skill":
+		name := strings.TrimSpace(a.Name)
+		if name == "" {
+			return ActionResult{Type: a.Action, OK: false, Detail: "falta name"}
+		}
+		slug := slugify(name)
+		dir := filepath.Join(project.Path, ".opencode", "skills", slug)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		body := fmt.Sprintf("---\nname: %s\ndescription: %s\n---\n\n%s\n", slug, strings.TrimSpace(a.Description), strings.TrimSpace(a.Instructions))
+		path := filepath.Join(dir, "SKILL.md")
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		return ActionResult{Type: a.Action, OK: true, Detail: "Skill creada: " + path}
+
+	default:
+		return ActionResult{Type: a.Action, OK: false, Detail: "acción desconocida"}
+	}
+}
+
+func validateDirs(projectPath string, steps []planner.Step) error {
+	for _, st := range steps {
+		dir := strings.TrimSpace(st.Directory)
+		if dir == "" {
+			continue
+		}
+		if !filepath.IsAbs(dir) {
+			dir = filepath.Join(projectPath, dir)
+		}
+		info, err := os.Stat(filepath.Clean(dir))
+		if err != nil || !info.IsDir() {
+			return fmt.Errorf("el paso %q apunta a una carpeta inexistente: %s", st.Title, st.Directory)
+		}
+	}
+	return nil
+}
+
+func cleanSteps(in []planner.Step) []planner.Step {
+	out := make([]planner.Step, 0, len(in))
+	for _, st := range in {
+		st.Title = strings.TrimSpace(st.Title)
+		if st.Title == "" {
+			continue
+		}
+		st.Stage = strings.TrimSpace(st.Stage)
+		st.Prompt = strings.TrimSpace(st.Prompt)
+		st.Directory = strings.TrimSpace(st.Directory)
+		st.Model = strings.TrimSpace(st.Model)
+		st.Effort = strings.TrimSpace(st.Effort)
+		if st.Skills == nil {
+			st.Skills = []string{}
+		}
+		out = append(out, st)
+	}
+	return out
+}
+
+func (s *Service) assistantModel(ctx context.Context) (string, string) {
+	return s.store.Setting(ctx, "assistant_model", ""), s.store.Setting(ctx, "assistant_effort", "")
+}
+
+// Supports reports whether the configured assistant model accepts a modality
+// such as audio or image. An empty model means opencode's default, unknown.
+func (s *Service) Supports(ctx context.Context, capability string) bool {
+	model, _ := s.assistantModel(ctx)
+	if model == "" || s.client == nil {
+		return false
+	}
+	models, err := s.client.Models(ctx)
+	if err != nil {
+		return false
+	}
+	for _, m := range models {
+		if m.ProviderID+"/"+m.ID != model {
+			continue
+		}
+		for _, in := range m.Capabilities.Input {
+			if in == capability {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Service) systemContext(ctx context.Context) string {
+	host, _ := os.Hostname()
+	user, _ := os.UserHomeDir()
+	cwd, _ := os.Getwd()
+	var info opencode.Info
+	var projects int
+	var models int
+	var latest, mcps string
+	if s.client != nil {
+		if v, err := s.client.Info(ctx); err == nil {
+			info = v
+		}
+		if list, err := s.client.Projects(ctx); err == nil {
+			projects = len(list)
+		}
+		if list, err := s.client.Models(ctx); err == nil {
+			models = len(list)
+		}
+		if list, err := s.client.MCPs(ctx, cwd); err == nil {
+			var names []string
+			engram := false
+			for _, m := range list {
+				names = append(names, m.Name+"="+m.Status.Status)
+				if m.Name == "engram" && m.Status.Status == "connected" {
+					engram = true
+				}
+			}
+			mcps = strings.Join(names, ", ")
+			if engram {
+				mcps = "Engram detectado y conectado. " + mcps
+			}
+		}
+	}
+	if rel, err := opencode.LatestRelease(ctx); err == nil && rel.Tag != "" {
+		latest = rel.Tag
+		if rel.Name != "" {
+			latest += " (" + rel.Name + ")"
+		}
+		if rel.Body != "" {
+			notes := rel.Body
+			if len(notes) > 1600 {
+				notes = notes[:1600] + "…"
+			}
+			latest += "\n  notas: " + notes
+		}
+	} else {
+		latest = "no disponible"
+	}
+	model, effort := s.assistantModel(ctx)
+	if model == "" {
+		model = "default de opencode"
+	}
+	if effort == "" {
+		effort = "default"
+	}
+	return fmt.Sprintf(`Contexto de Nexus y de la máquina:
+- Nexus Planner v%s: proyectos, tareas, planes por etapas/pasos, runs, modelos/efforts de opencode, skills, secretos cifrados, tareas recurrentes/directas, aprobaciones, análisis por run y Telegram.
+- Acciones que podés emitir: create_task, create_plan, update_plan, run_plan, create_skill. Usá <nexus-action> JSON.
+- opencode: %s · %s · %d proyectos conocidos · %d modelos en el catálogo. Última versión publicada: %s. Documentación y capacidades: https://opencode.ai/docs/.
+- Modelo del asistente: %s · esfuerzo %s.
+- Máquina: %s/%s · host %s · usuario/home %s · cwd %s · %d CPUs · Go %s.
+- MCP de opencode en este proyecto: %s.
+- opencode expone sesiones, tools, MCP, skills, permisos, automations, voz, mobile y API. Nexus no reimplementa eso; lo orquesta.`,
+		Version, info.Version, info.URLs, projects, models, latest, model, effort,
+		runtime.GOOS, runtime.GOARCH, host, user, cwd, runtime.NumCPU(), runtime.Version(), mcps)
+}
+
+func lastAssistantText(msgs []opencode.Message) string {
+	var texts []string
+	for _, m := range msgs {
+		if m.Type != "assistant" {
+			continue
+		}
+		for _, p := range m.Content {
+			if p.Type == "text" && strings.TrimSpace(p.Text) != "" {
+				texts = append(texts, strings.TrimSpace(p.Text))
+			}
+		}
+	}
+	if len(texts) == 0 {
+		return ""
+	}
+	return texts[len(texts)-1]
+}
+
+func slugify(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	var b strings.Builder
+	lastDash := false
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+			lastDash = false
+		case r == '-' || r == '_' || r == ' ' || r == '.':
+			if !lastDash && b.Len() > 0 {
+				b.WriteByte('-')
+				lastDash = true
+			}
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if out == "" {
+		out = fmt.Sprintf("skill-%d", time.Now().Unix())
+	}
+	if len(out) > 48 {
+		out = out[:48]
+	}
+	return out
+}
+
+// AnalyzeRun is the automatic post-run review. It stores one assistant message
+// with what happened and concrete suggestions for the plan.
+func (s *Service) AnalyzeRun(ctx context.Context, runID string) error {
+	if s.client == nil {
+		return fmt.Errorf("opencode no está disponible")
+	}
+	run, err := s.store.GetRun(ctx, runID)
+	if err != nil {
+		return err
+	}
+	plan, err := s.store.GetPlan(ctx, run.PlanID)
+	if err != nil {
+		return err
+	}
+	project, err := s.store.GetProject(ctx, plan.ProjectID)
+	if err != nil {
+		return err
+	}
+	sessionID, err := s.ensureRunSession(ctx, run, project)
+	if err != nil {
+		return err
+	}
+	prompt := s.analysisPrompt(ctx, run, plan, project)
+	callCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	if err := s.client.Prompt(callCtx, sessionID, prompt, nil, nil); err != nil {
+		return err
+	}
+	if err := s.client.Wait(callCtx, sessionID); err != nil {
+		return err
+	}
+	msgs, err := s.client.Messages(callCtx, sessionID)
+	if err != nil {
+		return err
+	}
+	text := strings.TrimSpace(lastAssistantText(msgs))
+	if text == "" {
+		text = "El run terminó, pero el analista no devolvió texto."
+	}
+	_, err = s.store.AddRunMessage(ctx, planner.AssistantMessage{
+		Role: "assistant", Content: text, Actions: "[]",
+	}, runID)
+	return err
+}
+
+// DiscussRun is the per-run chat. Actions are executed against the project, so
+// the person can ask the assistant to improve the plan or create a new one.
+func (s *Service) DiscussRun(ctx context.Context, runID, text string) (planner.AssistantMessage, planner.AssistantMessage, error) {
+	return s.DiscussRunWithFiles(ctx, runID, text, nil)
+}
+
+func (s *Service) DiscussRunWithFiles(ctx context.Context, runID, text string, files []opencode.PromptFile) (planner.AssistantMessage, planner.AssistantMessage, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return planner.AssistantMessage{}, planner.AssistantMessage{}, fmt.Errorf("mensaje vacío")
+	}
+	if s.client == nil {
+		return planner.AssistantMessage{}, planner.AssistantMessage{}, fmt.Errorf("opencode no está disponible")
+	}
+	run, err := s.store.GetRun(ctx, runID)
+	if err != nil {
+		return planner.AssistantMessage{}, planner.AssistantMessage{}, err
+	}
+	plan, err := s.store.GetPlan(ctx, run.PlanID)
+	if err != nil {
+		return planner.AssistantMessage{}, planner.AssistantMessage{}, err
+	}
+	project, err := s.store.GetProject(ctx, plan.ProjectID)
+	if err != nil {
+		return planner.AssistantMessage{}, planner.AssistantMessage{}, err
+	}
+	sessionID, err := s.ensureRunSession(ctx, run, project)
+	if err != nil {
+		return planner.AssistantMessage{}, planner.AssistantMessage{}, err
+	}
+	user, err := s.store.AddRunMessage(ctx, planner.AssistantMessage{Role: "user", Content: text, Actions: "[]"}, runID)
+	if err != nil {
+		return user, planner.AssistantMessage{}, err
+	}
+	prompt := s.runChatPrompt(ctx, run, plan, project, text)
+	callCtx, cancel := context.WithTimeout(ctx, 6*time.Minute)
+	defer cancel()
+	if err := s.client.Prompt(callCtx, sessionID, prompt, nil, files); err != nil {
+		return user, planner.AssistantMessage{}, err
+	}
+	if err := s.client.Wait(callCtx, sessionID); err != nil {
+		return user, planner.AssistantMessage{}, err
+	}
+	msgs, err := s.client.Messages(callCtx, sessionID)
+	if err != nil {
+		return user, planner.AssistantMessage{}, err
+	}
+	raw := lastAssistantText(msgs)
+	results := s.runActions(ctx, project, raw)
+	clean := strings.TrimSpace(actionRe.ReplaceAllString(raw, ""))
+	if clean == "" {
+		clean = "Listo."
+	}
+	actionsJSON, _ := json.Marshal(results)
+	reply, err := s.store.AddRunMessage(ctx, planner.AssistantMessage{
+		Role: "assistant", Content: clean, Actions: string(actionsJSON),
+	}, runID)
+	return user, reply, err
+}
+
+func (s *Service) ensureRunSession(ctx context.Context, run planner.Run, project planner.Project) (string, error) {
+	if id, err := s.store.RunSession(ctx, run.ID); err == nil && id != "" {
+		if _, err := s.client.Session(ctx, id); err == nil {
+			return id, nil
+		}
+	}
+	model, effort := s.assistantModel(ctx)
+	session, err := s.client.CreateSession(ctx, "Análisis · "+run.Title, project.Path, model, effort)
+	if err != nil {
+		return "", err
+	}
+	if err := s.store.SetRunSession(ctx, run.ID, session.ID); err != nil {
+		return "", err
+	}
+	return session.ID, nil
+}
+
+func (s *Service) analysisPrompt(ctx context.Context, run planner.Run, plan planner.Plan, project planner.Project) string {
+	direct := plan.Hidden || run.Trigger == "direct"
+	var b strings.Builder
+	b.WriteString("Sos el analista de Nexus Planner. Analizá este run terminado con honestidad y proponé mejoras concretas.\n")
+	b.WriteString("No edites archivos, no ejecutes comandos, no inventes resultados. Respondé breve, en español.\n\n")
+	b.WriteString("Contexto del run (JSON, salidas recortadas):\n")
+	b.WriteString(s.runContext(ctx, run, plan, project))
+	b.WriteString("\n\nDevolvé exactamente estas secciones:\n")
+	b.WriteString("1. Resultado: qué se logró y qué no.\n")
+	b.WriteString("2. Causa: por qué falló o por qué fue lento/caro, si aplica.\n")
+	b.WriteString("3. Sugerencias: 3-5 cambios concretos al plan, pasos, modelo, esfuerzo o instrucciones.\n")
+	b.WriteString("4. Permisos: si faltó una credencial, token, SSH, sudo o variable de entorno, decí cuál y para qué.\n")
+	if direct {
+		b.WriteString("5. Plan reusable: proponé un plan en pasos que capture esta tarea directa para repetirla.\n")
+	}
+	return b.String()
+}
+
+func (s *Service) runChatPrompt(ctx context.Context, run planner.Run, plan planner.Plan, project planner.Project, text string) string {
+	var b strings.Builder
+	b.WriteString("Sos el asistente de Nexus Planner. Estás revisando un run concreto con la persona.\n")
+	b.WriteString("No edites archivos. Si querés cambiar el plan, incluí un bloque <nexus-action>{\"action\":\"update_plan\",...}</nexus-action>.\n\n")
+	b.WriteString("Contexto del run:\n")
+	b.WriteString(s.runContext(ctx, run, plan, project))
+	b.WriteString("\n\nAcciones: update_plan, create_plan, create_task, run_plan, create_skill (mismo formato que el asistente).\n")
+	b.WriteString("Mensaje de la persona:\n" + text)
+	return b.String()
+}
+
+func (s *Service) runContext(ctx context.Context, run planner.Run, plan planner.Plan, project planner.Project) string {
+	type stepView struct {
+		Title  string `json:"title"`
+		Status string `json:"status"`
+		Model  string `json:"model"`
+		Effort string `json:"effort"`
+		Error  string `json:"error,omitempty"`
+		Output string `json:"output,omitempty"`
+		Tokens int    `json:"tokens"`
+	}
+	steps := make([]stepView, 0, len(run.Steps))
+	for _, st := range run.Steps {
+		out := strings.TrimSpace(st.Output)
+		if len(out) > 3000 {
+			out = out[:3000] + "…"
+		}
+		steps = append(steps, stepView{
+			Title: st.Title, Status: st.Status, Model: st.ModelUsed, Effort: st.Effort,
+			Error: st.Error, Output: out, Tokens: st.InputTokens + st.OutputTokens,
+		})
+	}
+	direct := plan.Hidden || run.Trigger == "direct"
+	payload := map[string]any{
+		"run": map[string]any{
+			"id": run.ID, "title": run.Title, "status": run.Status, "trigger": run.Trigger,
+			"error": run.Error, "direct": direct,
+		},
+		"project": map[string]string{"id": project.ID, "name": project.Name, "path": project.Path},
+		"plan":    map[string]string{"id": plan.ID, "name": plan.Name, "description": plan.Description, "model": plan.Model, "effort": plan.Effort},
+		"steps":   steps,
+	}
+	if run.TaskID != nil {
+		if task, err := s.store.GetTask(ctx, *run.TaskID); err == nil {
+			payload["task"] = map[string]any{"id": task.ID, "title": task.Title, "mode": task.Mode, "direct_prompt": task.DirectPrompt}
+		}
+	}
+	raw, _ := json.Marshal(payload)
+	return string(raw)
+}
+
+// GlobalReplyWithFiles is the project-agnostic assistant used by the web
+// assistant and Telegram. It knows every project and can act on any of them,
+// but actions must name their project explicitly.
+func (s *Service) GlobalReplyWithFiles(ctx context.Context, text string, files []opencode.PromptFile) (planner.AssistantMessage, planner.AssistantMessage, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return planner.AssistantMessage{}, planner.AssistantMessage{}, fmt.Errorf("mensaje vacío")
+	}
+	if s.client == nil {
+		return planner.AssistantMessage{}, planner.AssistantMessage{}, fmt.Errorf("opencode no está disponible")
+	}
+	user, err := s.store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "user", Content: text})
+	if err != nil {
+		return user, planner.AssistantMessage{}, err
+	}
+	sessionID, err := s.ensureGlobalSession(ctx)
+	if err != nil {
+		return user, planner.AssistantMessage{}, err
+	}
+	prompt := s.globalPrompt(ctx, text)
+	callCtx, cancel := context.WithTimeout(ctx, 6*time.Minute)
+	defer cancel()
+	if err := s.client.Prompt(callCtx, sessionID, prompt, nil, files); err != nil {
+		return user, planner.AssistantMessage{}, err
+	}
+	if err := s.client.Wait(callCtx, sessionID); err != nil {
+		return user, planner.AssistantMessage{}, err
+	}
+	msgs, err := s.client.Messages(callCtx, sessionID)
+	if err != nil {
+		return user, planner.AssistantMessage{}, err
+	}
+	raw := lastAssistantText(msgs)
+	results := s.runGlobalActions(ctx, raw)
+	clean := strings.TrimSpace(actionRe.ReplaceAllString(raw, ""))
+	if clean == "" {
+		clean = "Listo."
+	}
+	actionsJSON, _ := json.Marshal(results)
+	reply, err := s.store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "assistant", Content: clean, Actions: string(actionsJSON)})
+	return user, reply, err
+}
+
+func (s *Service) ensureGlobalSession(ctx context.Context) (string, error) {
+	if id, err := s.store.GlobalAssistantSession(ctx); err == nil && id != "" {
+		if _, err := s.client.Session(ctx, id); err == nil {
+			return id, nil
+		}
+	}
+	home, _ := os.UserHomeDir()
+	if home == "" {
+		home, _ = os.Getwd()
+	}
+	model, effort := s.assistantModel(ctx)
+	session, err := s.client.CreateSession(ctx, "Nexus Assistant", home, model, effort)
+	if err != nil {
+		return "", err
+	}
+	if err := s.store.SetGlobalAssistantSession(ctx, session.ID); err != nil {
+		return "", err
+	}
+	return session.ID, nil
+}
+
+func (s *Service) globalPrompt(ctx context.Context, text string) string {
+	var b strings.Builder
+	b.WriteString("Sos el asistente global de Nexus Planner. No pertenecés a un proyecto: ves todos y podés actuar sobre cualquiera.\n")
+	b.WriteString("Siempre decí de qué proyecto hablás. Si la persona no lo aclara y la acción lo necesita, preguntá antes de actuar.\n")
+	b.WriteString("No edites archivos. No ejecutes comandos. Tu salida es para una persona.\n")
+	b.WriteString("Si el MCP Engram está disponible, usalo para memoria y patrones.\n\n")
+	b.WriteString(s.systemContext(ctx))
+	b.WriteString("\n\nProyectos y contexto:\n")
+	b.WriteString(s.globalContext(ctx))
+	b.WriteString("\n\nAcciones (siempre con project_id cuando corresponda):\n")
+	b.WriteString(`<nexus-action>{"action":"create_task","project_id":"...","title":"...","description":"...","status":"todo","priority":1,"plan_id":""}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"create_plan","project_id":"...","name":"...","description":"...","model":"provider/model","effort":"high","steps":[{"stage":"...","title":"...","prompt":"...","model":"","effort":"","skills":[]}]}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"update_plan","project_id":"...","plan_id":"...","name":"...","description":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"run_plan","project_id":"...","plan_id":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"create_skill","project_id":"...","name":"...","description":"...","instructions":"..."}</nexus-action>` + "\n")
+	b.WriteString("\nMensaje de la persona:\n" + text)
+	return b.String()
+}
+
+func (s *Service) globalContext(ctx context.Context) string {
+	projects, _ := s.store.ListProjects(ctx)
+	type planView struct {
+		ID     string `json:"id"`
+		Name   string `json:"name"`
+		Steps  int    `json:"steps"`
+		Status string `json:"last_status,omitempty"`
+	}
+	type taskView struct {
+		ID     string `json:"id"`
+		Title  string `json:"title"`
+		Status string `json:"status"`
+		Mode   string `json:"mode"`
+		PlanID string `json:"plan_id,omitempty"`
+		Repeat int    `json:"repeat_seconds,omitempty"`
+	}
+	type projectView struct {
+		ID          string     `json:"id"`
+		Name        string     `json:"name"`
+		Path        string     `json:"path"`
+		Description string     `json:"description,omitempty"`
+		Plans       []planView `json:"plans"`
+		Tasks       []taskView `json:"tasks"`
+	}
+	out := make([]projectView, 0, len(projects))
+	for i, p := range projects {
+		if i >= 30 {
+			break
+		}
+		pv := projectView{ID: p.ID, Name: p.Name, Path: p.Path, Description: p.Description}
+		if plans, err := s.store.ListPlans(ctx, p.ID); err == nil {
+			for j, plan := range plans {
+				if j >= 20 {
+					break
+				}
+				pv.Plans = append(pv.Plans, planView{ID: plan.ID, Name: plan.Name, Steps: len(plan.Steps), Status: plan.LastRunStatus})
+			}
+		}
+		if tasks, err := s.store.ListTasks(ctx, p.ID); err == nil {
+			for j, task := range tasks {
+				if j >= 20 {
+					break
+				}
+				tv := taskView{ID: task.ID, Title: task.Title, Status: task.Status, Mode: task.Mode, Repeat: task.RepeatSeconds}
+				if task.PlanID != nil {
+					tv.PlanID = *task.PlanID
+				}
+				pv.Tasks = append(pv.Tasks, tv)
+			}
+		}
+		out = append(out, pv)
+	}
+	raw, _ := json.Marshal(out)
+	return string(raw)
+}
+
+func (s *Service) runGlobalActions(ctx context.Context, raw string) []ActionResult {
+	var out []ActionResult
+	matches := blockRe.FindAllStringSubmatch(raw, -1)
+	matches = append(matches, fenceRe.FindAllStringSubmatch(raw, -1)...)
+	for _, match := range matches {
+		if len(match) < 2 {
+			continue
+		}
+		var a action
+		if err := json.Unmarshal([]byte(match[1]), &a); err != nil {
+			out = append(out, ActionResult{Type: "invalid", OK: false, Detail: err.Error()})
+			continue
+		}
+		projectID := strings.TrimSpace(a.ProjectID)
+		if projectID == "" && a.PlanID != "" {
+			if plan, err := s.store.GetPlan(ctx, a.PlanID); err == nil {
+				projectID = plan.ProjectID
+			}
+		}
+		if projectID == "" && a.TaskID != "" {
+			if task, err := s.store.GetTask(ctx, a.TaskID); err == nil {
+				projectID = task.ProjectID
+			}
+		}
+		if projectID == "" {
+			out = append(out, ActionResult{Type: a.Action, OK: false, Detail: "falta project_id: indicá sobre qué proyecto actuar"})
+			continue
+		}
+		project, err := s.store.GetProject(ctx, projectID)
+		if err != nil {
+			out = append(out, ActionResult{Type: a.Action, OK: false, Detail: "proyecto no encontrado"})
+			continue
+		}
+		out = append(out, s.execute(ctx, project, a))
+	}
+	if out == nil {
+		out = []ActionResult{}
+	}
+	return out
+}

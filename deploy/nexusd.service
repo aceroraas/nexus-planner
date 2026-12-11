@@ -1,0 +1,17 @@
+[Unit]
+Description=Nexus Planner daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.nexus-planner
+EnvironmentFile=%h/.nexus-planner/data/nexusd.env
+ExecStart=%h/.local/bin/nexusd
+Restart=always
+RestartSec=3
+KillMode=mixed
+TimeoutStopSec=10
+
+[Install]
+WantedBy=default.target

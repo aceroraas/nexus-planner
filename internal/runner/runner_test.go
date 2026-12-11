@@ -1,0 +1,94 @@
+package runner
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"nexus/internal/opencode"
+	"nexus/internal/planner"
+)
+
+type fakeOC struct {
+	mu       sync.Mutex
+	seq      int
+	sessions map[string]string
+	last     map[string]string
+}
+
+func (f *fakeOC) CreateSession(_ context.Context, title, directory, model, effort string) (opencode.Session, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.seq++
+	id := fmt.Sprintf("ses_%d", f.seq)
+	f.sessions[id] = directory
+	f.last[title] = id
+	return opencode.Session{ID: id, Title: title, Tokens: opencode.Tokens{Input: 10, Output: 5}}, nil
+}
+func (f *fakeOC) Prompt(_ context.Context, sessionID, text string, skills []string, files []opencode.PromptFile) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.last["prompt:"+sessionID] = text
+	return nil
+}
+func (f *fakeOC) Wait(context.Context, string) error { return nil }
+func (f *fakeOC) Session(_ context.Context, id string) (opencode.Session, error) {
+	return opencode.Session{ID: id, Outcome: "succeeded", Tokens: opencode.Tokens{Input: 10, Output: 5}, Model: &opencode.ModelRef{ProviderID: "opencode", ID: "test"}}, nil
+}
+func (f *fakeOC) Messages(_ context.Context, id string) ([]opencode.Message, error) {
+	return []opencode.Message{{Type: "assistant", Content: []opencode.Part{{Type: "text", Text: "hecho " + id}}}}, nil
+}
+func (f *fakeOC) Interrupt(context.Context, string) error { return nil }
+
+func TestRunnerExecutesStepsSequentially(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	defer store.Close()
+	dir := t.TempDir()
+	project, _ := store.CreateProject(ctx, planner.Project{Name: "Demo", Path: dir})
+	plan, _ := store.CreatePlan(ctx, planner.Plan{
+		ProjectID: project.ID, Name: "Plan", Enabled: true,
+		Steps: []planner.Step{
+			{Stage: "Uno", Title: "Primero", Prompt: "haz uno"},
+			{Stage: "Dos", Title: "Segundo", Prompt: "haz dos"},
+		},
+	})
+	run, _ := store.CreateRun(ctx, plan.ID, "", "manual")
+
+	fake := &fakeOC{sessions: map[string]string{}, last: map[string]string{}}
+	r := New(store, fake, "", time.Minute, nil)
+	r.Start(ctx, run.ID)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		got, err := store.GetRun(ctx, run.ID)
+		if err != nil {
+			t.Fatalf("get run: %v", err)
+		}
+		if got.Status == planner.RunCompleted {
+			if len(got.Steps) != 2 || got.Steps[0].Status != planner.StepCompleted || got.Steps[1].Status != planner.StepCompleted {
+				t.Fatalf("steps = %+v", got.Steps)
+			}
+			if got.Steps[1].Output != "hecho "+got.Steps[1].SessionID {
+				t.Fatalf("output = %q", got.Steps[1].Output)
+			}
+			prompt := fake.last["prompt:"+got.Steps[1].SessionID]
+			if !strings.Contains(prompt, "hecho "+got.Steps[0].SessionID) {
+				t.Fatalf("second prompt did not carry the previous output: %q", prompt)
+			}
+			return
+		}
+		if got.Status == planner.RunFailed {
+			t.Fatalf("run failed: %s", got.Error)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal("run did not finish")
+}

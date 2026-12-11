@@ -1,0 +1,233 @@
+# Nexus Planner
+
+Un plano de control mínimo sobre **opencode**: proyectos, planner tipo ClickUp,
+planes por pasos y runs con sesiones reales del agente.
+
+Nexus no reimplementa el agente. opencode ejecuta; Nexus ordena, dispara y
+muestra.
+
+## Qué hace hoy
+
+- Proyectos por carpeta.
+- Planner con estado, prioridad, vencimiento y plan asociado.
+- Planes con etapas y pasos.
+- Modelo y esfuerzo (variants de opencode) por plan y por paso, elegidos del
+  catálogo real del servidor de opencode.
+- Skills de opencode por paso, con buscador sobre el catálogo.
+- Runner: cada paso abre una sesión de opencode, espera el resultado y deja
+  tokens, costo, modelo usado y salida en la UI.
+- Aprobación humana opcional antes de un paso y puente de permisos tool-level de opencode (shell/edit/write) con permitir una vez, siempre o rechazar.
+- Tareas repetitivas con intervalo; conservan los últimos 3 runs.
+- Tareas directas: una instrucción sin plan, ejecutada en una sesión.
+- Runs borrables (uno, varios o todos) junto con sus sesiones de opencode.
+- Asistente global (sin proyecto): conoce todos los proyectos, avisa de cuál habla y exige `project_id` en acciones.
+- Bot de Telegram global, uno o varios, contra el mismo asistente.
+- Análisis por run bajo demanda + chat con el asistente para mejorar el plan.
+- Panel de opencode con versión, última release, changelog, actualización, UI, CLI y pairing.
+- MCP de opencode en una página global, con estado y Engram detectado.
+- Alertas Telegram por proyecto: activar/desactivar, chat propio o chat global, éxito/fallo/aprobación.
+- Automatizaciones de opencode visibles/controlables cuando la versión las expone.
+- Disparadores Nexus: intervalo y webhook por plan o tarea directa.
+- Secretos cifrados AES-256-GCM; el paso los recibe como archivo temporal 0600.
+- Vista de run con track animado, sesión en vivo, tool calls y detalle.
+- Asistente global: crea/edita planes, tareas y skills desde chat.
+- Carpetas existentes de opencode para crear proyectos.
+- Daemon único en Go + SQLite + UI React embebida en el binario.
+
+## Instalación
+
+### Un solo comando
+
+Linux, desde el repositorio publicado:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/main/scripts/install.sh \
+  | NEXUS_REPO=OWNER/REPO bash
+```
+
+Windows, desde PowerShell:
+
+```powershell
+$s = "$env:TEMP\nexus-install.ps1"
+irm https://raw.githubusercontent.com/OWNER/REPO/main/scripts/install.ps1 -OutFile $s
+& $s -Repo OWNER/REPO
+```
+
+Reemplazá `OWNER/REPO` por el repositorio real.
+El modo de un solo comando descarga el **último release**. Si todavía no
+publicaste un tag, usá el clone o generá el paquete con `make dist` /
+`make windows-dist` (ver CI y releases).
+
+El instalador:
+
+1. comprueba si `opencode` está instalado y, si falta, instala el CLI oficial;
+2. usa un build local si hay Go/Node, o descarga el release;
+3. instala el binario y los datos;
+4. genera la password de Basic Auth;
+5. registra el servicio (systemd en Linux, tarea al iniciar sesión en Windows);
+6. espera el health check e imprime URL, usuario y password.
+
+Es idempotente: conserva `nexus.db`, `master.key` y `nexusd.env` existentes.
+
+### Desde un clone
+
+```bash
+git clone https://github.com/OWNER/REPO.git nexus
+cd nexus
+bash scripts/install.sh
+```
+
+Si no tenés Go/Node, el instalador descarga el release del `origin`.
+
+### Paquetes
+
+```bash
+make dist          # dist/nexus-planner-linux-x86_64.tar.gz
+make windows-dist  # dist/nexus-planner-windows-x64.zip
+```
+
+El tarball de Linux se extrae y se ejecuta `bash scripts/install.sh`. El ZIP de
+Windows se descomprime y se ejecuta:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1
+```
+
+### Build manual
+
+```bash
+make build
+./bin/nexusd
+```
+
+Abrí <http://127.0.0.1:8080>. El binario incluye la UI; no necesita `web/dist`
+en runtime.
+
+Nexus arranca un `opencode serve` privado en `127.0.0.1:4098` con una password
+aleatoria y lo apaga al salir. Si ya tenés un servidor:
+
+```bash
+NEXUS_OPENCODE_URL=http://127.0.0.1:49374 \
+NEXUS_OPENCODE_PASSWORD=... \
+./bin/nexusd
+```
+
+## Primer arranque
+
+La primera vez que abrís la UI sin proyectos, Nexus entra al **Asistente** y
+muestra el tour: proyecto, plan, modelo, ejecución, permisos, secretos y
+Telegram. Desde ahí podés crear el primer proyecto o pedirle al asistente que te
+guíe paso a paso.
+
+## Acceso por red
+
+El instalador deja el daemon escuchando en `0.0.0.0:8080` con Basic Auth:
+
+- LAN: `http://IP_LAN:8080`
+- ZeroTier: `http://IP_ZEROTIER:8080`
+- Usuario: `nexus`
+- Password: la de `~/.nexus-planner/data/nexusd.env` (`NEXUS_AUTH_PASSWORD`).
+
+Servicio systemd de usuario (lo instala el instalador):
+
+```bash
+systemctl --user status nexusd
+systemctl --user restart nexusd
+journalctl --user -u nexusd -f
+```
+
+En Windows:
+
+```powershell
+Get-ScheduledTask NexusPlanner
+Start-ScheduledTask NexusPlanner
+```
+
+`data/`, `bin/`, `dist/` y `web/dist/` no se versionan.
+
+## Requisitos
+
+- Linux x86_64/arm64 o Windows x64/arm64.
+- `opencode` v2; el instalador lo instala si falta.
+- `curl` en Linux; PowerShell 5.1+ en Windows.
+- Go 1.26+ y Node 22+ solo para compilar desde fuente.
+
+## Desarrollo
+
+```bash
+make dev        # backend + Vite en 5173
+make test       # Go -race + build de la UI
+```
+
+## Variables
+
+| Variable | Default | Qué hace |
+|---|---|---|
+| `NEXUS_ADDR` | `127.0.0.1:8080` | HTTP del daemon |
+| `NEXUS_DATA_DIR` | `./data` | SQLite y estado |
+| `NEXUS_WEB_DIR` | `./web/dist` | UI externa opcional; el binario ya trae la UI |
+| `NEXUS_OPENCODE_URL` | — | Servidor opencode existente |
+| `NEXUS_OPENCODE_PASSWORD` | — | Password Basic del servidor |
+| `NEXUS_OPENCODE_PORT` | `4098` | Puerto del servidor privado |
+| `NEXUS_DEFAULT_MODEL` | — | Modelo por defecto de los pasos |
+| `NEXUS_STEP_TIMEOUT` | `1800` | Timeout por paso, en segundos |
+| `NEXUS_AUTH_USER` | `nexus` | Usuario de Basic Auth |
+| `NEXUS_AUTH_PASSWORD` | — | Password de Basic Auth; vacío desactiva auth |
+
+## Telegram
+
+En **Telegram** (global, barra lateral): pegá el token del bot de @BotFather. El
+primer `/start` vincula el chat. El bot usa el asistente global, puede consultar
+todos los proyectos, crear planes/tareas/skills y avisa aprobaciones con
+`/aprobar <run> <step>` o `/rechazar <run> <step>`.
+
+Cada proyecto tiene **Alertas**: activa/desactiva avisos, elige un chat/grupo
+propio o el chat global, y qué eventos avisar (éxito, fallo, aprobación).
+
+Los tokens se guardan en la SQLite local. Es un daemon de confianza; no expongas
+la base ni el puerto a Internet sin auth.
+
+## Seguridad
+
+- Basic Auth protege todo el daemon cuando `NEXUS_AUTH_PASSWORD` está definido.
+- Las sesiones piden permiso para `shell`, `edit`, `write` y `webfetch`.
+- `opencode` queda en loopback.
+- Los secretos se cifran con AES-256-GCM.
+- No expongas 8080 a Internet sin HTTPS/VPN.
+
+## Estado
+
+Funcionando y verificado: proyecto → plan → run real con modelo/effort, skills,
+aprobación, sesión en vivo, asistente y Telegram.
+
+Pendiente: triggers cron/polling/API/evento, apps propias de Nexus, Dokploy,
+Gmail/WhatsApp y prueba de audio real. El puente de permisos tool-level, MCP
+global, alertas por proyecto y triggers intervalo/webhook ya están implementados.
+
+Documentación completa: [`docs/como-arrancar.md`](docs/como-arrancar.md).
+
+## Asistente
+
+- Un solo modelo global para el asistente y Telegram.
+- Filtros por capacidad: audio e imagen.
+- Adjuntos desde el chat (data URL) y Markdown renderizado.
+- Conoce Nexus, opencode, la versión actual, la última publicada y la máquina.
+
+## Tareas repetitivas y directas
+
+- **Repetir** en una tarea: cada intervalo lanza el plan (o la instrucción
+  directa). Se conservan los últimos 3 runs de esa tarea y se borran las
+  sesiones de los anteriores.
+- **Directa**: una tarea sin plan con instrucciones, modelo, esfuerzo, skills y
+  secretos. Abre una sesión normal de opencode.
+- Borrar una tarea borra sus runs y sesiones, pero **no** borra el plan.
+- Borrar un plan borra todos sus runs, sesiones y análisis.
+
+## Secretos
+
+- **Globales**: página **Secretos** (`NEXUS_GLOBAL_X`). Se definen una vez.
+- **De proyecto**: pestaña Secretos del proyecto (`NEXUS_X`). Pisan al global.
+- Un paso o tarea directa declara `NEXUS_X`; el runner resuelve proyecto → global
+  (`NEXUS_GLOBAL_X`) y lo entrega como archivo temporal `0600`.
+- Nexus nunca devuelve el valor por API. Sirve para tokens, claves SSH, sudo y
+  `.env`.

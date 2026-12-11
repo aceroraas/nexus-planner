@@ -1,0 +1,273 @@
+export type Project = {
+  id: string
+  name: string
+  path: string
+  description: string
+  created_at: string
+  updated_at: string
+}
+
+export type TaskStatus = 'inbox' | 'todo' | 'doing' | 'waiting' | 'done' | 'canceled'
+
+export type Task = {
+  id: string
+  project_id: string
+  title: string
+  description: string
+  status: TaskStatus
+  priority: number
+  due_at?: string | null
+  plan_id?: string | null
+  repeat_seconds: number
+  next_run_at?: string | null
+  last_run_at?: string | null
+  mode: 'plan' | 'direct'
+  direct_prompt: string
+  directory: string
+  model: string
+  effort: string
+  skills: string[]
+  secrets: string[]
+  created_at: string
+  updated_at: string
+}
+
+export type Step = {
+  id: string
+  plan_id: string
+  position: number
+  stage: string
+  title: string
+  prompt: string
+  directory: string
+  model: string
+  effort: string
+  skills: string[]
+  secrets: string[]
+  approval: boolean
+}
+
+export type Plan = {
+  id: string
+  project_id: string
+  name: string
+  description: string
+  enabled: boolean
+  model: string
+  effort: string
+  steps: Step[]
+  created_at: string
+  updated_at: string
+  last_run_id?: string
+  last_run_status?: string
+  last_run_at?: string
+}
+
+export type RunStatus = 'queued' | 'running' | 'waiting_approval' | 'completed' | 'failed' | 'canceled'
+export type StepRunStatus = 'pending' | 'running' | 'waiting_approval' | 'completed' | 'failed' | 'skipped'
+
+export type RunStep = {
+  id: string
+  run_id: string
+  step_id: string
+  position: number
+  stage: string
+  title: string
+  prompt: string
+  directory: string
+  model: string
+  effort: string
+  skills: string[]
+  secrets: string[]
+  model_used?: string
+  status: StepRunStatus
+  session_id?: string
+  output?: string
+  error?: string
+  input_tokens: number
+  output_tokens: number
+  cost_usd: number
+  started_at?: string | null
+  finished_at?: string | null
+}
+
+export type Run = {
+  id: string
+  plan_id: string
+  title: string
+  task_id?: string | null
+  status: RunStatus
+  trigger: string
+  error?: string
+  started_at: string
+  finished_at?: string | null
+  steps: RunStep[]
+}
+
+export type OpencodeStatus = {
+  running: boolean
+  url: string
+  version?: string
+  error?: string
+}
+
+export type SessionPart = {
+  type: 'text' | 'tool' | string
+  text?: string
+  id?: string
+  name?: string
+  executed?: boolean
+  state?: unknown
+}
+
+export type SessionMessage = {
+  id: string
+  type: string
+  text?: string
+  content?: SessionPart[]
+  tokens?: { input: number; output: number; reasoning: number }
+  cost?: number
+  finish?: string
+  error?: { type?: string; message?: string }
+}
+
+export type ModelInfo = {
+  id: string
+  model_id: string
+  provider_id: string
+  name: string
+  variants: { id: string }[]
+  context: number
+  input: string[]
+  enabled: boolean
+}
+
+export type OpenCodeProject = {
+  id: string
+  path: string
+  vcs: string
+  active_at: number
+  readable: boolean
+}
+
+export type SkillInfo = {
+  id: string
+  name: string
+  description: string
+  path: string
+}
+
+export type AssistantActionResult = {
+  type: string
+  ok: boolean
+  detail: string
+  plan_id?: string
+  run_id?: string
+  task_id?: string
+}
+
+export type AssistantMessage = {
+  id: string
+  project_id: string
+  role: 'user' | 'assistant'
+  content: string
+  actions: string
+  created_at: string
+}
+
+export type Channel = {
+  id: string
+  project_id: string
+  kind: string
+  token_set: boolean
+  chat_id: string
+  enabled: boolean
+  created_at: string
+}
+
+export type SecretMeta = {
+  id: string
+  project_id: string
+  name: string
+  scope: 'project' | 'global'
+  created_at: string
+  updated_at: string
+}
+
+export type PromptFile = { uri: string; name?: string }
+
+export type OpencodeUpdate = {
+  current?: string
+  latest?: string
+  name?: string
+  url?: string
+  published_at?: string
+  notes?: string
+  update_available?: boolean
+  error?: string
+}
+
+export type PermissionRequest = {
+  id: string
+  sessionID: string
+  action: string
+  resources: string[]
+  message?: string
+  metadata?: unknown
+}
+
+export type MCPInfo = {
+  name: string
+  integrationID?: string
+  status: { status: string; detail?: string }
+}
+
+export type AutomationInfo = {
+  id: string
+  name: string
+  directory: string
+  status: string
+  nextDueAt?: number
+  runCount?: number
+  lastRunAt?: number
+  lastOutcome?: string
+  lastOutput?: string
+  running?: boolean
+  trigger?: { type?: string; every?: string; cron?: string; at?: string }
+  action?: { type?: string; prompt?: string }
+}
+
+export type TriggerInfo = {
+  id: string
+  project_id: string
+  name: string
+  kind: 'interval' | 'webhook'
+  plan_id?: string | null
+  task_id?: string | null
+  interval_seconds: number
+  enabled: boolean
+  next_run_at?: string | null
+  last_run_at?: string | null
+  created_at: string
+  updated_at: string
+  webhook_url?: string
+}
+
+export type TelegramChannel = {
+  id: string
+  name: string
+  token_set: boolean
+  chat_id: string
+  enabled: boolean
+  created_at: string
+}
+
+export type ProjectTelegram = {
+  project_id: string
+  enabled: boolean
+  chat_id: string
+  use_global_chat: boolean
+  notify_success: boolean
+  notify_failure: boolean
+  notify_approval: boolean
+}

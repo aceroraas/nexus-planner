@@ -1,0 +1,201 @@
+// Package planner owns the durable model of Nexus Planner: projects, tasks,
+// plans, the steps a plan executes and the runs that happened.
+package planner
+
+import "time"
+
+// Task statuses of the planner table (not the old task funnel).
+const (
+	TaskModePlan   = "plan"
+	TaskModeDirect = "direct"
+)
+
+const (
+	TaskInbox    = "inbox"
+	TaskTodo     = "todo"
+	TaskDoing    = "doing"
+	TaskWaiting  = "waiting"
+	TaskDone     = "done"
+	TaskCanceled = "canceled"
+)
+
+// Run statuses.
+const (
+	RunQueued    = "queued"
+	RunRunning   = "running"
+	RunWaiting   = "waiting_approval"
+	RunCompleted = "completed"
+	RunFailed    = "failed"
+	RunCanceled  = "canceled"
+)
+
+// Step run statuses.
+const (
+	StepPending   = "pending"
+	StepRunning   = "running"
+	StepWaiting   = "waiting_approval"
+	StepCompleted = "completed"
+	StepFailed    = "failed"
+	StepSkipped   = "skipped"
+)
+
+type Project struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Path        string    `json:"path"`
+	Description string    `json:"description"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+type Task struct {
+	ID            string     `json:"id"`
+	ProjectID     string     `json:"project_id"`
+	Title         string     `json:"title"`
+	Description   string     `json:"description"`
+	Status        string     `json:"status"`
+	Priority      int        `json:"priority"`
+	DueAt         *time.Time `json:"due_at,omitempty"`
+	PlanID        *string    `json:"plan_id,omitempty"`
+	RepeatSeconds int        `json:"repeat_seconds"`
+	NextRunAt     *time.Time `json:"next_run_at,omitempty"`
+	LastRunAt     *time.Time `json:"last_run_at,omitempty"`
+	Mode          string     `json:"mode"`
+	DirectPrompt  string     `json:"direct_prompt"`
+	Directory     string     `json:"directory"`
+	Model         string     `json:"model"`
+	Effort        string     `json:"effort"`
+	Skills        []string   `json:"skills"`
+	Secrets       []string   `json:"secrets"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+}
+
+type Plan struct {
+	ID          string    `json:"id"`
+	ProjectID   string    `json:"project_id"`
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
+	Enabled     bool      `json:"enabled"`
+	Hidden      bool      `json:"-"`
+	Model       string    `json:"model"`
+	Effort      string    `json:"effort"`
+	Steps       []Step    `json:"steps"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+
+	// Latest run, read-only projection for the planner table.
+	LastRunID     string     `json:"last_run_id,omitempty"`
+	LastRunStatus string     `json:"last_run_status,omitempty"`
+	LastRunAt     *time.Time `json:"last_run_at,omitempty"`
+}
+
+type Step struct {
+	ID        string   `json:"id"`
+	PlanID    string   `json:"plan_id"`
+	Position  int      `json:"position"`
+	Stage     string   `json:"stage"`
+	Title     string   `json:"title"`
+	Prompt    string   `json:"prompt"`
+	Directory string   `json:"directory"`
+	Model     string   `json:"model"`
+	Effort    string   `json:"effort"`
+	Skills    []string `json:"skills"`
+	Secrets   []string `json:"secrets"`
+	Approval  bool     `json:"approval"`
+}
+
+type Run struct {
+	ID         string     `json:"id"`
+	PlanID     string     `json:"plan_id"`
+	Title      string     `json:"title"`
+	TaskID     *string    `json:"task_id,omitempty"`
+	Status     string     `json:"status"`
+	Trigger    string     `json:"trigger"`
+	Error      string     `json:"error,omitempty"`
+	StartedAt  time.Time  `json:"started_at"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	Steps      []RunStep  `json:"steps"`
+}
+
+type RunStep struct {
+	ID           string     `json:"id"`
+	RunID        string     `json:"run_id"`
+	StepID       string     `json:"step_id"`
+	Position     int        `json:"position"`
+	Stage        string     `json:"stage"`
+	Title        string     `json:"title"`
+	Prompt       string     `json:"prompt"`
+	Directory    string     `json:"directory"`
+	Model        string     `json:"model"`
+	Effort       string     `json:"effort"`
+	Skills       []string   `json:"skills"`
+	Secrets      []string   `json:"secrets"`
+	Approval     bool       `json:"approval"`
+	ModelUsed    string     `json:"model_used,omitempty"`
+	Status       string     `json:"status"`
+	SessionID    string     `json:"session_id,omitempty"`
+	Output       string     `json:"output,omitempty"`
+	Error        string     `json:"error,omitempty"`
+	InputTokens  int        `json:"input_tokens"`
+	OutputTokens int        `json:"output_tokens"`
+	CostUSD      float64    `json:"cost_usd"`
+	StartedAt    *time.Time `json:"started_at,omitempty"`
+	FinishedAt   *time.Time `json:"finished_at,omitempty"`
+}
+
+type Channel struct {
+	ID        string    `json:"id"`
+	ProjectID string    `json:"project_id"`
+	Kind      string    `json:"kind"`
+	Token     string    `json:"-"`
+	ChatID    string    `json:"chat_id"`
+	Enabled   bool      `json:"enabled"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type SecretMeta struct {
+	ID        string    `json:"id"`
+	ProjectID string    `json:"project_id"`
+	Name      string    `json:"name"`
+	Scope     string    `json:"scope"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type Trigger struct {
+	ID              string     `json:"id"`
+	ProjectID       string     `json:"project_id"`
+	Name            string     `json:"name"`
+	Kind            string     `json:"kind"` // interval | webhook
+	PlanID          *string    `json:"plan_id,omitempty"`
+	TaskID          *string    `json:"task_id,omitempty"`
+	IntervalSeconds int        `json:"interval_seconds"`
+	Token           string     `json:"-"`
+	Enabled         bool       `json:"enabled"`
+	NextRunAt       *time.Time `json:"next_run_at,omitempty"`
+	LastRunAt       *time.Time `json:"last_run_at,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+}
+
+type TelegramChannel struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Token     string    `json:"-"`
+	ChatID    string    `json:"chat_id"`
+	Enabled   bool      `json:"enabled"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type ProjectTelegram struct {
+	ProjectID      string `json:"project_id"`
+	Enabled        bool   `json:"enabled"`
+	ChatID         string `json:"chat_id"`
+	UseGlobalChat  bool   `json:"use_global_chat"`
+	NotifySuccess  bool   `json:"notify_success"`
+	NotifyFailure  bool   `json:"notify_failure"`
+	NotifyApproval bool   `json:"notify_approval"`
+}

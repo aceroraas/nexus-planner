@@ -1,0 +1,1717 @@
+package planner
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	_ "modernc.org/sqlite"
+)
+
+// ErrNotFound is returned when a requested row does not exist.
+var ErrNotFound = errors.New("planner: not found")
+
+type Store struct {
+	db *sql.DB
+}
+
+func Open(path string) (*Store, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	s := &Store{db: db}
+	if err := s.migrate(context.Background()); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+func (s *Store) migrate(ctx context.Context) error {
+	const schema = `
+CREATE TABLE IF NOT EXISTS projects (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  path TEXT NOT NULL UNIQUE,
+  description TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS plans (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS steps (
+  id TEXT PRIMARY KEY,
+  plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
+  stage TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL,
+  prompt TEXT NOT NULL DEFAULT '',
+  directory TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS tasks (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'inbox',
+  priority INTEGER NOT NULL DEFAULT 0,
+  due_at TEXT,
+  plan_id TEXT REFERENCES plans(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS runs (
+  id TEXT PRIMARY KEY,
+  plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+  task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+  status TEXT NOT NULL,
+  trigger TEXT NOT NULL,
+  error TEXT NOT NULL DEFAULT '',
+  started_at TEXT NOT NULL,
+  finished_at TEXT
+);
+CREATE TABLE IF NOT EXISTS run_steps (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  step_id TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  stage TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL,
+  prompt TEXT NOT NULL DEFAULT '',
+  directory TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL,
+  session_id TEXT NOT NULL DEFAULT '',
+  output TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '',
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  cost_usd REAL NOT NULL DEFAULT 0,
+  started_at TEXT,
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_steps_plan ON steps(plan_id, position);
+CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id, status);
+CREATE INDEX IF NOT EXISTS idx_runs_plan ON runs(plan_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_run_steps_run ON run_steps(run_id, position);
+CREATE TABLE IF NOT EXISTS assistant_sessions (
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  session_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (project_id)
+);
+CREATE TABLE IF NOT EXISTS assistant_messages (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL,
+  actions TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_assistant_messages ON assistant_messages(project_id, created_at);
+CREATE TABLE IF NOT EXISTS channels (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL DEFAULT 'telegram',
+  token TEXT NOT NULL,
+  chat_id TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_channels_project ON channels(project_id);
+CREATE TABLE IF NOT EXISTS run_sessions (
+  run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+  session_id TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS run_messages (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL,
+  actions TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_run_messages ON run_messages(run_id, created_at);
+CREATE TABLE IF NOT EXISTS triggers (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'interval',
+  plan_id TEXT REFERENCES plans(id) ON DELETE SET NULL,
+  task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+  interval_seconds INTEGER NOT NULL DEFAULT 0,
+  token TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  next_run_at TEXT,
+  last_run_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_triggers_project ON triggers(project_id, enabled);
+CREATE TABLE IF NOT EXISTS project_telegram (
+  project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  chat_id TEXT NOT NULL DEFAULT '',
+  use_global_chat INTEGER NOT NULL DEFAULT 1,
+  notify_success INTEGER NOT NULL DEFAULT 1,
+  notify_failure INTEGER NOT NULL DEFAULT 1,
+  notify_approval INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS telegram_channels (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  token TEXT NOT NULL,
+  chat_id TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS global_assistant_messages (
+  id TEXT PRIMARY KEY,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL,
+  actions TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_global_assistant_messages ON global_assistant_messages(created_at);
+CREATE TABLE IF NOT EXISTS app_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS secrets (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL DEFAULT '',
+  scope TEXT NOT NULL DEFAULT 'project',
+  name TEXT NOT NULL,
+  value_enc TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(project_id, scope, name)
+);
+`
+	if _, err := s.db.ExecContext(ctx, schema); err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
+	// Migrate project-scoped Telegram channels from the first slice into the
+	// global bot table. The old rows stay untouched for compatibility.
+	_, _ = s.db.ExecContext(ctx, `INSERT OR IGNORE INTO telegram_channels(id,name,token,chat_id,enabled,created_at,updated_at)
+		SELECT c.id, COALESCE(p.name,'Telegram'), c.token, c.chat_id, c.enabled, c.created_at, c.updated_at
+		FROM channels c LEFT JOIN projects p ON p.id=c.project_id`)
+	// Additive upgrades for databases created by the first slice.
+	for _, col := range []struct{ table, name, def string }{
+		{"plans", "model", "TEXT NOT NULL DEFAULT ''"},
+		{"plans", "effort", "TEXT NOT NULL DEFAULT ''"},
+		{"steps", "effort", "TEXT NOT NULL DEFAULT ''"},
+		{"steps", "skills", "TEXT NOT NULL DEFAULT '[]'"},
+		{"run_steps", "effort", "TEXT NOT NULL DEFAULT ''"},
+		{"run_steps", "skills", "TEXT NOT NULL DEFAULT '[]'"},
+		{"run_steps", "model_used", "TEXT NOT NULL DEFAULT ''"},
+		{"steps", "approval", "INTEGER NOT NULL DEFAULT 0"},
+		{"run_steps", "approval", "INTEGER NOT NULL DEFAULT 0"},
+		{"tasks", "repeat_seconds", "INTEGER NOT NULL DEFAULT 0"},
+		{"tasks", "next_run_at", "TEXT"},
+		{"tasks", "last_run_at", "TEXT"},
+		{"tasks", "mode", "TEXT NOT NULL DEFAULT 'plan'"},
+		{"tasks", "direct_prompt", "TEXT NOT NULL DEFAULT ''"},
+		{"tasks", "directory", "TEXT NOT NULL DEFAULT ''"},
+		{"tasks", "model", "TEXT NOT NULL DEFAULT ''"},
+		{"tasks", "effort", "TEXT NOT NULL DEFAULT ''"},
+		{"tasks", "skills", "TEXT NOT NULL DEFAULT '[]'"},
+		{"tasks", "secrets", "TEXT NOT NULL DEFAULT '[]'"},
+		{"steps", "secrets", "TEXT NOT NULL DEFAULT '[]'"},
+		{"run_steps", "secrets", "TEXT NOT NULL DEFAULT '[]'"},
+		{"plans", "hidden", "INTEGER NOT NULL DEFAULT 0"},
+		{"runs", "title", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		if err := s.ensureColumn(ctx, col.table, col.name, col.def); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) ensureColumn(ctx context.Context, table, column, def string) error {
+	rows, err := s.db.QueryContext(ctx, "PRAGMA table_info("+table+")")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull, pk int
+		var dflt any
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			return err
+		}
+		if name == column {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, "ALTER TABLE "+table+" ADD COLUMN "+column+" "+def)
+	return err
+}
+
+func encodeSkills(skills []string) string {
+	if len(skills) == 0 {
+		return "[]"
+	}
+	raw, _ := json.Marshal(skills)
+	return string(raw)
+}
+
+func decodeSkills(raw string) []string {
+	if raw == "" {
+		return []string{}
+	}
+	var out []string
+	if err := json.Unmarshal([]byte(raw), &out); err != nil || out == nil {
+		return []string{}
+	}
+	return out
+}
+
+func now() time.Time           { return time.Now().UTC() }
+func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
+func parseStamp(v string) time.Time {
+	t, _ := time.Parse(time.RFC3339Nano, v)
+	return t
+}
+func parseStampPtr(v sql.NullString) *time.Time {
+	if !v.Valid || v.String == "" {
+		return nil
+	}
+	t := parseStamp(v.String)
+	return &t
+}
+func newID() string { return uuid.NewString() }
+
+// ---- projects ----
+
+func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,path,description,created_at,updated_at FROM projects ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Project
+	for rows.Next() {
+		var p Project
+		var created, updated string
+		if err := rows.Scan(&p.ID, &p.Name, &p.Path, &p.Description, &created, &updated); err != nil {
+			return nil, err
+		}
+		p.CreatedAt, p.UpdatedAt = parseStamp(created), parseStamp(updated)
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetProject(ctx context.Context, id string) (Project, error) {
+	var p Project
+	var created, updated string
+	err := s.db.QueryRowContext(ctx, `SELECT id,name,path,description,created_at,updated_at FROM projects WHERE id=?`, id).
+		Scan(&p.ID, &p.Name, &p.Path, &p.Description, &created, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, ErrNotFound
+	}
+	if err != nil {
+		return p, err
+	}
+	p.CreatedAt, p.UpdatedAt = parseStamp(created), parseStamp(updated)
+	return p, nil
+}
+
+func (s *Store) CreateProject(ctx context.Context, p Project) (Project, error) {
+	if p.ID == "" {
+		p.ID = newID()
+	}
+	p.CreatedAt, p.UpdatedAt = now(), now()
+	_, err := s.db.ExecContext(ctx, `INSERT INTO projects(id,name,path,description,created_at,updated_at) VALUES(?,?,?,?,?,?)`,
+		p.ID, p.Name, p.Path, p.Description, stamp(p.CreatedAt), stamp(p.UpdatedAt))
+	return p, err
+}
+
+func (s *Store) UpdateProject(ctx context.Context, p Project) (Project, error) {
+	p.UpdatedAt = now()
+	res, err := s.db.ExecContext(ctx, `UPDATE projects SET name=?,path=?,description=?,updated_at=? WHERE id=?`,
+		p.Name, p.Path, p.Description, stamp(p.UpdatedAt), p.ID)
+	if err != nil {
+		return p, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return p, ErrNotFound
+	}
+	return s.GetProject(ctx, p.ID)
+}
+
+func (s *Store) DeleteProject(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM projects WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ---- tasks ----
+
+func (s *Store) ListTasks(ctx context.Context, projectID string) ([]Task, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,project_id,title,description,status,priority,due_at,plan_id,repeat_seconds,next_run_at,last_run_at,mode,direct_prompt,directory,model,effort,skills,secrets,created_at,updated_at FROM tasks WHERE project_id=? ORDER BY priority DESC, created_at DESC`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Task
+	for rows.Next() {
+		t, err := scanTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func scanTask(sc interface{ Scan(...any) error }) (Task, error) {
+	var t Task
+	var due, next, last sql.NullString
+	var plan sql.NullString
+	var skills, secrets, created, updated string
+	if err := sc.Scan(&t.ID, &t.ProjectID, &t.Title, &t.Description, &t.Status, &t.Priority, &due, &plan, &t.RepeatSeconds, &next, &last, &t.Mode, &t.DirectPrompt, &t.Directory, &t.Model, &t.Effort, &skills, &secrets, &created, &updated); err != nil {
+		return t, err
+	}
+	t.DueAt = parseStampPtr(due)
+	t.NextRunAt = parseStampPtr(next)
+	t.LastRunAt = parseStampPtr(last)
+	if plan.Valid && plan.String != "" {
+		t.PlanID = &plan.String
+	}
+	t.Skills = decodeSkills(skills)
+	t.Secrets = decodeSkills(secrets)
+	t.CreatedAt, t.UpdatedAt = parseStamp(created), parseStamp(updated)
+	return t, nil
+}
+
+func (s *Store) CreateTask(ctx context.Context, t Task) (Task, error) {
+	if t.ID == "" {
+		t.ID = newID()
+	}
+	if t.Status == "" {
+		t.Status = TaskInbox
+	}
+	t.CreatedAt, t.UpdatedAt = now(), now()
+	var due, plan, next, last any
+	if t.DueAt != nil {
+		due = stamp(*t.DueAt)
+	}
+	if t.PlanID != nil && *t.PlanID != "" {
+		plan = *t.PlanID
+	}
+	if t.NextRunAt != nil {
+		next = stamp(*t.NextRunAt)
+	}
+	if t.LastRunAt != nil {
+		last = stamp(*t.LastRunAt)
+	}
+	if t.Mode == "" {
+		t.Mode = TaskModePlan
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO tasks(id,project_id,title,description,status,priority,due_at,plan_id,repeat_seconds,next_run_at,last_run_at,mode,direct_prompt,directory,model,effort,skills,secrets,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		t.ID, t.ProjectID, t.Title, t.Description, t.Status, t.Priority, due, plan, t.RepeatSeconds, next, last, t.Mode, t.DirectPrompt, t.Directory, t.Model, t.Effort, encodeSkills(t.Skills), encodeSkills(t.Secrets), stamp(t.CreatedAt), stamp(t.UpdatedAt))
+	return t, err
+}
+
+func (s *Store) UpdateTask(ctx context.Context, t Task) (Task, error) {
+	t.UpdatedAt = now()
+	var due, plan, next, last any
+	if t.DueAt != nil {
+		due = stamp(*t.DueAt)
+	}
+	if t.PlanID != nil && *t.PlanID != "" {
+		plan = *t.PlanID
+	}
+	if t.NextRunAt != nil {
+		next = stamp(*t.NextRunAt)
+	}
+	if t.LastRunAt != nil {
+		last = stamp(*t.LastRunAt)
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE tasks SET title=?,description=?,status=?,priority=?,due_at=?,plan_id=?,repeat_seconds=?,next_run_at=?,last_run_at=?,mode=?,direct_prompt=?,directory=?,model=?,effort=?,skills=?,secrets=?,updated_at=? WHERE id=?`,
+		t.Title, t.Description, t.Status, t.Priority, due, plan, t.RepeatSeconds, next, last, t.Mode, t.DirectPrompt, t.Directory, t.Model, t.Effort, encodeSkills(t.Skills), encodeSkills(t.Secrets), stamp(t.UpdatedAt), t.ID)
+	if err != nil {
+		return t, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return t, ErrNotFound
+	}
+	return s.GetTask(ctx, t.ID)
+}
+
+func (s *Store) GetTask(ctx context.Context, id string) (Task, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT id,project_id,title,description,status,priority,due_at,plan_id,repeat_seconds,next_run_at,last_run_at,mode,direct_prompt,directory,model,effort,skills,secrets,created_at,updated_at FROM tasks WHERE id=?`, id)
+	t, err := scanTask(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return t, ErrNotFound
+	}
+	return t, err
+}
+
+func (s *Store) DueTasks(ctx context.Context, now time.Time, limit int) ([]Task, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id,project_id,title,description,status,priority,due_at,plan_id,repeat_seconds,next_run_at,last_run_at,mode,direct_prompt,directory,model,effort,skills,secrets,created_at,updated_at FROM tasks WHERE repeat_seconds>0 AND (next_run_at IS NULL OR next_run_at<=?) AND status NOT IN (?,?) ORDER BY COALESCE(next_run_at,'') LIMIT ?`,
+		stamp(now), TaskDone, TaskCanceled, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Task
+	for rows.Next() {
+		t, err := scanTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) TouchTaskSchedule(ctx context.Context, id string, next time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE tasks SET last_run_at=?,next_run_at=?,updated_at=? WHERE id=?`,
+		stamp(now()), stamp(next), stamp(now()), id)
+	return err
+}
+
+func (s *Store) ActiveRunForTask(ctx context.Context, taskID string) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM runs WHERE task_id=? AND status IN (?,?,?)`,
+		taskID, RunQueued, RunRunning, RunWaiting).Scan(&n)
+	return n > 0, err
+}
+
+func (s *Store) DeleteTask(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM tasks WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ---- plans ----
+
+func (s *Store) ListPlans(ctx context.Context, projectID string) ([]Plan, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,project_id,name,description,enabled,hidden,model,effort,created_at,updated_at FROM plans WHERE project_id=? AND hidden=0 ORDER BY name`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Plan
+	for rows.Next() {
+		p, err := scanPlan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].Steps, err = s.ListSteps(ctx, out[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		s.attachLatestRun(ctx, &out[i])
+	}
+	return out, nil
+}
+
+func scanPlan(sc interface{ Scan(...any) error }) (Plan, error) {
+	var p Plan
+	var enabled int
+	var created, updated string
+	var hidden int
+	if err := sc.Scan(&p.ID, &p.ProjectID, &p.Name, &p.Description, &enabled, &hidden, &p.Model, &p.Effort, &created, &updated); err != nil {
+		return p, err
+	}
+	p.Hidden = hidden == 1
+	p.Enabled = enabled == 1
+	p.CreatedAt, p.UpdatedAt = parseStamp(created), parseStamp(updated)
+	return p, nil
+}
+
+func (s *Store) GetPlan(ctx context.Context, id string) (Plan, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT id,project_id,name,description,enabled,hidden,model,effort,created_at,updated_at FROM plans WHERE id=?`, id)
+	p, err := scanPlan(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, ErrNotFound
+	}
+	if err != nil {
+		return p, err
+	}
+	p.Steps, err = s.ListSteps(ctx, p.ID)
+	if err != nil {
+		return p, err
+	}
+	s.attachLatestRun(ctx, &p)
+	return p, nil
+}
+
+// attachLatestRun projects the newest run onto the plan for the planner UI.
+func (s *Store) attachLatestRun(ctx context.Context, p *Plan) {
+	var id, status, started string
+	err := s.db.QueryRowContext(ctx, `SELECT id,status,started_at FROM runs WHERE plan_id=? ORDER BY started_at DESC LIMIT 1`, p.ID).
+		Scan(&id, &status, &started)
+	if err != nil {
+		return
+	}
+	p.LastRunID, p.LastRunStatus = id, status
+	t := parseStamp(started)
+	p.LastRunAt = &t
+}
+
+func (s *Store) ListSteps(ctx context.Context, planID string) ([]Step, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,plan_id,position,stage,title,prompt,directory,model,effort,skills,secrets,approval FROM steps WHERE plan_id=? ORDER BY position`, planID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Step
+	for rows.Next() {
+		var st Step
+		var skills, secrets string
+		var approval int
+		if err := rows.Scan(&st.ID, &st.PlanID, &st.Position, &st.Stage, &st.Title, &st.Prompt, &st.Directory, &st.Model, &st.Effort, &skills, &secrets, &approval); err != nil {
+			return nil, err
+		}
+		st.Approval = approval == 1
+		st.Secrets = decodeSkills(secrets)
+		st.Skills = decodeSkills(skills)
+		out = append(out, st)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) CreatePlan(ctx context.Context, p Plan) (Plan, error) {
+	if p.ID == "" {
+		p.ID = newID()
+	}
+	p.CreatedAt, p.UpdatedAt = now(), now()
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO plans(id,project_id,name,description,enabled,hidden,model,effort,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		p.ID, p.ProjectID, p.Name, p.Description, boolInt(p.Enabled), boolInt(p.Hidden), p.Model, p.Effort, stamp(p.CreatedAt), stamp(p.UpdatedAt)); err != nil {
+		return p, err
+	}
+	if err := s.replaceSteps(ctx, p.ID, p.Steps); err != nil {
+		return p, err
+	}
+	return s.GetPlan(ctx, p.ID)
+}
+
+// SavePlan updates the plan and replaces its steps in one transaction. The
+// run history keeps its own snapshot, so editing a plan never rewrites a run.
+func (s *Store) SavePlan(ctx context.Context, p Plan) (Plan, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return p, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	p.UpdatedAt = now()
+	res, err := tx.ExecContext(ctx, `UPDATE plans SET name=?,description=?,enabled=?,model=?,effort=?,updated_at=? WHERE id=?`,
+		p.Name, p.Description, boolInt(p.Enabled), p.Model, p.Effort, stamp(p.UpdatedAt), p.ID)
+	if err != nil {
+		return p, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return p, ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM steps WHERE plan_id=?`, p.ID); err != nil {
+		return p, err
+	}
+	for i, st := range p.Steps {
+		id := st.ID
+		if id == "" {
+			id = newID()
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO steps(id,plan_id,position,stage,title,prompt,directory,model,effort,skills,secrets,approval) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+			id, p.ID, i, st.Stage, st.Title, st.Prompt, st.Directory, st.Model, st.Effort, encodeSkills(st.Skills), encodeSkills(st.Secrets), boolInt(st.Approval)); err != nil {
+			return p, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return p, err
+	}
+	return s.GetPlan(ctx, p.ID)
+}
+
+func (s *Store) replaceSteps(ctx context.Context, planID string, steps []Step) error {
+	for i, st := range steps {
+		id := st.ID
+		if id == "" {
+			id = newID()
+		}
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO steps(id,plan_id,position,stage,title,prompt,directory,model,effort,skills,secrets,approval) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+			id, planID, i, st.Stage, st.Title, st.Prompt, st.Directory, st.Model, st.Effort, encodeSkills(st.Skills), encodeSkills(st.Secrets), boolInt(st.Approval)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) DeletePlan(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM plans WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func boolInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+// ---- runs ----
+
+// CreateRun snapshots the plan steps into run_steps so later edits to the plan
+// never change the meaning of an old run.
+func (s *Store) CreateRun(ctx context.Context, planID, taskID, trigger string) (Run, error) {
+	plan, err := s.GetPlan(ctx, planID)
+	if err != nil {
+		return Run{}, err
+	}
+	if len(plan.Steps) == 0 {
+		return Run{}, fmt.Errorf("plan has no steps")
+	}
+	run := Run{ID: newID(), PlanID: planID, Title: plan.Name, Status: RunQueued, Trigger: trigger, StartedAt: now()}
+	if taskID != "" {
+		run.TaskID = &taskID
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Run{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var task any
+	if run.TaskID != nil {
+		task = *run.TaskID
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO runs(id,plan_id,title,task_id,status,trigger,started_at) VALUES(?,?,?,?,?,?,?)`,
+		run.ID, run.PlanID, run.Title, task, run.Status, run.Trigger, stamp(run.StartedAt)); err != nil {
+		return Run{}, err
+	}
+	for i, st := range plan.Steps {
+		model, effort := st.Model, st.Effort
+		if strings.TrimSpace(model) == "" {
+			model = plan.Model
+		}
+		if strings.TrimSpace(effort) == "" {
+			effort = plan.Effort
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO run_steps(id,run_id,step_id,position,stage,title,prompt,directory,model,effort,skills,secrets,approval,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			newID(), run.ID, st.ID, i, st.Stage, st.Title, st.Prompt, st.Directory, model, effort, encodeSkills(st.Skills), encodeSkills(st.Secrets), boolInt(st.Approval), StepPending); err != nil {
+			return Run{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return Run{}, err
+	}
+	return s.GetRun(ctx, run.ID)
+}
+
+// EnsureDirectPlan returns the hidden plan that anchors direct-task runs.
+func (s *Store) EnsureDirectPlan(ctx context.Context, projectID string) (Plan, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, `SELECT id FROM plans WHERE project_id=? AND hidden=1 LIMIT 1`, projectID).Scan(&id)
+	if err == nil {
+		return s.GetPlan(ctx, id)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return Plan{}, err
+	}
+	return s.CreatePlan(ctx, Plan{ProjectID: projectID, Name: "Tarea directa", Enabled: true, Hidden: true})
+}
+
+// CreateDirectRun snapshots one ad-hoc instruction as a run without exposing a
+// plan to the person. The hidden plan keeps the runtime/DB contract stable.
+func (s *Store) CreateDirectRun(ctx context.Context, projectID, taskID, title, prompt, directory, model, effort string, skills, secrets []string) (Run, error) {
+	plan, err := s.EnsureDirectPlan(ctx, projectID)
+	if err != nil {
+		return Run{}, err
+	}
+	run := Run{ID: newID(), PlanID: plan.ID, Title: title, Status: RunQueued, Trigger: "direct", StartedAt: now()}
+	if taskID != "" {
+		run.TaskID = &taskID
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Run{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var task any
+	if run.TaskID != nil {
+		task = *run.TaskID
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO runs(id,plan_id,title,task_id,status,trigger,started_at) VALUES(?,?,?,?,?,?,?)`,
+		run.ID, run.PlanID, run.Title, task, run.Status, run.Trigger, stamp(run.StartedAt)); err != nil {
+		return Run{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO run_steps(id,run_id,step_id,position,stage,title,prompt,directory,model,effort,skills,secrets,approval,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		newID(), run.ID, "direct-"+run.ID, 0, "Directa", title, prompt, directory, model, effort, encodeSkills(skills), encodeSkills(secrets), 0, StepPending); err != nil {
+		return Run{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Run{}, err
+	}
+	return s.GetRun(ctx, run.ID)
+}
+
+func (s *Store) GetRun(ctx context.Context, id string) (Run, error) {
+	var r Run
+	var task sql.NullString
+	var finished sql.NullString
+	var started string
+	err := s.db.QueryRowContext(ctx, `SELECT id,plan_id,title,task_id,status,trigger,error,started_at,finished_at FROM runs WHERE id=?`, id).
+		Scan(&r.ID, &r.PlanID, &r.Title, &task, &r.Status, &r.Trigger, &r.Error, &started, &finished)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, ErrNotFound
+	}
+	if err != nil {
+		return r, err
+	}
+	r.StartedAt = parseStamp(started)
+	r.FinishedAt = parseStampPtr(finished)
+	if task.Valid && task.String != "" {
+		r.TaskID = &task.String
+	}
+	r.Steps, err = s.ListRunSteps(ctx, r.ID)
+	return r, err
+}
+
+func (s *Store) ListRunSteps(ctx context.Context, runID string) ([]RunStep, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,run_id,step_id,position,stage,title,prompt,directory,model,effort,skills,secrets,approval,model_used,status,session_id,output,error,input_tokens,output_tokens,cost_usd,started_at,finished_at FROM run_steps WHERE run_id=? ORDER BY position`, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RunStep
+	for rows.Next() {
+		var rs RunStep
+		var started, finished sql.NullString
+		var skills, secrets string
+		var approval int
+		if err := rows.Scan(&rs.ID, &rs.RunID, &rs.StepID, &rs.Position, &rs.Stage, &rs.Title, &rs.Prompt, &rs.Directory, &rs.Model, &rs.Effort, &skills, &secrets, &approval, &rs.ModelUsed, &rs.Status, &rs.SessionID, &rs.Output, &rs.Error, &rs.InputTokens, &rs.OutputTokens, &rs.CostUSD, &started, &finished); err != nil {
+			return nil, err
+		}
+		rs.Skills = decodeSkills(skills)
+		rs.Secrets = decodeSkills(secrets)
+		rs.Approval = approval == 1
+		rs.StartedAt = parseStampPtr(started)
+		rs.FinishedAt = parseStampPtr(finished)
+		out = append(out, rs)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListRuns(ctx context.Context, projectID string, limit int) ([]Run, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 30
+	}
+	query := `SELECT r.id FROM runs r JOIN plans p ON p.id=r.plan_id WHERE p.project_id=? ORDER BY r.started_at DESC LIMIT ?`
+	rows, err := s.db.QueryContext(ctx, query, projectID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]Run, 0, len(ids))
+	for _, id := range ids {
+		r, err := s.GetRun(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+func (s *Store) UpdateRun(ctx context.Context, r Run) error {
+	var finished any
+	if r.FinishedAt != nil {
+		finished = stamp(*r.FinishedAt)
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE runs SET status=?,error=?,finished_at=? WHERE id=?`, r.Status, r.Error, finished, r.ID)
+	return err
+}
+
+func (s *Store) UpdateRunStep(ctx context.Context, rs RunStep) error {
+	var started, finished any
+	if rs.StartedAt != nil {
+		started = stamp(*rs.StartedAt)
+	}
+	if rs.FinishedAt != nil {
+		finished = stamp(*rs.FinishedAt)
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE run_steps SET status=?,session_id=?,output=?,error=?,model_used=?,input_tokens=?,output_tokens=?,cost_usd=?,started_at=?,finished_at=? WHERE id=?`,
+		rs.Status, rs.SessionID, rs.Output, rs.Error, rs.ModelUsed, rs.InputTokens, rs.OutputTokens, rs.CostUSD, started, finished, rs.ID)
+	return err
+}
+
+func (s *Store) FinishRun(ctx context.Context, id, status, errMsg string) error {
+	var finished any = stamp(now())
+	if errMsg == "" {
+		errMsg = ""
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE runs SET status=?,error=?,finished_at=? WHERE id=?`, status, errMsg, finished, id)
+	return err
+}
+
+// FailInterruptedRuns closes the runs a previous daemon left queued or running.
+// The session may still exist in opencode, but Nexus no longer owns its live
+// state; pretending it is still running would lie in the UI.
+func (s *Store) FailInterruptedRuns(ctx context.Context) (int64, error) {
+	nowStamp := stamp(now())
+	res, err := s.db.ExecContext(ctx, `UPDATE runs SET status=?, error=?, finished_at=? WHERE status IN (?,?)`,
+		RunFailed, "daemon reiniciado", nowStamp, RunQueued, RunRunning)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	if _, err := s.db.ExecContext(ctx, `UPDATE run_steps SET status=?, error=?, finished_at=? WHERE status IN (?,?)`,
+		StepFailed, "daemon reiniciado", nowStamp, StepPending, StepRunning); err != nil {
+		return n, err
+	}
+	return n, nil
+}
+
+// ---- assistant ----
+
+type AssistantMessage struct {
+	ID        string    `json:"id"`
+	ProjectID string    `json:"project_id"`
+	Role      string    `json:"role"`
+	Content   string    `json:"content"`
+	Actions   string    `json:"actions"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+func (s *Store) AssistantSession(ctx context.Context, projectID string) (string, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, `SELECT session_id FROM assistant_sessions WHERE project_id=?`, projectID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return id, err
+}
+
+func (s *Store) SetAssistantSession(ctx context.Context, projectID, sessionID string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO assistant_sessions(project_id,session_id,created_at) VALUES(?,?,?)
+		ON CONFLICT(project_id) DO UPDATE SET session_id=excluded.session_id`,
+		projectID, sessionID, stamp(now()))
+	return err
+}
+
+func (s *Store) AddAssistantMessage(ctx context.Context, msg AssistantMessage) (AssistantMessage, error) {
+	if msg.ID == "" {
+		msg.ID = newID()
+	}
+	msg.CreatedAt = now()
+	if msg.Actions == "" {
+		msg.Actions = "[]"
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO assistant_messages(id,project_id,role,content,actions,created_at) VALUES(?,?,?,?,?,?)`,
+		msg.ID, msg.ProjectID, msg.Role, msg.Content, msg.Actions, stamp(msg.CreatedAt))
+	return msg, err
+}
+
+func (s *Store) ListAssistantMessages(ctx context.Context, projectID string, limit int) ([]AssistantMessage, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 80
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id,project_id,role,content,actions,created_at FROM assistant_messages WHERE project_id=? ORDER BY created_at DESC LIMIT ?`, projectID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AssistantMessage
+	for rows.Next() {
+		var m AssistantMessage
+		var created string
+		if err := rows.Scan(&m.ID, &m.ProjectID, &m.Role, &m.Content, &m.Actions, &created); err != nil {
+			return nil, err
+		}
+		m.CreatedAt = parseStamp(created)
+		out = append(out, m)
+	}
+	// Oldest first for the chat.
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out, rows.Err()
+}
+
+// ---- channels ----
+
+func (s *Store) ListChannels(ctx context.Context, projectID string) ([]Channel, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,project_id,kind,token,chat_id,enabled,created_at,updated_at FROM channels WHERE project_id=? ORDER BY created_at`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Channel
+	for rows.Next() {
+		c, err := scanChannel(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListEnabledChannels(ctx context.Context) ([]Channel, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,project_id,kind,token,chat_id,enabled,created_at,updated_at FROM channels WHERE enabled=1 AND kind='telegram' ORDER BY created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Channel
+	for rows.Next() {
+		c, err := scanChannel(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func scanChannel(sc interface{ Scan(...any) error }) (Channel, error) {
+	var c Channel
+	var enabled int
+	var created, updated string
+	if err := sc.Scan(&c.ID, &c.ProjectID, &c.Kind, &c.Token, &c.ChatID, &enabled, &created, &updated); err != nil {
+		return c, err
+	}
+	c.Enabled = enabled == 1
+	c.CreatedAt, c.UpdatedAt = parseStamp(created), parseStamp(updated)
+	return c, nil
+}
+
+func (s *Store) CreateChannel(ctx context.Context, c Channel) (Channel, error) {
+	if c.ID == "" {
+		c.ID = newID()
+	}
+	if c.Kind == "" {
+		c.Kind = "telegram"
+	}
+	c.CreatedAt, c.UpdatedAt = now(), now()
+	_, err := s.db.ExecContext(ctx, `INSERT INTO channels(id,project_id,kind,token,chat_id,enabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`,
+		c.ID, c.ProjectID, c.Kind, c.Token, c.ChatID, boolInt(c.Enabled), stamp(c.CreatedAt), stamp(c.UpdatedAt))
+	return c, err
+}
+
+func (s *Store) UpdateChannel(ctx context.Context, c Channel) (Channel, error) {
+	c.UpdatedAt = now()
+	res, err := s.db.ExecContext(ctx, `UPDATE channels SET token=?,chat_id=?,enabled=?,updated_at=? WHERE id=?`,
+		c.Token, c.ChatID, boolInt(c.Enabled), stamp(c.UpdatedAt), c.ID)
+	if err != nil {
+		return c, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return c, ErrNotFound
+	}
+	return s.GetChannel(ctx, c.ID)
+}
+
+func (s *Store) UpdateChannelChatID(ctx context.Context, id, chatID string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE channels SET chat_id=?, updated_at=? WHERE id=?`, chatID, stamp(now()), id)
+	return err
+}
+
+func (s *Store) GetChannel(ctx context.Context, id string) (Channel, error) {
+	var c Channel
+	var enabled int
+	var created, updated string
+	err := s.db.QueryRowContext(ctx, `SELECT id,project_id,kind,token,chat_id,enabled,created_at,updated_at FROM channels WHERE id=?`, id).
+		Scan(&c.ID, &c.ProjectID, &c.Kind, &c.Token, &c.ChatID, &enabled, &created, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return c, ErrNotFound
+	}
+	if err != nil {
+		return c, err
+	}
+	c.Enabled = enabled == 1
+	c.CreatedAt, c.UpdatedAt = parseStamp(created), parseStamp(updated)
+	return c, nil
+}
+
+func (s *Store) DeleteChannel(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM channels WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// RunIDsByPlan returns every run of a plan, newest first.
+func (s *Store) RunIDsByPlan(ctx context.Context, planID string) ([]string, error) {
+	return s.runIDs(ctx, `SELECT id FROM runs WHERE plan_id=?`, planID)
+}
+
+// RunIDsByTask returns every run created for a task.
+func (s *Store) RunIDsByTask(ctx context.Context, taskID string) ([]string, error) {
+	return s.runIDs(ctx, `SELECT id FROM runs WHERE task_id=? ORDER BY started_at DESC`, taskID)
+}
+
+func (s *Store) runIDs(ctx context.Context, query string, args ...any) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// SessionIDsForRuns returns the opencode sessions a set of runs opened.
+func (s *Store) SessionIDsForRuns(ctx context.Context, runIDs []string) ([]string, error) {
+	if len(runIDs) == 0 {
+		return nil, nil
+	}
+	placeholders := strings.Repeat("?,", len(runIDs))
+	placeholders = strings.TrimSuffix(placeholders, ",")
+	args := make([]any, 0, len(runIDs))
+	for _, id := range runIDs {
+		args = append(args, id)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT session_id FROM run_steps WHERE run_id IN (`+placeholders+`) AND session_id<>'' UNION SELECT session_id FROM run_sessions WHERE run_id IN (`+placeholders+`)`, append(args, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DeleteRuns(ctx context.Context, runIDs []string) error {
+	if len(runIDs) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, id := range runIDs {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM runs WHERE id=?`, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// KeepLastRuns keeps the newest N runs of a task and returns the ones removed.
+func (s *Store) KeepLastRuns(ctx context.Context, taskID string, keep int) ([]string, error) {
+	if keep < 0 {
+		keep = 0
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM runs WHERE task_id=? ORDER BY started_at DESC`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var all []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		all = append(all, id)
+	}
+	if len(all) <= keep {
+		return nil, nil
+	}
+	old := all[keep:]
+	return old, s.DeleteRuns(ctx, old)
+}
+
+// ---- run analysis ----
+
+func (s *Store) RunSession(ctx context.Context, runID string) (string, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, `SELECT session_id FROM run_sessions WHERE run_id=?`, runID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return id, err
+}
+
+func (s *Store) SetRunSession(ctx context.Context, runID, sessionID string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO run_sessions(run_id,session_id,created_at) VALUES(?,?,?)
+		ON CONFLICT(run_id) DO UPDATE SET session_id=excluded.session_id`, runID, sessionID, stamp(now()))
+	return err
+}
+
+func (s *Store) AddRunMessage(ctx context.Context, msg AssistantMessage, runID string) (AssistantMessage, error) {
+	if msg.ID == "" {
+		msg.ID = newID()
+	}
+	msg.CreatedAt = now()
+	if msg.Actions == "" {
+		msg.Actions = "[]"
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO run_messages(id,run_id,role,content,actions,created_at) VALUES(?,?,?,?,?,?)`,
+		msg.ID, runID, msg.Role, msg.Content, msg.Actions, stamp(msg.CreatedAt))
+	return msg, err
+}
+
+func (s *Store) ListRunMessages(ctx context.Context, runID string, limit int) ([]AssistantMessage, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 80
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id,role,content,actions,created_at FROM run_messages WHERE run_id=? ORDER BY created_at DESC LIMIT ?`, runID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AssistantMessage
+	for rows.Next() {
+		var m AssistantMessage
+		var created string
+		if err := rows.Scan(&m.ID, &m.Role, &m.Content, &m.Actions, &created); err != nil {
+			return nil, err
+		}
+		m.CreatedAt = parseStamp(created)
+		out = append(out, m)
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out, rows.Err()
+}
+
+// ---- secrets ----
+
+func (s *Store) ListSecrets(ctx context.Context, projectID string) ([]SecretMeta, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,project_id,name,scope,created_at,updated_at FROM secrets WHERE project_id=? OR scope='global' ORDER BY scope, name`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SecretMeta
+	for rows.Next() {
+		var m SecretMeta
+		var created, updated string
+		if err := rows.Scan(&m.ID, &m.ProjectID, &m.Name, &m.Scope, &created, &updated); err != nil {
+			return nil, err
+		}
+		m.CreatedAt, m.UpdatedAt = parseStamp(created), parseStamp(updated)
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// SecretValue answers the encrypted value with the global/project convention:
+// NEXUS_FOO prefers the project secret, then falls back to NEXUS_GLOBAL_FOO.
+// A name already prefixed NEXUS_GLOBAL_ resolves the global secret directly.
+func (s *Store) SecretValue(ctx context.Context, projectID, name string) (string, error) {
+	name = strings.TrimSpace(name)
+	var enc string
+	err := s.db.QueryRowContext(ctx, `SELECT value_enc FROM secrets WHERE name=? AND project_id=? AND scope='project' LIMIT 1`, name, projectID).Scan(&enc)
+	if err == nil {
+		return enc, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	globalName := name
+	if strings.HasPrefix(name, "NEXUS_") && !strings.HasPrefix(name, "NEXUS_GLOBAL_") {
+		globalName = "NEXUS_GLOBAL_" + strings.TrimPrefix(name, "NEXUS_")
+	}
+	err = s.db.QueryRowContext(ctx, `SELECT value_enc FROM secrets WHERE name=? AND scope='global' LIMIT 1`, globalName).Scan(&enc)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return enc, err
+}
+
+func (s *Store) SetSecret(ctx context.Context, projectID, name, scope, valueEnc string) (SecretMeta, error) {
+	if scope == "" {
+		scope = "project"
+	}
+	if scope == "global" {
+		projectID = ""
+	}
+	nowStamp := stamp(now())
+	var id string
+	err := s.db.QueryRowContext(ctx, `SELECT id FROM secrets WHERE project_id=? AND scope=? AND name=?`, projectID, scope, name).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		id = newID()
+		_, err = s.db.ExecContext(ctx, `INSERT INTO secrets(id,project_id,scope,name,value_enc,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`,
+			id, projectID, scope, name, valueEnc, nowStamp, nowStamp)
+	} else if err == nil {
+		_, err = s.db.ExecContext(ctx, `UPDATE secrets SET value_enc=?,updated_at=? WHERE id=?`, valueEnc, nowStamp, id)
+	}
+	if err != nil {
+		return SecretMeta{}, err
+	}
+	var m SecretMeta
+	var created, updated string
+	if err := s.db.QueryRowContext(ctx, `SELECT id,project_id,name,scope,created_at,updated_at FROM secrets WHERE id=?`, id).
+		Scan(&m.ID, &m.ProjectID, &m.Name, &m.Scope, &created, &updated); err != nil {
+		return m, err
+	}
+	m.CreatedAt, m.UpdatedAt = parseStamp(created), parseStamp(updated)
+	return m, nil
+}
+
+func (s *Store) DeleteSecretsForProject(ctx context.Context, projectID string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM secrets WHERE project_id=?`, projectID)
+	return err
+}
+
+func (s *Store) DeleteSecret(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM secrets WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) GetSecret(ctx context.Context, id string) (SecretMeta, error) {
+	var m SecretMeta
+	var created, updated string
+	err := s.db.QueryRowContext(ctx, `SELECT id,project_id,name,scope,created_at,updated_at FROM secrets WHERE id=?`, id).
+		Scan(&m.ID, &m.ProjectID, &m.Name, &m.Scope, &created, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return m, ErrNotFound
+	}
+	if err != nil {
+		return m, err
+	}
+	m.CreatedAt, m.UpdatedAt = parseStamp(created), parseStamp(updated)
+	return m, nil
+}
+
+// ---- app settings ----
+
+func (s *Store) Setting(ctx context.Context, key, fallback string) string {
+	var value string
+	if err := s.db.QueryRowContext(ctx, `SELECT value FROM app_settings WHERE key=?`, key).Scan(&value); err != nil {
+		return fallback
+	}
+	return value
+}
+
+func (s *Store) SetSetting(ctx context.Context, key, value string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO app_settings(key,value) VALUES(?,?)
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
+	return err
+}
+
+func (s *Store) ClearAssistantSessions(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM assistant_sessions`)
+	if err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM run_sessions`); err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `DELETE FROM app_settings WHERE key='assistant_global_session'`)
+	return err
+}
+
+// ---- triggers ----
+
+func (s *Store) ListTriggers(ctx context.Context, projectID string) ([]Trigger, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,project_id,name,kind,plan_id,task_id,interval_seconds,token,enabled,next_run_at,last_run_at,created_at,updated_at FROM triggers WHERE project_id=? ORDER BY created_at DESC`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Trigger
+	for rows.Next() {
+		t, err := scanTrigger(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func scanTrigger(sc interface{ Scan(...any) error }) (Trigger, error) {
+	var t Trigger
+	var plan, task, next, last sql.NullString
+	var enabled int
+	var created, updated string
+	if err := sc.Scan(&t.ID, &t.ProjectID, &t.Name, &t.Kind, &plan, &task, &t.IntervalSeconds, &t.Token, &enabled, &next, &last, &created, &updated); err != nil {
+		return t, err
+	}
+	if plan.Valid && plan.String != "" {
+		t.PlanID = &plan.String
+	}
+	if task.Valid && task.String != "" {
+		t.TaskID = &task.String
+	}
+	t.Enabled = enabled == 1
+	t.NextRunAt = parseStampPtr(next)
+	t.LastRunAt = parseStampPtr(last)
+	t.CreatedAt, t.UpdatedAt = parseStamp(created), parseStamp(updated)
+	return t, nil
+}
+
+func (s *Store) CreateTrigger(ctx context.Context, t Trigger) (Trigger, error) {
+	if t.ID == "" {
+		t.ID = newID()
+	}
+	if t.Kind == "" {
+		t.Kind = "interval"
+	}
+	if t.Token == "" {
+		t.Token = strings.ReplaceAll(newID(), "-", "")
+	}
+	t.CreatedAt, t.UpdatedAt = now(), now()
+	var plan, task any
+	if t.PlanID != nil && *t.PlanID != "" {
+		plan = *t.PlanID
+	}
+	if t.TaskID != nil && *t.TaskID != "" {
+		task = *t.TaskID
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO triggers(id,project_id,name,kind,plan_id,task_id,interval_seconds,token,enabled,next_run_at,last_run_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		t.ID, t.ProjectID, t.Name, t.Kind, plan, task, t.IntervalSeconds, t.Token, boolInt(t.Enabled), nil, nil, stamp(t.CreatedAt), stamp(t.UpdatedAt))
+	return t, err
+}
+
+func (s *Store) SetTriggerEnabled(ctx context.Context, id string, enabled bool) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE triggers SET enabled=?,updated_at=? WHERE id=?`, boolInt(enabled), stamp(now()), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) DeleteTrigger(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM triggers WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) DueTriggers(ctx context.Context, now time.Time) ([]Trigger, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,project_id,name,kind,plan_id,task_id,interval_seconds,token,enabled,next_run_at,last_run_at,created_at,updated_at FROM triggers WHERE enabled=1 AND kind='interval' AND interval_seconds>0 AND (next_run_at IS NULL OR next_run_at<=?) ORDER BY next_run_at LIMIT 50`, stamp(now))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Trigger
+	for rows.Next() {
+		t, err := scanTrigger(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) TouchTrigger(ctx context.Context, id string, next time.Time) error {
+	nowStamp := stamp(now())
+	_, err := s.db.ExecContext(ctx, `UPDATE triggers SET last_run_at=?,next_run_at=?,updated_at=? WHERE id=?`, nowStamp, stamp(next), nowStamp, id)
+	return err
+}
+
+func (s *Store) TriggerByToken(ctx context.Context, token string) (Trigger, error) {
+	var t Trigger
+	var plan, task, next, last sql.NullString
+	var enabled int
+	var created, updated string
+	err := s.db.QueryRowContext(ctx, `SELECT id,project_id,name,kind,plan_id,task_id,interval_seconds,token,enabled,next_run_at,last_run_at,created_at,updated_at FROM triggers WHERE token=?`, token).
+		Scan(&t.ID, &t.ProjectID, &t.Name, &t.Kind, &plan, &task, &t.IntervalSeconds, &t.Token, &enabled, &next, &last, &created, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return t, ErrNotFound
+	}
+	if err != nil {
+		return t, err
+	}
+	if plan.Valid {
+		t.PlanID = &plan.String
+	}
+	if task.Valid {
+		t.TaskID = &task.String
+	}
+	t.Enabled = enabled == 1
+	t.NextRunAt = parseStampPtr(next)
+	t.LastRunAt = parseStampPtr(last)
+	t.CreatedAt, t.UpdatedAt = parseStamp(created), parseStamp(updated)
+	return t, nil
+}
+
+// ---- global assistant ----
+
+func (s *Store) GlobalAssistantSession(ctx context.Context) (string, error) {
+	return s.Setting(ctx, "assistant_global_session", ""), nil
+}
+
+func (s *Store) SetGlobalAssistantSession(ctx context.Context, sessionID string) error {
+	return s.SetSetting(ctx, "assistant_global_session", sessionID)
+}
+
+func (s *Store) AddGlobalAssistantMessage(ctx context.Context, msg AssistantMessage) (AssistantMessage, error) {
+	if msg.ID == "" {
+		msg.ID = newID()
+	}
+	msg.CreatedAt = now()
+	if msg.Actions == "" {
+		msg.Actions = "[]"
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO global_assistant_messages(id,role,content,actions,created_at) VALUES(?,?,?,?,?)`,
+		msg.ID, msg.Role, msg.Content, msg.Actions, stamp(msg.CreatedAt))
+	return msg, err
+}
+
+func (s *Store) ListGlobalAssistantMessages(ctx context.Context, limit int) ([]AssistantMessage, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 80
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id,role,content,actions,created_at FROM global_assistant_messages ORDER BY created_at DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AssistantMessage
+	for rows.Next() {
+		var m AssistantMessage
+		var created string
+		if err := rows.Scan(&m.ID, &m.Role, &m.Content, &m.Actions, &created); err != nil {
+			return nil, err
+		}
+		m.CreatedAt = parseStamp(created)
+		out = append(out, m)
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out, rows.Err()
+}
+
+// ---- global Telegram channels ----
+
+func (s *Store) ListTelegramChannels(ctx context.Context) ([]TelegramChannel, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,token,chat_id,enabled,created_at,updated_at FROM telegram_channels ORDER BY created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TelegramChannel
+	for rows.Next() {
+		c, err := scanTelegramChannel(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListEnabledTelegramChannels(ctx context.Context) ([]TelegramChannel, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,token,chat_id,enabled,created_at,updated_at FROM telegram_channels WHERE enabled=1 ORDER BY created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TelegramChannel
+	for rows.Next() {
+		c, err := scanTelegramChannel(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func scanTelegramChannel(sc interface{ Scan(...any) error }) (TelegramChannel, error) {
+	var c TelegramChannel
+	var enabled int
+	var created, updated string
+	if err := sc.Scan(&c.ID, &c.Name, &c.Token, &c.ChatID, &enabled, &created, &updated); err != nil {
+		return c, err
+	}
+	c.Enabled = enabled == 1
+	c.CreatedAt, c.UpdatedAt = parseStamp(created), parseStamp(updated)
+	return c, nil
+}
+
+func (s *Store) CreateTelegramChannel(ctx context.Context, c TelegramChannel) (TelegramChannel, error) {
+	if c.ID == "" {
+		c.ID = newID()
+	}
+	if c.Name == "" {
+		c.Name = "Telegram"
+	}
+	c.CreatedAt, c.UpdatedAt = now(), now()
+	_, err := s.db.ExecContext(ctx, `INSERT INTO telegram_channels(id,name,token,chat_id,enabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`,
+		c.ID, c.Name, c.Token, c.ChatID, boolInt(c.Enabled), stamp(c.CreatedAt), stamp(c.UpdatedAt))
+	return c, err
+}
+
+func (s *Store) GetTelegramChannel(ctx context.Context, id string) (TelegramChannel, error) {
+	var c TelegramChannel
+	var enabled int
+	var created, updated string
+	err := s.db.QueryRowContext(ctx, `SELECT id,name,token,chat_id,enabled,created_at,updated_at FROM telegram_channels WHERE id=?`, id).
+		Scan(&c.ID, &c.Name, &c.Token, &c.ChatID, &enabled, &created, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return c, ErrNotFound
+	}
+	if err != nil {
+		return c, err
+	}
+	c.Enabled = enabled == 1
+	c.CreatedAt, c.UpdatedAt = parseStamp(created), parseStamp(updated)
+	return c, nil
+}
+
+func (s *Store) UpdateTelegramChannel(ctx context.Context, c TelegramChannel) (TelegramChannel, error) {
+	c.UpdatedAt = now()
+	res, err := s.db.ExecContext(ctx, `UPDATE telegram_channels SET name=?,token=?,chat_id=?,enabled=?,updated_at=? WHERE id=?`,
+		c.Name, c.Token, c.ChatID, boolInt(c.Enabled), stamp(c.UpdatedAt), c.ID)
+	if err != nil {
+		return c, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return c, ErrNotFound
+	}
+	return s.GetTelegramChannel(ctx, c.ID)
+}
+
+func (s *Store) UpdateTelegramChatID(ctx context.Context, id, chatID string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE telegram_channels SET chat_id=?,updated_at=? WHERE id=?`, chatID, stamp(now()), id)
+	return err
+}
+
+func (s *Store) DeleteTelegramChannel(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM telegram_channels WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ---- project Telegram alerts ----
+
+func (s *Store) ProjectTelegram(ctx context.Context, projectID string) (ProjectTelegram, error) {
+	settings := ProjectTelegram{
+		ProjectID: projectID, Enabled: true, UseGlobalChat: true,
+		NotifySuccess: true, NotifyFailure: true, NotifyApproval: true,
+	}
+	var enabled, useGlobal, success, failure, approval int
+	var chatID string
+	err := s.db.QueryRowContext(ctx, `SELECT enabled,chat_id,use_global_chat,notify_success,notify_failure,notify_approval FROM project_telegram WHERE project_id=?`, projectID).
+		Scan(&enabled, &chatID, &useGlobal, &success, &failure, &approval)
+	if errors.Is(err, sql.ErrNoRows) {
+		return settings, nil
+	}
+	if err != nil {
+		return settings, err
+	}
+	settings.Enabled = enabled == 1
+	settings.ChatID = chatID
+	settings.UseGlobalChat = useGlobal == 1
+	settings.NotifySuccess = success == 1
+	settings.NotifyFailure = failure == 1
+	settings.NotifyApproval = approval == 1
+	return settings, nil
+}
+
+func (s *Store) SetProjectTelegram(ctx context.Context, settings ProjectTelegram) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO project_telegram(project_id,enabled,chat_id,use_global_chat,notify_success,notify_failure,notify_approval,updated_at)
+		VALUES(?,?,?,?,?,?,?,?)
+		ON CONFLICT(project_id) DO UPDATE SET enabled=excluded.enabled,chat_id=excluded.chat_id,use_global_chat=excluded.use_global_chat,
+		notify_success=excluded.notify_success,notify_failure=excluded.notify_failure,notify_approval=excluded.notify_approval,updated_at=excluded.updated_at`,
+		settings.ProjectID, boolInt(settings.Enabled), settings.ChatID, boolInt(settings.UseGlobalChat),
+		boolInt(settings.NotifySuccess), boolInt(settings.NotifyFailure), boolInt(settings.NotifyApproval), stamp(now()))
+	return err
+}

@@ -1,0 +1,113 @@
+import { useEffect, useRef, useState } from 'react'
+import { Check, MagnifyingGlass, SpeakerHigh, Image as ImageIcon } from '@phosphor-icons/react'
+import type { ModelInfo } from '../types'
+
+export function ModelPicker({
+  models,
+  value,
+  onChange,
+  allowDefault = true,
+  placeholder = 'Default de opencode',
+}: {
+  models: ModelInfo[]
+  value: string
+  onChange: (value: string) => void
+  allowDefault?: boolean
+  placeholder?: string
+}) {
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [freeOnly, setFreeOnly] = useState(false)
+  const [audioOnly, setAudioOnly] = useState(false)
+  const [imageOnly, setImageOnly] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+  const selected = models.find((m) => `${m.provider_id}/${m.id}` === value)
+
+  useEffect(() => {
+    const close = (event: MouseEvent) => {
+      if (ref.current && !ref.current.contains(event.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', close)
+    return () => document.removeEventListener('mousedown', close)
+  }, [])
+
+  const filtered = models.filter((m) => {
+    const haystack = `${m.name} ${m.provider_id} ${m.id}`.toLowerCase()
+    if (query && !haystack.includes(query.toLowerCase())) return false
+    if (freeOnly && !haystack.includes('free')) return false
+    if (audioOnly && !m.input.includes('audio')) return false
+    if (imageOnly && !m.input.includes('image')) return false
+    return true
+  })
+
+  const choose = (next: string) => {
+    onChange(next)
+    setOpen(false)
+    setQuery('')
+  }
+
+  return (
+    <div className="model-picker" ref={ref}>
+      <button type="button" className="model-trigger" onClick={() => setOpen((v) => !v)}>
+        <span>
+          <strong>{selected?.name ?? placeholder}</strong>
+          {selected && <small>{selected.provider_id}</small>}
+        </span>
+        {selected && <span className="model-badges">
+          {selected.input.includes('audio') && <SpeakerHigh size={11} />}
+          {selected.input.includes('image') && <ImageIcon size={11} />}
+        </span>}
+      </button>
+      {open && (
+        <div className="model-popover">
+          <div className="model-search">
+            <MagnifyingGlass size={14} />
+            <input
+              autoFocus
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Buscar por nombre, proveedor o free…"
+            />
+          </div>
+          <div className="model-filters">
+            <button type="button" className={freeOnly ? 'active' : ''} onClick={() => setFreeOnly((v) => !v)}>free</button>
+            <button type="button" className={audioOnly ? 'active' : ''} onClick={() => setAudioOnly((v) => !v)}>audio</button>
+            <button type="button" className={imageOnly ? 'active' : ''} onClick={() => setImageOnly((v) => !v)}>imagen</button>
+            <span>{filtered.length}</span>
+          </div>
+          <div className="model-list">
+            {allowDefault && (
+              <button type="button" className={`model-option ${value === '' ? 'active' : ''}`} onClick={() => choose('')}>
+                <span><strong>{placeholder}</strong><small>usa la política de opencode</small></span>
+                {value === '' && <Check size={14} />}
+              </button>
+            )}
+            {filtered.map((m) => {
+              const id = `${m.provider_id}/${m.id}`
+              return (
+                <button
+                  type="button"
+                  key={id}
+                  className={`model-option ${value === id ? 'active' : ''}`}
+                  onClick={() => choose(id)}
+                >
+                  <span>
+                    <strong>{m.name}</strong>
+                    <small>{m.provider_id} · {Math.round(m.context / 1000)}k ctx</small>
+                  </span>
+                  <span className="model-badges">
+                    {m.name.toLowerCase().includes('free') && <em>free</em>}
+                    {m.input.includes('audio') && <SpeakerHigh size={11} />}
+                    {m.input.includes('image') && <ImageIcon size={11} />}
+                    {value === id && <Check size={14} />}
+                  </span>
+                </button>
+              )
+            })}
+            {filtered.length === 0 && <p className="muted model-empty">Sin modelos con ese filtro.</p>}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

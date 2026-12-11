@@ -1,0 +1,466 @@
+// Package runner executes a plan: one opencode session per step, sequentially,
+// with the previous step's result as context. It stores every transition so the
+// UI can show the run as it happens.
+package runner
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"nexus/internal/opencode"
+	"nexus/internal/planner"
+	"nexus/internal/vault"
+)
+
+type OpenCode interface {
+	CreateSession(ctx context.Context, title, directory, model, effort string) (opencode.Session, error)
+	Prompt(ctx context.Context, sessionID, text string, skills []string, files []opencode.PromptFile) error
+	Wait(ctx context.Context, sessionID string) error
+	Session(ctx context.Context, sessionID string) (opencode.Session, error)
+	Messages(ctx context.Context, sessionID string) ([]opencode.Message, error)
+	Interrupt(ctx context.Context, sessionID string) error
+}
+
+type Runner struct {
+	store        *planner.Store
+	oc           OpenCode
+	logger       *slog.Logger
+	defaultModel string
+	stepTimeout  time.Duration
+
+	mu         sync.Mutex
+	cancels    map[string]context.CancelFunc
+	approvals  map[string]chan bool
+	notify     func(ctx context.Context, projectID, runID, stepID, title string)
+	onComplete func(ctx context.Context, runID string)
+	onFinished func(ctx context.Context, projectID, runID, title, status, detail string)
+	vault      *vault.Vault
+	dataDir    string
+}
+
+func New(store *planner.Store, oc OpenCode, defaultModel string, stepTimeout time.Duration, logger *slog.Logger) *Runner {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if stepTimeout <= 0 {
+		stepTimeout = 30 * time.Minute
+	}
+	return &Runner{
+		store:        store,
+		oc:           oc,
+		logger:       logger,
+		defaultModel: defaultModel,
+		stepTimeout:  stepTimeout,
+		cancels:      make(map[string]context.CancelFunc),
+		approvals:    make(map[string]chan bool),
+	}
+}
+
+// Start launches the run in the background and returns at once.
+func (r *Runner) Start(parent context.Context, runID string) {
+	ctx, cancel := context.WithCancel(parent)
+	r.mu.Lock()
+	r.cancels[runID] = cancel
+	r.mu.Unlock()
+	go func() {
+		defer func() {
+			r.mu.Lock()
+			delete(r.cancels, runID)
+			r.mu.Unlock()
+			cancel()
+		}()
+		r.execute(ctx, runID)
+	}()
+}
+
+// SetOnFinished wires the run-finished notification (Telegram alerts, etc.).
+func (r *Runner) SetOnFinished(fn func(ctx context.Context, projectID, runID, title, status, detail string)) {
+	r.onFinished = fn
+}
+
+// SetSecrets binds the encrypted project secrets the runner materializes for a
+// step. Without it, a step that declares secrets fails honestly.
+func (r *Runner) SetSecrets(v *vault.Vault, dataDir string) {
+	r.vault = v
+	r.dataDir = dataDir
+}
+
+// SetOnComplete wires the post-run analysis (assistant suggestions).
+func (r *Runner) SetOnComplete(fn func(ctx context.Context, runID string)) {
+	r.onComplete = fn
+}
+
+// SetNotifier wires the human-gate notification (Telegram, chat, etc.).
+func (r *Runner) SetNotifier(fn func(ctx context.Context, projectID, runID, stepID, title string)) {
+	r.notify = fn
+}
+
+// Approve resolves the human gate of one run step.
+func (r *Runner) Approve(runID, stepID string, approved bool) bool {
+	key := runID + "/" + stepID
+	r.mu.Lock()
+	ch, ok := r.approvals[key]
+	r.mu.Unlock()
+	if !ok {
+		return false
+	}
+	select {
+	case ch <- approved:
+		return true
+	default:
+		return false
+	}
+}
+
+func (r *Runner) Cancel(runID string) {
+	r.mu.Lock()
+	cancel := r.cancels[runID]
+	r.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (r *Runner) Stop() {
+	r.mu.Lock()
+	for _, cancel := range r.cancels {
+		cancel()
+	}
+	r.mu.Unlock()
+}
+
+func (r *Runner) execute(ctx context.Context, runID string) {
+	run, err := r.store.GetRun(ctx, runID)
+	if err != nil {
+		r.logger.Error("run.load", "run", runID, "err", err)
+		return
+	}
+	plan, err := r.store.GetPlan(ctx, run.PlanID)
+	if err != nil {
+		_ = r.store.FinishRun(ctx, runID, planner.RunFailed, "plan: "+err.Error())
+		return
+	}
+	project, err := r.store.GetProject(ctx, plan.ProjectID)
+	if err != nil {
+		_ = r.store.FinishRun(ctx, runID, planner.RunFailed, "project: "+err.Error())
+		return
+	}
+
+	run.Status = planner.RunRunning
+	if err := r.store.UpdateRun(ctx, run); err != nil {
+		r.logger.Error("run.running", "run", runID, "err", err)
+		return
+	}
+
+	lastOutput := ""
+	var failure string
+	for i := range run.Steps {
+		rs := &run.Steps[i]
+		if ctx.Err() != nil {
+			r.finishStepCanceled(ctx, rs)
+			failure = "cancelado"
+			break
+		}
+		rs.Status = planner.StepRunning
+		now := time.Now().UTC()
+		rs.StartedAt = &now
+		_ = r.store.UpdateRunStep(ctx, *rs)
+
+		dir, derr := resolveDir(project.Path, rs.Directory)
+		if derr != nil {
+			r.failStep(rs, derr)
+			failure = rs.Title + ": " + derr.Error()
+			break
+		}
+		model := strings.TrimSpace(rs.Model)
+		if model == "" {
+			model = strings.TrimSpace(plan.Model)
+		}
+		if model == "" {
+			model = r.defaultModel
+		}
+		effort := strings.TrimSpace(rs.Effort)
+		if effort == "" {
+			effort = strings.TrimSpace(plan.Effort)
+		}
+
+		if rs.Approval {
+			rs.Status = planner.StepWaiting
+			_ = r.store.UpdateRunStep(ctx, *rs)
+			run.Status = planner.RunWaiting
+			if err := r.store.UpdateRun(ctx, run); err != nil {
+				r.failStep(rs, err)
+				failure = rs.Title + ": " + err.Error()
+				break
+			}
+			if r.notify != nil {
+				go r.notify(context.Background(), plan.ProjectID, run.ID, rs.ID, rs.Title)
+			}
+			ch := make(chan bool, 1)
+			key := run.ID + "/" + rs.ID
+			r.mu.Lock()
+			r.approvals[key] = ch
+			r.mu.Unlock()
+			var approved bool
+			select {
+			case <-ctx.Done():
+				approved = false
+			case approved = <-ch:
+			}
+			r.mu.Lock()
+			delete(r.approvals, key)
+			r.mu.Unlock()
+			if !approved {
+				r.failStep(rs, fmt.Errorf("paso rechazado"))
+				failure = rs.Title + ": rechazado"
+				break
+			}
+			run.Status = planner.RunRunning
+			_ = r.store.UpdateRun(ctx, run)
+			rs.Status = planner.StepRunning
+			_ = r.store.UpdateRunStep(ctx, *rs)
+		}
+
+		title := fmt.Sprintf("%s · %s", plan.Name, rs.Title)
+		callCtx, callCancel := context.WithTimeout(ctx, 2*time.Minute)
+		session, serr := r.oc.CreateSession(callCtx, title, dir, model, effort)
+		callCancel()
+		if serr != nil {
+			r.failStep(rs, fmt.Errorf("crear sesión opencode: %w", serr))
+			failure = rs.Title + ": " + serr.Error()
+			break
+		}
+		rs.SessionID = session.ID
+		_ = r.store.UpdateRunStep(ctx, *rs)
+
+		files, notes, cleanup, secErr := r.materializeSecrets(ctx, plan.ProjectID, run.ID, rs.ID, rs.Secrets)
+		if secErr != nil {
+			r.failStep(rs, secErr)
+			failure = rs.Title + ": " + secErr.Error()
+			break
+		}
+		prompt := composePrompt(plan, project, *rs, i, len(run.Steps), lastOutput, notes)
+		promptCtx, promptCancel := context.WithTimeout(ctx, 2*time.Minute)
+		perr := r.oc.Prompt(promptCtx, session.ID, prompt, rs.Skills, files)
+		promptCancel()
+		if perr != nil {
+			cleanup()
+			r.failStep(rs, fmt.Errorf("enviar prompt: %w", perr))
+			failure = rs.Title + ": " + perr.Error()
+			break
+		}
+
+		waitCtx, cancel := context.WithTimeout(ctx, r.stepTimeout)
+		werr := r.oc.Wait(waitCtx, session.ID)
+		cancel()
+		cleanup()
+		if ctx.Err() != nil {
+			r.finishStepCanceled(ctx, rs)
+			failure = "cancelado"
+			break
+		}
+		if werr != nil {
+			_ = r.oc.Interrupt(context.Background(), session.ID)
+			r.failStep(rs, fmt.Errorf("esperar la sesión: %w", werr))
+			failure = rs.Title + ": " + werr.Error()
+			break
+		}
+
+		readCtx, readCancel := context.WithTimeout(ctx, 30*time.Second)
+		info, ierr := r.oc.Session(readCtx, session.ID)
+		readCancel()
+		if ierr == nil {
+			rs.InputTokens = info.Tokens.Input
+			rs.OutputTokens = info.Tokens.Output
+			rs.CostUSD = info.Cost
+			if info.Model != nil {
+				rs.ModelUsed = info.Model.ProviderID + "/" + info.Model.ID
+				if info.Model.Variant != "" {
+					rs.ModelUsed += "#" + info.Model.Variant
+				}
+			}
+		}
+		readCtx, readCancel = context.WithTimeout(ctx, 30*time.Second)
+		msgs, merr := r.oc.Messages(readCtx, session.ID)
+		readCancel()
+		if merr != nil {
+			r.failStep(rs, fmt.Errorf("leer la sesión: %w", merr))
+			failure = rs.Title + ": " + merr.Error()
+			break
+		}
+		output := opencode.Output(msgs)
+		rs.Output = truncate(output, 64<<10)
+		if failedMessage(msgs) {
+			rs.Status = planner.StepFailed
+			rs.Error = "la sesión terminó con error"
+			finished := time.Now().UTC()
+			rs.FinishedAt = &finished
+			_ = r.store.UpdateRunStep(ctx, *rs)
+			failure = rs.Title + ": la sesión terminó con error"
+			break
+		}
+
+		rs.Status = planner.StepCompleted
+		finished := time.Now().UTC()
+		rs.FinishedAt = &finished
+		_ = r.store.UpdateRunStep(ctx, *rs)
+		lastOutput = output
+	}
+
+	status := planner.RunCompleted
+	if failure != "" {
+		status = planner.RunFailed
+		if ctx.Err() != nil {
+			status = planner.RunCanceled
+		}
+	}
+	_ = r.store.FinishRun(context.Background(), runID, status, failure)
+	if r.onComplete != nil && status != planner.RunCanceled {
+		go r.onComplete(context.Background(), runID)
+	}
+	if r.onFinished != nil && status != planner.RunCanceled {
+		go r.onFinished(context.Background(), plan.ProjectID, runID, run.Title, status, failure)
+	}
+}
+
+func (r *Runner) failStep(rs *planner.RunStep, err error) {
+	rs.Status = planner.StepFailed
+	rs.Error = truncate(err.Error(), 2000)
+	finished := time.Now().UTC()
+	rs.FinishedAt = &finished
+	_ = r.store.UpdateRunStep(context.Background(), *rs)
+	r.logger.Warn("run.step_failed", "step", rs.ID, "err", err)
+}
+
+func (r *Runner) finishStepCanceled(ctx context.Context, rs *planner.RunStep) {
+	if rs.SessionID != "" {
+		_ = r.oc.Interrupt(context.Background(), rs.SessionID)
+	}
+	rs.Status = planner.StepFailed
+	rs.Error = "cancelado"
+	finished := time.Now().UTC()
+	rs.FinishedAt = &finished
+	_ = r.store.UpdateRunStep(context.Background(), *rs)
+}
+
+func resolveDir(projectPath, stepDir string) (string, error) {
+	dir := strings.TrimSpace(stepDir)
+	if dir == "" {
+		dir = projectPath
+	} else if !filepath.IsAbs(dir) {
+		dir = filepath.Join(projectPath, dir)
+	}
+	dir = filepath.Clean(dir)
+	info, err := os.Stat(dir)
+	if err != nil {
+		return "", fmt.Errorf("carpeta %q: %w", dir, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("carpeta %q no es un directorio", dir)
+	}
+	return dir, nil
+}
+
+func (r *Runner) materializeSecrets(ctx context.Context, projectID, runID, stepID string, names []string) ([]opencode.PromptFile, []string, func(), error) {
+	noop := func() {}
+	if len(names) == 0 {
+		return nil, nil, noop, nil
+	}
+	if r.vault == nil || r.dataDir == "" {
+		return nil, nil, noop, fmt.Errorf("el paso pide secretos pero el vault no está configurado")
+	}
+	dir := filepath.Join(r.dataDir, "run-secrets", runID, stepID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, nil, noop, err
+	}
+	files := make([]opencode.PromptFile, 0, len(names))
+	notes := make([]string, 0, len(names))
+	for _, name := range names {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		enc, err := r.store.SecretValue(ctx, projectID, name)
+		if err != nil {
+			_ = os.RemoveAll(dir)
+			return nil, nil, noop, fmt.Errorf("falta el secreto %s en el proyecto", name)
+		}
+		plain, err := r.vault.Decrypt(enc)
+		if err != nil {
+			_ = os.RemoveAll(dir)
+			return nil, nil, noop, fmt.Errorf("no se pudo descifrar %s", name)
+		}
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(plain), 0o600); err != nil {
+			_ = os.RemoveAll(dir)
+			return nil, nil, noop, err
+		}
+		files = append(files, opencode.PromptFile{URI: "file://" + path, Name: name})
+		notes = append(notes, name+" -> "+path)
+	}
+	return files, notes, func() { _ = os.RemoveAll(dir) }, nil
+}
+
+func composePrompt(plan planner.Plan, project planner.Project, step planner.RunStep, index, total int, previous string, secretNotes []string) string {
+	var b strings.Builder
+	b.WriteString("Eres un paso de un plan ejecutado por Nexus Planner sobre opencode.\n")
+	b.WriteString(fmt.Sprintf("Proyecto: %s (%s)\n", project.Name, project.Path))
+	b.WriteString(fmt.Sprintf("Plan: %s\n", plan.Name))
+	if strings.TrimSpace(plan.Description) != "" {
+		b.WriteString("Objetivo del plan: " + plan.Description + "\n")
+	}
+	b.WriteString(fmt.Sprintf("Paso %d de %d", index+1, total))
+	if step.Stage != "" {
+		b.WriteString(" · etapa " + step.Stage)
+	}
+	b.WriteString("\nTítulo: " + step.Title + "\n\n")
+	b.WriteString("Instrucción del paso:\n")
+	if strings.TrimSpace(step.Prompt) != "" {
+		b.WriteString(step.Prompt)
+	} else {
+		b.WriteString(step.Title)
+	}
+	b.WriteString("\n")
+	if len(step.Skills) > 0 {
+		b.WriteString("\nSkills adjuntas a este paso: " + strings.Join(step.Skills, ", ") + "\n")
+	}
+	if strings.TrimSpace(previous) != "" {
+		b.WriteString("\nResultado del paso anterior (contexto, no lo repitas):\n")
+		b.WriteString(truncate(previous, 8000))
+		b.WriteString("\n")
+	}
+	if len(secretNotes) > 0 {
+		b.WriteString("\nCredenciales adjuntas como archivos temporales (no las imprimas ni las copies al repo):\n")
+		for _, note := range secretNotes {
+			b.WriteString("- " + note + "\n")
+		}
+	}
+	b.WriteString("\nTrabaja en la carpeta actual. No pidas confirmación para tareas normales del proyecto. ")
+	b.WriteString("Al terminar, resume en pocas líneas qué hiciste, qué archivos tocaste y qué queda pendiente.\n")
+	return b.String()
+}
+
+func failedMessage(msgs []opencode.Message) bool {
+	for _, m := range msgs {
+		if m.Error != nil && m.Error.Message != "" {
+			return true
+		}
+		if m.Finish == "error" {
+			return true
+		}
+	}
+	return false
+}
+
+func truncate(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	return s[:max] + "\n… (recortado)"
+}
