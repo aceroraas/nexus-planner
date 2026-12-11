@@ -24,7 +24,7 @@ import { EmptyState, ErrorBox, Modal, Spinner, StatusPill } from '../components/
 import { SkillPicker } from '../components/SkillPicker'
 import { SecretPicker } from '../components/SecretPicker'
 import { SecretNameField } from '../components/SecretNameField'
-import { PROJECT_SECRET_PREFIX } from '../secrets'
+import { PROJECT_SECRET_PREFIX, secretSuffixForSubmit } from '../secrets'
 import { ModelPicker } from '../components/ModelPicker'
 
 const TASK_STATUS: { value: TaskStatus; label: string }[] = [
@@ -762,12 +762,15 @@ function SecretsPanel({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const suffix = secretSuffixForSubmit(name)
+
   const save = async (event: React.FormEvent) => {
     event.preventDefault()
+    if (!suffix) return
     setBusy(true)
     setError(null)
     try {
-      await api.setSecret(projectID, { name: `${PROJECT_SECRET_PREFIX}${name}`, value, scope: 'project' })
+      await api.setSecret(projectID, { name: `${PROJECT_SECRET_PREFIX}${suffix}`, value, scope: 'project' })
       setName('')
       setValue('')
       await onChanged()
@@ -825,12 +828,12 @@ function SecretsPanel({
         </div>
         {error && <div className="error-box">{error}</div>}
         <div className="form-actions">
-          <button className="btn btn-accent" disabled={busy || !name.trim() || !value.trim()}>
+          <button className="btn btn-accent" disabled={busy || !suffix || !value.trim()}>
             {busy ? 'Guardando…' : 'Guardar secreto'}
           </button>
         </div>
         <p className="hint">
-          El prefijo `NEXUS_` se agrega solo. Convención: global `NEXUS_GLOBAL_X` se expone al proyecto como `NEXUS_X`; un secreto de proyecto `NEXUS_X` gana sobre el global. El paso recibe un archivo temporal 0600.
+          El prefijo `NEXUS_` se agrega solo. Solo A-Z, 0-9 y `_`; espacios, guiones y puntos pasan a `_`. Convención: global `NEXUS_GLOBAL_X` se expone al proyecto como `NEXUS_X`; un secreto de proyecto `NEXUS_X` gana sobre el global. El paso recibe un archivo temporal 0600.
         </p>
       </form>
     </section>

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Key, Trash } from '@phosphor-icons/react'
 import { SecretNameField } from '../components/SecretNameField'
-import { GLOBAL_SECRET_PREFIX } from '../secrets'
+import { GLOBAL_SECRET_PREFIX, secretSuffixForSubmit } from '../secrets'
 import { api } from '../api'
 import type { SecretMeta } from '../types'
 
@@ -17,12 +17,15 @@ export function SecretsPage() {
   }
   useEffect(load, [])
 
+  const suffix = secretSuffixForSubmit(name)
+
   const add = async (event: React.FormEvent) => {
     event.preventDefault()
+    if (!suffix) return
     setBusy(true)
     setError(null)
     try {
-      await api.setGlobalSecret({ name: `${GLOBAL_SECRET_PREFIX}${name}`, value })
+      await api.setGlobalSecret({ name: `${GLOBAL_SECRET_PREFIX}${suffix}`, value })
       setName('')
       setValue('')
       load()
@@ -84,11 +87,11 @@ export function SecretsPage() {
           </div>
           {error && <div className="error-box">{error}</div>}
           <div className="form-actions">
-            <button className="btn btn-accent" disabled={busy || !name.trim() || !value.trim()}>
+            <button className="btn btn-accent" disabled={busy || !suffix || !value.trim()}>
               {busy ? 'Guardando…' : 'Guardar global'}
             </button>
           </div>
-          <p className="hint">El prefijo <code>NEXUS_GLOBAL_</code> se agrega solo. Los valores se cifran con AES-256-GCM; Nexus no los devuelve por API.</p>
+          <p className="hint">El prefijo <code>NEXUS_GLOBAL_</code> se agrega solo. Solo A-Z, 0-9 y <code>_</code>; espacios, guiones y puntos pasan a <code>_</code>. Los valores se cifran con AES-256-GCM; Nexus no los devuelve por API.</p>
         </form>
       </section>
     </div>
