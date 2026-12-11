@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { NavLink, Route, Routes, useNavigate } from 'react-router-dom'
+import { NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { ChatCircleDots, FolderPlus, Hexagon, Key, Plugs, Plus, Sparkle, X } from '@phosphor-icons/react'
 import { api } from './api'
 import { newClientId } from './client'
 import type { AssistantMessage, OpenCodeProject, OpencodeStatus, Project } from './types'
 import { Modal } from './components/Ui'
+import { FloatingAssistant } from './components/FloatingAssistant'
+import { resolvePageContext } from './pageContext'
 import { HomePage } from './pages/HomePage'
 import { ProjectPage } from './pages/ProjectPage'
 import { PlanPage } from './pages/PlanPage'
@@ -21,10 +23,14 @@ export function App() {
   const bootstrapped = useRef(false)
   const [showNew, setShowNew] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [assistantOpen, setAssistantOpen] = useState(false)
   const [assistantNotice, setAssistantNotice] = useState<AssistantMessage | null>(null)
   const assistantRunningId = useRef<string | null>(null)
+  const assistantOpenRef = useRef(false)
+  const assistantFabRef = useRef<HTMLButtonElement>(null)
   const presenceId = useRef(newClientId())
   const navigate = useNavigate()
+  const location = useLocation()
 
   const load = async () => {
     try {
@@ -100,7 +106,7 @@ export function App() {
           const result = await api.globalAssistantMessages()
           if (cancelled) return
           const last = [...result.data].reverse().find((msg) => msg.role === 'assistant')
-          if (last && window.location.pathname !== '/assistant') {
+          if (last && window.location.pathname !== '/assistant' && !assistantOpenRef.current) {
             setAssistantNotice(last)
           }
         }
@@ -116,6 +122,24 @@ export function App() {
     }
   }, [])
 
+  useEffect(() => {
+    assistantOpenRef.current = assistantOpen
+  }, [assistantOpen])
+
+  // Esc closes the in-app panel, but never on top of an open modal. Focus goes
+  // back to the floating button, which is mounted outside <Routes> too.
+  useEffect(() => {
+    if (!assistantOpen) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (showNew || document.querySelector('.modal-backdrop')) return
+      setAssistantOpen(false)
+      window.requestAnimationFrame(() => assistantFabRef.current?.focus())
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [assistantOpen, showNew])
+
   // The first visit lands on the assistant so the tour explains the product.
   useEffect(() => {
     if (!loaded || bootstrapped.current) return
@@ -124,6 +148,20 @@ export function App() {
       navigate('/assistant', { replace: true })
     }
   }, [loaded, projects.length, navigate])
+
+  const closeAssistant = () => {
+    setAssistantOpen(false)
+    window.requestAnimationFrame(() => assistantFabRef.current?.focus())
+  }
+
+  const toggleAssistant = () => {
+    if (assistantOpen) {
+      closeAssistant()
+      return
+    }
+    setAssistantNotice(null)
+    setAssistantOpen(true)
+  }
 
   return (
     <div className="shell">
@@ -198,7 +236,28 @@ export function App() {
         </Routes>
       </main>
 
-      {assistantNotice && (
+      <button
+        ref={assistantFabRef}
+        type="button"
+        className={`assistant-fab ${assistantOpen ? 'is-open' : ''}`}
+        aria-label="Abrir asistente"
+        aria-expanded={assistantOpen}
+        aria-controls="floating-assistant-panel"
+        title={assistantOpen ? 'Cerrar asistente' : 'Abrir asistente'}
+        onClick={toggleAssistant}
+      >
+        {assistantOpen ? <X size={20} /> : <Sparkle size={22} weight="fill" />}
+      </button>
+
+      {assistantOpen && (
+        <FloatingAssistant
+          embedded
+          onClose={closeAssistant}
+          getPageContext={() => resolvePageContext(location.pathname)}
+        />
+      )}
+
+      {assistantNotice && !assistantOpen && (
         <div className="app-toast">
           <button className="app-toast-main" onClick={() => { setAssistantNotice(null); navigate('/assistant') }}>
             <span className="app-toast-icon"><Sparkle size={16} /></span>

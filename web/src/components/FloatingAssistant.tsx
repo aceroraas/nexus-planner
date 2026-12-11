@@ -1,12 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
-import { PaperPlaneTilt, Sparkle, Trash } from '@phosphor-icons/react'
+import { PaperPlaneTilt, Sparkle, Trash, X } from '@phosphor-icons/react'
 import { api } from '../api'
 import { newClientId } from '../client'
-import type { AssistantMessage } from '../types'
+import type { AssistantMessage, PageContext } from '../types'
 import { ChatMessage } from './Chat'
 import { Spinner } from './Ui'
 
-export function FloatingAssistant() {
+type FloatingAssistantProps = {
+  embedded?: boolean
+  onClose?: () => void
+  getPageContext?: () => Promise<PageContext>
+}
+
+export function FloatingAssistant({ embedded = false, onClose, getPageContext }: FloatingAssistantProps) {
   const [messages, setMessages] = useState<AssistantMessage[]>([])
   const [text, setText] = useState('')
   const [posting, setPosting] = useState(false)
@@ -14,6 +20,7 @@ export function FloatingAssistant() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const chatRef = useRef<HTMLDivElement>(null)
+  const composerRef = useRef<HTMLTextAreaElement>(null)
   const presenceId = useRef(newClientId())
   const postingRef = useRef(false)
   const stickToBottom = useRef(true)
@@ -44,6 +51,11 @@ export function FloatingAssistant() {
       window.clearInterval(timer)
     }
   }, [])
+
+  useEffect(() => {
+    if (!embedded) return
+    composerRef.current?.focus()
+  }, [embedded])
 
   useEffect(() => {
     const id = presenceId.current
@@ -84,7 +96,7 @@ export function FloatingAssistant() {
 
   const send = async () => {
     const content = text.trim()
-    if (!content || posting || sending) return
+    if (!content || posting || sending || postingRef.current) return
     const pending: AssistantMessage = {
       id: `pending-${Date.now()}`,
       project_id: '',
@@ -100,7 +112,17 @@ export function FloatingAssistant() {
     setText('')
     setMessages((prev) => [...prev, pending])
     try {
-      const result = await api.globalAssistantSend(content)
+      // The caller captured the router pathname when sending, so navigating
+      // while the turn runs does not change the context of this message.
+      let context: PageContext | undefined
+      if (getPageContext) {
+        try {
+          context = await getPageContext()
+        } catch {
+          context = undefined
+        }
+      }
+      const result = await api.globalAssistantSend(content, [], context)
       setMessages((prev) => [...prev.filter((msg) => msg.id !== pending.id), result.user])
       setSending(result.job.status === 'running')
     } catch (err) {
@@ -127,17 +149,28 @@ export function FloatingAssistant() {
 
   const busy = posting || sending
 
-  return (
-    <div className="floating-assistant">
+  const body = (
+    <>
       <header className="floating-head">
         <span className="dot dot-on" />
         <div>
           <strong>Nexus</strong>
           <small>Asistente</small>
         </div>
-        <button className="icon-btn" title="Limpiar chat" disabled={busy || messages.length === 0} onClick={() => void clear()}>
+        <button
+          className="icon-btn"
+          title="Limpiar chat"
+          aria-label="Limpiar chat"
+          disabled={busy || messages.length === 0}
+          onClick={() => void clear()}
+        >
           <Trash size={14} />
         </button>
+        {embedded && (
+          <button className="icon-btn" title="Cerrar asistente" aria-label="Cerrar asistente" onClick={onClose}>
+            <X size={16} />
+          </button>
+        )}
       </header>
 
       <div className="floating-chat" ref={chatRef} onScroll={onChatScroll}>
@@ -165,6 +198,7 @@ export function FloatingAssistant() {
 
       <div className="floating-composer">
         <textarea
+          ref={composerRef}
           value={text}
           onChange={(e) => setText(e.target.value)}
           placeholder="Preguntá algo…"
@@ -176,10 +210,28 @@ export function FloatingAssistant() {
             }
           }}
         />
-        <button className="btn btn-accent" disabled={busy || !text.trim()} onClick={() => void send()}>
+        <button
+          className="btn btn-accent"
+          aria-label="Enviar mensaje"
+          disabled={busy || !text.trim()}
+          onClick={() => void send()}
+        >
           <PaperPlaneTilt size={16} weight="fill" />
         </button>
       </div>
+    </>
+  )
+
+  if (!embedded) return <div className="floating-assistant">{body}</div>
+
+  return (
+    <div
+      className="floating-panel"
+      role="dialog"
+      aria-label="Asistente"
+      id="floating-assistant-panel"
+    >
+      <div className="floating-assistant">{body}</div>
     </div>
   )
 }

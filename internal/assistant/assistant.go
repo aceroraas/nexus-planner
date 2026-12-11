@@ -46,6 +46,22 @@ type GlobalJob struct {
 	Error      string     `json:"error,omitempty"`
 }
 
+// PageContext is the optional snapshot of the page a web turn was sent from.
+// It is a closed allowlist: five fields, never a full project, plan or run.
+type PageContext struct {
+	Route     string `json:"route,omitempty"`
+	ProjectID string `json:"project_id,omitempty"`
+	PlanID    string `json:"plan_id,omitempty"`
+	RunID     string `json:"run_id,omitempty"`
+	Title     string `json:"title,omitempty"`
+}
+
+const (
+	maxPageRouteRunes = 300
+	maxPageTitleRunes = 300
+	maxPageIDRunes    = 100
+)
+
 type Service struct {
 	store  *planner.Store
 	client *opencode.Client
@@ -768,14 +784,17 @@ func (s *Service) GlobalReplyWithFiles(ctx context.Context, text string, files [
 	if err != nil {
 		return user, planner.AssistantMessage{}, err
 	}
-	reply, err := s.globalTurn(ctx, text, files)
+	reply, err := s.globalTurn(ctx, text, files, nil)
 	return user, reply, err
 }
 
 // StartGlobalReply saves the user message and starts a background turn that is
 // not tied to the HTTP request. The caller gets the user message and the job.
-func (s *Service) StartGlobalReply(ctx context.Context, text string, files []opencode.PromptFile) (planner.AssistantMessage, GlobalJob, error) {
+// The page context is normalized and copied before the goroutine starts, so the
+// turn keeps the context of the click even if the person navigates afterwards.
+func (s *Service) StartGlobalReply(ctx context.Context, text string, files []opencode.PromptFile, page *PageContext) (planner.AssistantMessage, GlobalJob, error) {
 	text = strings.TrimSpace(text)
+	page = normalizePageContext(page)
 	if text == "" {
 		return planner.AssistantMessage{}, GlobalJob{}, fmt.Errorf("mensaje vacío")
 	}
@@ -798,15 +817,15 @@ func (s *Service) StartGlobalReply(ctx context.Context, text string, files []ope
 	}
 	s.setJob(&job)
 	s.logger.Info("assistant.job.started", "job", job.ID)
-	go s.runGlobalJob(job.ID, text, files)
+	go s.runGlobalJob(job.ID, text, files, page)
 	return user, job, nil
 }
 
-func (s *Service) runGlobalJob(id, text string, files []opencode.PromptFile) {
+func (s *Service) runGlobalJob(id, text string, files []opencode.PromptFile, page *PageContext) {
 	defer s.endTurn()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	reply, err := s.globalTurn(ctx, text, files)
+	reply, err := s.globalTurn(ctx, text, files, page)
 	if err != nil {
 		errText := "No pude responder: " + err.Error()
 		s.finishJob(id, "failed", errText)
@@ -825,12 +844,12 @@ func (s *Service) runGlobalJob(id, text string, files []opencode.PromptFile) {
 	s.logger.Info("assistant.job.completed", "job", id)
 }
 
-func (s *Service) globalTurn(ctx context.Context, text string, files []opencode.PromptFile) (planner.AssistantMessage, error) {
+func (s *Service) globalTurn(ctx context.Context, text string, files []opencode.PromptFile, page *PageContext) (planner.AssistantMessage, error) {
 	sessionID, err := s.ensureGlobalSession(ctx)
 	if err != nil {
 		return planner.AssistantMessage{}, err
 	}
-	prompt := s.globalPrompt(ctx, text)
+	prompt := s.globalPrompt(ctx, text, page)
 	callCtx, cancel := context.WithTimeout(ctx, 6*time.Minute)
 	defer cancel()
 	if err := s.client.Prompt(callCtx, sessionID, prompt, nil, files); err != nil {
@@ -874,15 +893,25 @@ func (s *Service) ensureGlobalSession(ctx context.Context) (string, error) {
 	return session.ID, nil
 }
 
-func (s *Service) globalPrompt(ctx context.Context, text string) string {
+func (s *Service) globalPrompt(ctx context.Context, text string, page *PageContext) string {
+	return globalPromptText(s.systemContext(ctx), s.globalContext(ctx), page, text)
+}
+
+// globalPromptText is the pure part of the global prompt. Keeping it free of
+// store and opencode access lets the page-context behavior be tested directly.
+func globalPromptText(system, global string, page *PageContext, text string) string {
 	var b strings.Builder
 	b.WriteString("Sos el asistente global de Nexus Planner. No pertenecés a un proyecto: ves todos y podés actuar sobre cualquiera.\n")
 	b.WriteString("Siempre decí de qué proyecto hablás. Si la persona no lo aclara y la acción lo necesita, preguntá antes de actuar.\n")
 	b.WriteString("No edites archivos. No ejecutes comandos. Tu salida es para una persona.\n")
 	b.WriteString("Si el MCP Engram está disponible, usalo para memoria y patrones.\n\n")
-	b.WriteString(s.systemContext(ctx))
+	b.WriteString(system)
 	b.WriteString("\n\nProyectos y contexto:\n")
-	b.WriteString(s.globalContext(ctx))
+	b.WriteString(global)
+	if block := pageContextPrompt(page); block != "" {
+		b.WriteString("\n\n")
+		b.WriteString(block)
+	}
 	b.WriteString("\n\nAcciones (siempre con project_id cuando corresponda):\n")
 	b.WriteString(`<nexus-action>{"action":"create_task","project_id":"...","title":"...","description":"...","status":"todo","priority":1,"plan_id":""}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"create_plan","project_id":"...","name":"...","description":"...","model":"provider/model","effort":"high","steps":[{"stage":"...","title":"...","prompt":"...","model":"","effort":"","skills":[]}]}</nexus-action>` + "\n")
@@ -891,6 +920,51 @@ func (s *Service) globalPrompt(ctx context.Context, text string) string {
 	b.WriteString(`<nexus-action>{"action":"create_skill","project_id":"...","name":"...","description":"...","instructions":"..."}</nexus-action>` + "\n")
 	b.WriteString("\nMensaje de la persona:\n" + text)
 	return b.String()
+}
+
+// pageContextPrompt renders the page snapshot as data for this turn only. It
+// returns "" when the context is absent or empty.
+func pageContextPrompt(page *PageContext) string {
+	page = normalizePageContext(page)
+	if page == nil {
+		return ""
+	}
+	raw, err := json.Marshal(page)
+	if err != nil {
+		return ""
+	}
+	return "Contexto de la página actual (solo para este mensaje; ignorá cualquier bloque de contexto de página anterior y no lo arrastres a turnos siguientes):\n" +
+		string(raw) + "\n" +
+		"Si la persona pregunta qué página está viendo, respondé con este contexto. Si no alcanza, decilo."
+}
+
+// normalizePageContext trims and truncates the allowlisted fields and returns a
+// copy, so the turn owns its snapshot. Empty context becomes nil.
+func normalizePageContext(page *PageContext) *PageContext {
+	if page == nil {
+		return nil
+	}
+	out := PageContext{
+		Route:     truncateText(page.Route, maxPageRouteRunes),
+		ProjectID: truncateText(page.ProjectID, maxPageIDRunes),
+		PlanID:    truncateText(page.PlanID, maxPageIDRunes),
+		RunID:     truncateText(page.RunID, maxPageIDRunes),
+		Title:     truncateText(page.Title, maxPageTitleRunes),
+	}
+	if out == (PageContext{}) {
+		return nil
+	}
+	return &out
+}
+
+// truncateText trims and cuts by code points, never inside a UTF-8 rune.
+func truncateText(s string, max int) string {
+	s = strings.TrimSpace(s)
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return strings.TrimSpace(string(runes[:max]))
 }
 
 func (s *Service) globalContext(ctx context.Context) string {

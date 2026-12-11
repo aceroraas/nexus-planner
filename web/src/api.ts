@@ -1,4 +1,4 @@
-import type { AssistantJob, AssistantMessage, AutomationInfo, Channel, MCPInfo, TriggerInfo, TelegramChannel, ModelInfo, OpenCodeProject, OpencodeStatus, OpencodeUpdate, Plan, Project, ProjectTelegram, PermissionRequest, PromptFile, Run, SecretMeta, SessionMessage, SkillInfo, Step, Task } from './types'
+import type { AssistantJob, AssistantMessage, AutomationInfo, Channel, MCPInfo, TriggerInfo, TelegramChannel, ModelInfo, OpenCodeProject, OpencodeStatus, OpencodeUpdate, PageContext, Plan, Project, ProjectTelegram, PermissionRequest, PromptFile, Run, SecretMeta, SessionMessage, SkillInfo, Step, Task } from './types'
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
@@ -76,10 +76,10 @@ export const api = {
   globalAssistantMessages: () => request<{ data: AssistantMessage[] }>('/api/assistant/global/messages'),
   clearGlobalAssistantChat: () => request<void>('/api/assistant/global/messages', { method: 'DELETE' }),
   globalAssistantJob: () => request<{ job: AssistantJob }>('/api/assistant/global/job'),
-  globalAssistantSend: (text: string, files: PromptFile[] = []) =>
+  globalAssistantSend: (text: string, files: PromptFile[] = [], context?: PageContext) =>
     request<{ user: AssistantMessage; job: AssistantJob }>('/api/assistant/global/messages', {
       method: 'POST',
-      body: JSON.stringify({ text, files }),
+      body: JSON.stringify({ text, files, ...(context ? { context } : {}) }),
     }),
   assistantMessages: (projectId: string) =>
     request<{ data: AssistantMessage[] }>(`/api/assistant/${projectId}/messages`),
@@ -96,8 +96,8 @@ export const api = {
     }),
 
   projects: () => request<{ data: Project[] }>('/api/projects'),
-  project: (id: string) =>
-    request<{ project: Project; tasks: Task[]; plans: Plan[] }>(`/api/projects/${id}`),
+  project: (id: string, signal?: AbortSignal) =>
+    request<{ project: Project; tasks: Task[]; plans: Plan[] }>(`/api/projects/${id}`, { signal }),
   createProject: (input: { name: string; path: string; description: string }) =>
     request<Project>('/api/projects', { method: 'POST', body: JSON.stringify(input) }),
   updateProject: (id: string, input: Partial<Project>) =>
@@ -112,7 +112,7 @@ export const api = {
   deleteTask: (id: string) => request<void>(`/api/tasks/${id}`, { method: 'DELETE' }),
   runTask: (id: string) => request<Run>(`/api/tasks/${id}/run`, { method: 'POST' }),
 
-  plan: (id: string) => request<Plan>(`/api/plans/${id}`),
+  plan: (id: string, signal?: AbortSignal) => request<Plan>(`/api/plans/${id}`, { signal }),
   createPlan: (input: { project_id: string; name: string; description: string; steps?: Step[] }) =>
     request<Plan>('/api/plans', { method: 'POST', body: JSON.stringify(input) }),
   updatePlan: (id: string, input: Partial<Plan>) =>
@@ -124,7 +124,7 @@ export const api = {
       body: JSON.stringify({ task_id: taskId ?? '', trigger: 'manual' }),
     }),
 
-  run: (id: string) => request<Run>(`/api/runs/${id}`),
+  run: (id: string, signal?: AbortSignal) => request<Run>(`/api/runs/${id}`, { signal }),
   deleteRun: (id: string) => request<void>(`/api/runs/${id}`, { method: 'DELETE' }),
   runChat: (id: string) => request<{ data: AssistantMessage[] }>(`/api/runs/${id}/chat`),
   runChatSend: (id: string, text: string, files: PromptFile[] = []) =>

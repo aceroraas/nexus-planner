@@ -7,6 +7,7 @@ import { Spinner } from '../components/Ui'
 import { ChatMessage } from '../components/Chat'
 import { ModelPicker } from '../components/ModelPicker'
 import { openFloatingAssistant } from '../floating'
+import { resolvePageContext } from '../pageContext'
 
 type Attachment = PromptFile & { size: number }
 
@@ -136,7 +137,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
 
   const send = async (value?: string) => {
     const content = (value ?? text).trim()
-    if (!content || sending || posting) return
+    if (!content || sending || posting || postingRef.current) return
     const pending: AssistantMessage = {
       id: `pending-${Date.now()}`,
       project_id: '',
@@ -154,7 +155,11 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
     const outgoing = files
     setFiles([])
     try {
-      const result = await api.globalAssistantSend(content, outgoing.map(({ uri, name }) => ({ uri, name })))
+      const result = await api.globalAssistantSend(
+        content,
+        outgoing.map(({ uri, name }) => ({ uri, name })),
+        { route: '/assistant', title: 'Asistente' },
+      )
       setMessages((prev) => [...prev.filter((msg) => msg.id !== pending.id), result.user])
       setSending(result.job.status === 'running')
     } catch (err) {
@@ -171,7 +176,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
   const openFloating = async () => {
     if (window.documentPictureInPicture) {
       try {
-        await openFloatingAssistant()
+        await openFloatingAssistant(() => resolvePageContext('/assistant'))
       } catch (err) {
         setError((err as Error).message)
       }

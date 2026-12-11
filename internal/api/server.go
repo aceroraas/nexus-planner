@@ -1616,19 +1616,26 @@ func (s *Server) clearGlobalAssistant(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+type globalAssistantSendInput struct {
+	Text    string                 `json:"text"`
+	Files   []opencode.PromptFile  `json:"files"`
+	Context *assistant.PageContext `json:"context"`
+}
+
 func (s *Server) globalAssistantSend(w http.ResponseWriter, r *http.Request) {
 	if s.assistant == nil {
 		writeError(w, http.StatusServiceUnavailable, "asistente no disponible", "")
 		return
 	}
-	var in struct {
-		Text  string                `json:"text"`
-		Files []opencode.PromptFile `json:"files"`
-	}
+	var in globalAssistantSendInput
 	if !decode(w, r, &in) {
 		return
 	}
-	user, job, err := s.assistant.StartGlobalReply(r.Context(), in.Text, in.Files)
+	if strings.TrimSpace(in.Text) == "" {
+		writeError(w, http.StatusBadRequest, "mensaje vacío", "")
+		return
+	}
+	user, job, err := s.assistant.StartGlobalReply(r.Context(), in.Text, in.Files, in.Context)
 	if err != nil {
 		if errors.Is(err, assistant.ErrBusy) {
 			writeError(w, http.StatusConflict, "asistente ocupado", err.Error())

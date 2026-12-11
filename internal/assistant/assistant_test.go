@@ -1,0 +1,174 @@
+package assistant
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
+
+func TestPageContextPromptIncludesAllowlistedFields(t *testing.T) {
+	page := &PageContext{
+		Route:     "/plans/4f8132f6-86f1-4e83-8f5b-b5536c5e0588",
+		ProjectID: "a1b2c3",
+		PlanID:    "4f8132f6-86f1-4e83-8f5b-b5536c5e0588",
+		Title:     "Ciclo de feature end-to-end (plantilla)",
+	}
+	got := pageContextPrompt(page)
+	for _, want := range []string{
+		"solo para este mensaje",
+		"no lo arrastres a turnos siguientes",
+		"respondé con este contexto",
+		page.Route,
+		page.ProjectID,
+		page.PlanID,
+		page.Title,
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("pageContextPrompt() no contiene %q:\n%s", want, got)
+		}
+	}
+	raw := jsonObjectFromPrompt(t, got)
+	var fields map[string]string
+	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
+		t.Fatalf("el bloque de contexto no es JSON válido: %v\n%s", err, raw)
+	}
+	for key, want := range map[string]string{
+		"route":      page.Route,
+		"project_id": page.ProjectID,
+		"plan_id":    page.PlanID,
+		"title":      page.Title,
+	} {
+		if fields[key] != want {
+			t.Fatalf("campo %q = %q, quiero %q", key, fields[key], want)
+		}
+	}
+	if _, ok := fields["run_id"]; ok {
+		t.Fatalf("run_id vacío no debería serializarse: %s", raw)
+	}
+}
+
+func TestPageContextPromptOmitsWhenEmpty(t *testing.T) {
+	cases := []*PageContext{
+		nil,
+		{},
+		{Route: "   ", Title: "\t\n"},
+	}
+	for _, page := range cases {
+		if got := pageContextPrompt(page); got != "" {
+			t.Fatalf("pageContextPrompt(%+v) = %q, quiero vacío", page, got)
+		}
+	}
+	text := globalPromptText("SISTEMA", "GLOBAL", nil, "hola")
+	if strings.Contains(text, "Contexto de la página actual") {
+		t.Fatalf("el prompt sin contexto agregó el bloque de página:\n%s", text)
+	}
+	if strings.Contains(globalPromptText("SISTEMA", "GLOBAL", &PageContext{}, "hola"), "Contexto de la página actual") {
+		t.Fatal("un contexto vacío agregó el bloque de página")
+	}
+}
+
+func TestPageContextPromptAllowlist(t *testing.T) {
+	page := &PageContext{
+		Route:     "/projects/p1",
+		ProjectID: "p1",
+		PlanID:    "pl1",
+		RunID:     "r1",
+		Title:     "Proyecto",
+	}
+	got := pageContextPrompt(page)
+	var fields map[string]string
+	if err := json.Unmarshal([]byte(jsonObjectFromPrompt(t, got)), &fields); err != nil {
+		t.Fatalf("JSON inválido: %v\n%s", err, got)
+	}
+	allowed := map[string]bool{
+		"route": true, "project_id": true, "plan_id": true, "run_id": true, "title": true,
+	}
+	if len(fields) != len(allowed) {
+		t.Fatalf("claves = %v, quiero exactamente las cinco de la allowlist", fields)
+	}
+	for key := range fields {
+		if !allowed[key] {
+			t.Fatalf("clave fuera de la allowlist: %q", key)
+		}
+	}
+	for _, forbidden := range []string{"path", "description", "steps", "secrets", "output", "files"} {
+		if strings.Contains(got, `"`+forbidden+`"`) {
+			t.Fatalf("el bloque contiene el campo prohibido %q:\n%s", forbidden, got)
+		}
+	}
+}
+
+func TestPageContextPromptTruncates(t *testing.T) {
+	page := &PageContext{
+		Route:     "  " + strings.Repeat("á", 400) + "  ",
+		ProjectID: strings.Repeat("p", 150),
+		PlanID:    strings.Repeat("l", 150),
+		RunID:     strings.Repeat("r", 150),
+		Title:     strings.Repeat("ñ", 350),
+	}
+	got := pageContextPrompt(page)
+	var fields map[string]string
+	if err := json.Unmarshal([]byte(jsonObjectFromPrompt(t, got)), &fields); err != nil {
+		t.Fatalf("JSON inválido: %v", err)
+	}
+	counts := map[string]int{
+		"route": 300, "project_id": 100, "plan_id": 100, "run_id": 100, "title": 300,
+	}
+	for key, max := range counts {
+		value := fields[key]
+		if n := utf8.RuneCountInString(value); n > max {
+			t.Fatalf("%s tiene %d code points, máximo %d", key, n, max)
+		}
+		if !utf8.ValidString(value) {
+			t.Fatalf("%s no es UTF-8 válido tras el recorte: %q", key, value)
+		}
+		if strings.TrimSpace(value) != value {
+			t.Fatalf("%s conserva espacios en los bordes: %q", key, value)
+		}
+	}
+	if strings.HasPrefix(fields["route"], " ") || strings.HasSuffix(fields["route"], " ") {
+		t.Fatalf("route no se recortó: %q", fields["route"])
+	}
+}
+
+func TestGlobalPromptTextKeepsActionProtocol(t *testing.T) {
+	text := globalPromptText("SISTEMA", "GLOBAL", &PageContext{Route: "/plans/p1", Title: "Plan"}, "¿qué es esto?")
+	for _, want := range []string{
+		"Sos el asistente global de Nexus Planner",
+		"SISTEMA",
+		"Proyectos y contexto:",
+		"GLOBAL",
+		"Contexto de la página actual",
+		"Acciones (siempre con project_id cuando corresponda):",
+		`<nexus-action>{"action":"create_task"`,
+		`<nexus-action>{"action":"create_plan"`,
+		"Mensaje de la persona:\n¿qué es esto?",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("el prompt no contiene %q:\n%s", want, text)
+		}
+	}
+	pageAt := strings.Index(text, "Contexto de la página actual")
+	actionsAt := strings.Index(text, "Acciones (siempre con project_id")
+	if pageAt < 0 || actionsAt < 0 || pageAt > actionsAt {
+		t.Fatalf("el contexto de página debe ir antes de las acciones (page=%d actions=%d)", pageAt, actionsAt)
+	}
+	if !strings.HasSuffix(text, "Mensaje de la persona:\n¿qué es esto?") {
+		t.Fatal("el mensaje de la persona debe cerrar el prompt")
+	}
+}
+
+// jsonObjectFromPrompt returns the single JSON object that pageContextPrompt
+// writes on its own line, so the tests can assert its exact shape.
+func jsonObjectFromPrompt(t *testing.T, prompt string) string {
+	t.Helper()
+	for _, line := range strings.Split(prompt, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "{") && strings.HasSuffix(line, "}") {
+			return line
+		}
+	}
+	t.Fatalf("no encontré un objeto JSON en el prompt:\n%s", prompt)
+	return ""
+}

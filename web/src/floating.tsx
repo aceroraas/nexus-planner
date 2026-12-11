@@ -1,5 +1,6 @@
 import { createRoot } from 'react-dom/client'
 import { FloatingAssistant } from './components/FloatingAssistant'
+import type { PageContext } from './types'
 
 declare global {
   interface Window {
@@ -9,7 +10,7 @@ declare global {
   }
 }
 
-export async function openFloatingAssistant() {
+export async function openFloatingAssistant(getPageContext?: () => Promise<PageContext>) {
   const pip = window.documentPictureInPicture
   if (!pip) {
     throw new Error('Este navegador no soporta la ventana flotante. Usá Chrome o Edge.')
@@ -30,6 +31,6 @@ export async function openFloatingAssistant() {
   root.id = 'floating-root'
   win.document.body.appendChild(root)
   const reactRoot = createRoot(root)
-  reactRoot.render(<FloatingAssistant />)
+  reactRoot.render(<FloatingAssistant getPageContext={getPageContext} />)
   win.addEventListener('pagehide', () => reactRoot.unmount(), { once: true })
 }

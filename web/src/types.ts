@@ -183,6 +183,17 @@ export type AssistantJob = {
   error?: string
 }
 
+// PageContext is the allowlisted snapshot of the page a web turn was sent
+// from. It mirrors assistant.PageContext on the Go side: five fields, never a
+// full project, plan or run.
+export type PageContext = {
+  route?: string
+  project_id?: string
+  plan_id?: string
+  run_id?: string
+  title?: string
+}
+
 export type Channel = {
   id: string
   project_id: string
