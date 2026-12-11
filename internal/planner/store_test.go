@@ -93,3 +93,31 @@ func TestStoreFailsInterruptedRuns(t *testing.T) {
 		t.Fatalf("run = %+v", got)
 	}
 }
+
+func TestClearGlobalAssistantMessages(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer store.Close()
+
+	for _, msg := range []AssistantMessage{
+		{Role: "user", Content: "hola"},
+		{Role: "assistant", Content: "ok"},
+	} {
+		if _, err := store.AddGlobalAssistantMessage(ctx, msg); err != nil {
+			t.Fatalf("add: %v", err)
+		}
+	}
+	if err := store.ClearGlobalAssistantMessages(ctx); err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+	items, err := store.ListGlobalAssistantMessages(ctx, 10)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("messages = %+v", items)
+	}
+}

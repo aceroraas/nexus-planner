@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Gear, Image, Paperclip, PaperPlaneTilt, SpeakerHigh, Sparkle, X } from '@phosphor-icons/react'
+import { Gear, Image, Paperclip, PaperPlaneTilt, SpeakerHigh, Sparkle, Trash, X } from '@phosphor-icons/react'
 import { api } from '../api'
 import type { AssistantMessage, ModelInfo, Project, PromptFile } from '../types'
 import { Spinner } from '../components/Ui'
@@ -15,6 +15,7 @@ export function AssistantPage({ projects, onNewProject }: { projects: Project[];
   const [files, setFiles] = useState<Attachment[]>([])
   const [loading, setLoading] = useState(false)
   const [sending, setSending] = useState(false)
+  const [clearing, setClearing] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [models, setModels] = useState<ModelInfo[]>([])
   const [model, setModel] = useState('')
@@ -99,19 +100,42 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
   const send = async (value?: string) => {
     const content = (value ?? text).trim()
     if (!content || sending) return
+    const pending: AssistantMessage = {
+      id: `pending-${Date.now()}`,
+      project_id: '',
+      role: 'user',
+      content,
+      actions: '[]',
+      created_at: new Date().toISOString(),
+    }
     setSending(true)
     setError(null)
     setText('')
+    setMessages((prev) => [...prev, pending])
     const outgoing = files
     setFiles([])
     try {
       const result = await api.globalAssistantSend(content, outgoing.map(({ uri, name }) => ({ uri, name })))
-      setMessages((prev) => [...prev, result.user, result.reply])
+      setMessages((prev) => [...prev.filter((msg) => msg.id !== pending.id), result.user, result.reply])
     } catch (err) {
       setError((err as Error).message)
       setFiles(outgoing)
     } finally {
       setSending(false)
+    }
+  }
+
+  const clear = async () => {
+    if (!window.confirm('¿Limpiar todo el chat del asistente? También se reinicia el contexto de opencode.')) return
+    setClearing(true)
+    setError(null)
+    try {
+      await api.clearGlobalAssistantChat()
+      setMessages([])
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setClearing(false)
     }
   }
 
@@ -126,6 +150,11 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
         </div>
         <div className="head-actions">
           <span className="assistant-project-count">{projects.length} proyecto{projects.length === 1 ? '' : 's'}</span>
+          {messages.length > 0 && (
+            <button className="btn btn-ghost" onClick={() => void clear()} disabled={clearing || sending}>
+              <Trash size={15} /> {clearing ? 'Limpiando…' : 'Limpiar chat'}
+            </button>
+          )}
           <button className="btn btn-ghost" onClick={() => setShowSettings((v) => !v)}>
             <Gear size={15} /> Modelo
           </button>

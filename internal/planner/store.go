@@ -1548,6 +1548,11 @@ func (s *Store) AddGlobalAssistantMessage(ctx context.Context, msg AssistantMess
 	return msg, err
 }
 
+func (s *Store) ClearGlobalAssistantMessages(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM global_assistant_messages`)
+	return err
+}
+
 func (s *Store) ListGlobalAssistantMessages(ctx context.Context, limit int) ([]AssistantMessage, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 80

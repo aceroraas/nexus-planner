@@ -73,6 +73,7 @@ export const api = {
     request<Channel>(`/api/channels/${id}`, { method: 'PATCH', body: JSON.stringify(input) }),
   deleteChannel: (id: string) => request<void>(`/api/channels/${id}`, { method: 'DELETE' }),
   globalAssistantMessages: () => request<{ data: AssistantMessage[] }>('/api/assistant/global/messages'),
+  clearGlobalAssistantChat: () => request<void>('/api/assistant/global/messages', { method: 'DELETE' }),
   globalAssistantSend: (text: string, files: PromptFile[] = []) =>
     request<{ user: AssistantMessage; reply: AssistantMessage }>('/api/assistant/global/messages', {
       method: 'POST',

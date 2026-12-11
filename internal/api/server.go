@@ -95,6 +95,7 @@ func New(d Deps) *Server {
 	mux.HandleFunc("DELETE /api/channels/{id}", s.deleteChannel)
 	mux.HandleFunc("GET /api/assistant/global/messages", s.globalAssistantMessages)
 	mux.HandleFunc("POST /api/assistant/global/messages", s.globalAssistantSend)
+	mux.HandleFunc("DELETE /api/assistant/global/messages", s.clearGlobalAssistant)
 	mux.HandleFunc("GET /api/assistant/{projectID}/messages", s.assistantMessages)
 	mux.HandleFunc("POST /api/assistant/{projectID}/messages", s.assistantSend)
 	mux.HandleFunc("GET /api/assistant/settings", s.assistantSettings)
@@ -1558,6 +1559,25 @@ func (s *Server) globalAssistantMessages(w http.ResponseWriter, r *http.Request)
 		items = []planner.AssistantMessage{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": items})
+}
+
+func (s *Server) clearGlobalAssistant(w http.ResponseWriter, r *http.Request) {
+	if s.oc.Client() != nil {
+		if id, err := s.store.GlobalAssistantSession(r.Context()); err == nil && id != "" {
+			callCtx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+			_ = s.oc.Client().DeleteSession(callCtx, id)
+			cancel()
+		}
+	}
+	if err := s.store.ClearGlobalAssistantMessages(r.Context()); err != nil {
+		s.fail(w, err)
+		return
+	}
+	if err := s.store.SetGlobalAssistantSession(r.Context(), ""); err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) globalAssistantSend(w http.ResponseWriter, r *http.Request) {
