@@ -215,6 +215,11 @@ Documentación completa: [`docs/como-arrancar.md`](docs/como-arrancar.md).
 - Filtros por capacidad: audio e imagen.
 - Adjuntos desde el chat (data URL) y Markdown renderizado.
 - Conoce Nexus, opencode, la versión actual, la última publicada y la máquina.
+- Los turnos corren en segundo plano: navegar o recargar no los corta.
+- Aviso en la app al terminar y mensaje por Telegram si la ventana no está
+  visible/enfocada.
+- Ventana **Flotante** con Document Picture-in-Picture (Chrome/Edge en
+  localhost o HTTPS) o popup en LAN HTTP.
 
 ## Tareas repetitivas y directas
 

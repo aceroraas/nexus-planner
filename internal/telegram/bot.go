@@ -31,10 +31,15 @@ type Approver interface {
 	Approve(runID, stepID string, approved bool) bool
 }
 
+type PresenceChecker interface {
+	WebActive() bool
+}
+
 type Bot struct {
 	store     *planner.Store
 	assistant Assistant
 	approver  Approver
+	presence  PresenceChecker
 	logger    *slog.Logger
 	baseURL   string
 	client    *http.Client
@@ -57,6 +62,37 @@ func New(store *planner.Store, assistant Assistant, approver Approver, logger *s
 
 // SetBaseURL changes the Telegram API root (tests use a local double).
 func (b *Bot) SetBaseURL(u string) { b.baseURL = strings.TrimRight(u, "/") }
+
+func (b *Bot) SetPresence(p PresenceChecker) { b.presence = p }
+
+// AssistantReady sends a background assistant reply to the linked Telegram
+// chats, but only when the web UI is not visible and focused.
+func (b *Bot) AssistantReady(ctx context.Context, text string) {
+	if b.presence != nil && b.presence.WebActive() {
+		return
+	}
+	channels, err := b.store.ListEnabledTelegramChannels(ctx)
+	if err != nil {
+		b.logger.Warn("telegram.assistant_notify_channels", "err", err)
+		return
+	}
+	out := strings.TrimSpace(text)
+	if out == "" {
+		return
+	}
+	runes := []rune(out)
+	if len(runes) > 3500 {
+		out = string(runes[:3500]) + "\n…"
+	}
+	for _, ch := range channels {
+		if strings.TrimSpace(ch.Token) == "" || strings.TrimSpace(ch.ChatID) == "" {
+			continue
+		}
+		if err := b.send(ctx, ch.Token, ch.ChatID, "Nexus · respuesta lista\n\n"+out); err != nil {
+			b.logger.Warn("telegram.assistant_notify", "channel", ch.ID, "err", err)
+		}
+	}
+}
 
 func (b *Bot) Run(ctx context.Context) error {
 	ticker := time.NewTicker(5 * time.Second)

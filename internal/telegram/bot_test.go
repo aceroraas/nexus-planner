@@ -144,3 +144,59 @@ func TestNotifyRunFinishedUsesProjectAlertChat(t *testing.T) {
 		t.Fatal("no notification")
 	}
 }
+
+type fakePresence struct{ active bool }
+
+func (f fakePresence) WebActive() bool { return f.active }
+
+func TestAssistantReadyHonorsPresence(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	defer store.Close()
+	if _, err := store.CreateTelegramChannel(ctx, planner.TelegramChannel{
+		Name: "Demo", Token: "test", ChatID: "777", Enabled: true,
+	}); err != nil {
+		t.Fatalf("channel: %v", err)
+	}
+
+	var mu sync.Mutex
+	sent := []string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/sendMessage") {
+			http.NotFound(w, r)
+			return
+		}
+		var body struct {
+			ChatID string `json:"chat_id"`
+			Text   string `json:"text"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		sent = append(sent, body.ChatID+":"+body.Text)
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	}))
+	defer srv.Close()
+
+	bot := New(store, fakeAssistant{}, fakeApprover{}, nil)
+	bot.SetBaseURL(srv.URL)
+
+	bot.SetPresence(fakePresence{active: true})
+	bot.AssistantReady(ctx, "respuesta")
+	mu.Lock()
+	if len(sent) != 0 {
+		t.Fatalf("sent while web active: %v", sent)
+	}
+	mu.Unlock()
+
+	bot.SetPresence(fakePresence{active: false})
+	bot.AssistantReady(ctx, "respuesta")
+	mu.Lock()
+	defer mu.Unlock()
+	if len(sent) != 1 || !strings.Contains(sent[0], "777:") || !strings.Contains(sent[0], "respuesta") {
+		t.Fatalf("sent = %v", sent)
+	}
+}

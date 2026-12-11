@@ -4,7 +4,7 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { AssistantActionResult, AssistantMessage } from '../types'
 
-export function ChatMessage({ message }: { message: AssistantMessage }) {
+export function ChatMessage({ message, compact = false }: { message: AssistantMessage; compact?: boolean }) {
   const actions = parseActions(message.actions)
   const isUser = message.role === 'user'
   return (
@@ -14,7 +14,7 @@ export function ChatMessage({ message }: { message: AssistantMessage }) {
         <div className="chat-bubble markdown">
           <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown>
         </div>
-        {actions.length > 0 && (
+        {!compact && actions.length > 0 && (
           <div className="chat-actions">
             {actions.map((action, index) => <ActionCard key={index} action={action} />)}
           </div>

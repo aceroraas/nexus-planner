@@ -741,3 +741,113 @@ button, a, input, select, textarea { touch-action: manipulation; }
 .form input[type="radio"],
 .check-row input[type="checkbox"] { width: auto !important; flex: 0 0 auto; }
 .form .check-row { display: flex !important; flex-direction: row !important; align-items: center; justify-content: flex-start; gap: 8px; width: 100%; }
+
+.app-toast {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 60;
+  width: min(380px, calc(100vw - 36px));
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  border: 1px solid rgba(198, 243, 107, 0.22);
+  border-radius: 14px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  animation: modal-in 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.app-toast-main {
+  flex: 1;
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  padding: 13px 12px;
+  cursor: pointer;
+}
+.app-toast-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  color: var(--accent);
+  background: rgba(198, 243, 107, 0.09);
+  border: 1px solid rgba(198, 243, 107, 0.16);
+}
+.app-toast-main strong { display: block; font-size: 12px; }
+.app-toast-main small { display: block; color: var(--muted); font-size: 11px; margin-top: 3px; line-height: 1.45; }
+.app-toast-close {
+  border: 0;
+  background: transparent;
+  color: var(--faint);
+  padding: 10px 10px 0 0;
+  cursor: pointer;
+}
+.app-toast-close:hover { color: var(--text); }
+
+.floating-assistant {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  background: var(--bg);
+  color: var(--text);
+}
+.floating-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  flex: 0 0 auto;
+}
+.floating-head > div { flex: 1; }
+.floating-head strong { display: block; font-size: 12px; }
+.floating-head small { display: block; color: var(--muted); font-size: 10px; }
+.floating-chat {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 4px;
+}
+.floating-chat .chat-messages { gap: 12px; }
+.floating-empty {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  text-align: center;
+  padding: 20px;
+}
+.floating-empty p { color: var(--muted); font-size: 12px; max-width: 260px; }
+.floating-composer {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+  flex: 0 0 auto;
+}
+.floating-composer textarea {
+  flex: 1;
+  min-height: 58px;
+  max-height: 120px;
+  resize: none;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 10px;
+  color: var(--text);
+  outline: none;
+}
+.floating-composer textarea:focus { border-color: rgba(198, 243, 107, 0.45); box-shadow: 0 0 0 3px rgba(198, 243, 107, 0.08); }
+.floating-composer .btn { align-self: stretch; padding: 0 14px; }

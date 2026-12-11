@@ -22,6 +22,7 @@ import (
 	"nexus/internal/assistant"
 	"nexus/internal/opencode"
 	"nexus/internal/planner"
+	"nexus/internal/presence"
 	"nexus/internal/runner"
 	"nexus/internal/vault"
 	"nexus/internal/webui"
@@ -33,6 +34,7 @@ type Server struct {
 	assistant *assistant.Service
 	vault     *vault.Vault
 	oc        *opencode.Manager
+	presence  *presence.Tracker
 	webDir    string
 	authUser  string
 	authPass  string
@@ -42,6 +44,7 @@ type Server struct {
 
 type Deps struct {
 	Store     *planner.Store
+	Presence  *presence.Tracker
 	Runner    *runner.Runner
 	Assistant *assistant.Service
 	Vault     *vault.Vault
@@ -57,7 +60,7 @@ func New(d Deps) *Server {
 	if d.Logger == nil {
 		d.Logger = slog.Default()
 	}
-	s := &Server{store: d.Store, runner: d.Runner, assistant: d.Assistant, vault: d.Vault, oc: d.OC, webDir: d.WebDir, authUser: d.AuthUser, authPass: d.AuthPass, logger: d.Logger}
+	s := &Server{store: d.Store, runner: d.Runner, assistant: d.Assistant, vault: d.Vault, oc: d.OC, presence: d.Presence, webDir: d.WebDir, authUser: d.AuthUser, authPass: d.AuthPass, logger: d.Logger}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/opencode/status", s.opencodeStatus)
@@ -95,6 +98,8 @@ func New(d Deps) *Server {
 	mux.HandleFunc("DELETE /api/channels/{id}", s.deleteChannel)
 	mux.HandleFunc("GET /api/assistant/global/messages", s.globalAssistantMessages)
 	mux.HandleFunc("POST /api/assistant/global/messages", s.globalAssistantSend)
+	mux.HandleFunc("GET /api/assistant/global/job", s.globalAssistantJob)
+	mux.HandleFunc("POST /api/presence", s.presencePing)
 	mux.HandleFunc("DELETE /api/assistant/global/messages", s.clearGlobalAssistant)
 	mux.HandleFunc("GET /api/assistant/{projectID}/messages", s.assistantMessages)
 	mux.HandleFunc("POST /api/assistant/{projectID}/messages", s.assistantSend)
@@ -1561,7 +1566,35 @@ func (s *Server) globalAssistantMessages(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"data": items})
 }
 
+func (s *Server) presencePing(w http.ResponseWriter, r *http.Request) {
+	if s.presence == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	var in struct {
+		ClientID string `json:"client_id"`
+		Visible  bool   `json:"visible"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	s.presence.Touch(in.ClientID, in.Visible)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) globalAssistantJob(w http.ResponseWriter, r *http.Request) {
+	if s.assistant == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"job": map[string]string{"status": "idle"}})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"job": s.assistant.GlobalJobStatus()})
+}
+
 func (s *Server) clearGlobalAssistant(w http.ResponseWriter, r *http.Request) {
+	if s.assistant != nil && s.assistant.GlobalJobRunning() {
+		writeError(w, http.StatusConflict, "el asistente está respondiendo", "esperá a que termine antes de limpiar el chat")
+		return
+	}
 	if s.oc.Client() != nil {
 		if id, err := s.store.GlobalAssistantSession(r.Context()); err == nil && id != "" {
 			callCtx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
@@ -1576,6 +1609,9 @@ func (s *Server) clearGlobalAssistant(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.SetGlobalAssistantSession(r.Context(), ""); err != nil {
 		s.fail(w, err)
 		return
+	}
+	if s.assistant != nil {
+		s.assistant.ResetGlobalJob()
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1592,12 +1628,16 @@ func (s *Server) globalAssistantSend(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	user, reply, err := s.assistant.GlobalReplyWithFiles(r.Context(), in.Text, in.Files)
+	user, job, err := s.assistant.StartGlobalReply(r.Context(), in.Text, in.Files)
 	if err != nil {
+		if errors.Is(err, assistant.ErrBusy) {
+			writeError(w, http.StatusConflict, "asistente ocupado", err.Error())
+			return
+		}
 		s.fail(w, assistantFailure(err))
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"user": user, "reply": reply})
+	writeJSON(w, http.StatusOK, map[string]any{"user": user, "job": job})
 }
 
 func (s *Server) assistantSettings(w http.ResponseWriter, r *http.Request) {

@@ -359,6 +359,22 @@ El modelo se elige en **Asistente → Modelo**. Tiene buscador y filtros:
 
 El mismo modelo lo usa Telegram.
 
+El envío corre en **segundo plano** en el daemon: podés cambiar de proyecto,
+recargar o cerrar la pestaña y el turno sigue. Al terminar:
+
+- si estás en **Asistente**, la respuesta aparece en el chat;
+- si estás en otra pantalla de Nexus, aparece un aviso con la respuesta;
+- si la ventana no está visible o enfocada, se manda por **Telegram** al chat
+  global.
+
+**Flotante** abre una ventana siempre arriba con Document Picture-in-Picture en
+Chrome/Edge sobre `localhost` o HTTPS. En LAN HTTP abre una ventana popup
+normal. La ventana flotante comparte el mismo hilo y también funciona en
+segundo plano.
+
+Navegar, recargar o cerrar la pestaña no corta el turno. Un reinicio del daemon
+(`systemctl --user restart nexusd`) sí corta el turno en curso.
+
 ### Telegram
 
 Página global **Telegram**:

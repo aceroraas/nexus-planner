@@ -19,6 +19,7 @@ import (
 	"nexus/internal/config"
 	"nexus/internal/opencode"
 	"nexus/internal/planner"
+	"nexus/internal/presence"
 	"nexus/internal/runner"
 	"nexus/internal/scheduler"
 	"nexus/internal/telegram"
@@ -78,8 +79,11 @@ func main() {
 			logger.Warn("scheduler.stopped", "err", err)
 		}
 	}()
+	presenceTracker := presence.New()
 	assistantSvc := assistant.New(store, oc.Client(), run, logger)
 	telegramBot := telegram.New(store, assistantSvc, run, logger)
+	telegramBot.SetPresence(presenceTracker)
+	assistantSvc.SetNotifier(telegramBot)
 	run.SetNotifier(telegramBot.NotifyApproval)
 	run.SetOnFinished(telegramBot.NotifyRunFinished)
 	go func() {
@@ -90,6 +94,7 @@ func main() {
 
 	srv := api.New(api.Deps{
 		Store:     store,
+		Presence:  presenceTracker,
 		Runner:    run,
 		Assistant: assistantSvc,
 		Vault:     secVault,

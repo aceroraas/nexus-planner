@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"nexus/internal/opencode"
@@ -26,11 +28,34 @@ type Runner interface {
 // Version is the Nexus Planner version the assistant knows about.
 const Version = "0.4.0"
 
+// ErrBusy is returned when a turn is already running in the global session.
+var ErrBusy = fmt.Errorf("el asistente ya está respondiendo otra consulta")
+
+// Notifier receives the final text of a global assistant turn. Telegram uses
+// it to warn the person when the web UI is not in the foreground.
+type Notifier interface {
+	AssistantReady(ctx context.Context, text string)
+}
+
+// GlobalJob is the state of the current (or last) background assistant turn.
+type GlobalJob struct {
+	ID         string     `json:"id,omitempty"`
+	Status     string     `json:"status"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	Error      string     `json:"error,omitempty"`
+}
+
 type Service struct {
 	store  *planner.Store
 	client *opencode.Client
 	runner Runner
 	logger *slog.Logger
+
+	busy     atomic.Bool
+	jobMu    sync.Mutex
+	job      *GlobalJob
+	notifier Notifier
 }
 
 func New(store *planner.Store, client *opencode.Client, runner Runner, logger *slog.Logger) *Service {
@@ -38,6 +63,69 @@ func New(store *planner.Store, client *opencode.Client, runner Runner, logger *s
 		logger = slog.Default()
 	}
 	return &Service{store: store, client: client, runner: runner, logger: logger}
+}
+
+func (s *Service) SetNotifier(n Notifier) { s.notifier = n }
+
+// GlobalJobStatus returns a copy of the current or last global turn.
+func (s *Service) GlobalJobStatus() GlobalJob {
+	s.jobMu.Lock()
+	defer s.jobMu.Unlock()
+	if s.busy.Load() {
+		if s.job != nil && s.job.Status == "running" {
+			return *s.job
+		}
+		return GlobalJob{Status: "running"}
+	}
+	if s.job != nil {
+		return *s.job
+	}
+	return GlobalJob{Status: "idle"}
+}
+
+// GlobalJobRunning tells the API whether a global turn is in flight.
+func (s *Service) GlobalJobRunning() bool { return s.busy.Load() }
+
+func (s *Service) beginTurn() error {
+	if !s.busy.CompareAndSwap(false, true) {
+		return ErrBusy
+	}
+	return nil
+}
+
+func (s *Service) endTurn() { s.busy.Store(false) }
+
+func (s *Service) setJob(job *GlobalJob) {
+	s.jobMu.Lock()
+	s.job = job
+	s.jobMu.Unlock()
+}
+
+func (s *Service) ResetGlobalJob() {
+	s.jobMu.Lock()
+	s.job = nil
+	s.jobMu.Unlock()
+}
+
+func (s *Service) finishJob(id, status, errText string) {
+	s.jobMu.Lock()
+	defer s.jobMu.Unlock()
+	if s.job == nil || s.job.ID != id {
+		return
+	}
+	now := time.Now()
+	s.job.Status = status
+	s.job.Error = errText
+	s.job.FinishedAt = &now
+}
+
+func (s *Service) notify(text string) {
+	if s.notifier == nil {
+		return
+	}
+	callCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	s.notifier.AssistantReady(callCtx, text)
 }
 
 type action struct {
@@ -662,9 +750,8 @@ func (s *Service) runContext(ctx context.Context, run planner.Run, plan planner.
 	return string(raw)
 }
 
-// GlobalReplyWithFiles is the project-agnostic assistant used by the web
-// assistant and Telegram. It knows every project and can act on any of them,
-// but actions must name their project explicitly.
+// GlobalReplyWithFiles runs a global turn synchronously. Telegram uses it;
+// the web uses StartGlobalReply so the turn survives navigation.
 func (s *Service) GlobalReplyWithFiles(ctx context.Context, text string, files []opencode.PromptFile) (planner.AssistantMessage, planner.AssistantMessage, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -673,26 +760,88 @@ func (s *Service) GlobalReplyWithFiles(ctx context.Context, text string, files [
 	if s.client == nil {
 		return planner.AssistantMessage{}, planner.AssistantMessage{}, fmt.Errorf("opencode no está disponible")
 	}
+	if err := s.beginTurn(); err != nil {
+		return planner.AssistantMessage{}, planner.AssistantMessage{}, err
+	}
+	defer s.endTurn()
 	user, err := s.store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "user", Content: text})
 	if err != nil {
 		return user, planner.AssistantMessage{}, err
 	}
+	reply, err := s.globalTurn(ctx, text, files)
+	return user, reply, err
+}
+
+// StartGlobalReply saves the user message and starts a background turn that is
+// not tied to the HTTP request. The caller gets the user message and the job.
+func (s *Service) StartGlobalReply(ctx context.Context, text string, files []opencode.PromptFile) (planner.AssistantMessage, GlobalJob, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return planner.AssistantMessage{}, GlobalJob{}, fmt.Errorf("mensaje vacío")
+	}
+	if s.client == nil {
+		return planner.AssistantMessage{}, GlobalJob{}, fmt.Errorf("opencode no está disponible")
+	}
+	if err := s.beginTurn(); err != nil {
+		return planner.AssistantMessage{}, GlobalJob{}, err
+	}
+	user, err := s.store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "user", Content: text})
+	if err != nil {
+		s.endTurn()
+		return user, GlobalJob{}, err
+	}
+	now := time.Now()
+	job := GlobalJob{
+		ID:        fmt.Sprintf("job-%d", now.UnixNano()),
+		Status:    "running",
+		StartedAt: &now,
+	}
+	s.setJob(&job)
+	s.logger.Info("assistant.job.started", "job", job.ID)
+	go s.runGlobalJob(job.ID, text, files)
+	return user, job, nil
+}
+
+func (s *Service) runGlobalJob(id, text string, files []opencode.PromptFile) {
+	defer s.endTurn()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	reply, err := s.globalTurn(ctx, text, files)
+	if err != nil {
+		errText := "No pude responder: " + err.Error()
+		s.finishJob(id, "failed", errText)
+		saveCtx, saveCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		msg, saveErr := s.store.AddGlobalAssistantMessage(saveCtx, planner.AssistantMessage{Role: "assistant", Content: errText})
+		saveCancel()
+		if saveErr != nil {
+			s.logger.Warn("assistant.job.save_error", "job", id, "err", saveErr)
+		}
+		s.notify(msg.Content)
+		s.logger.Warn("assistant.job.failed", "job", id, "err", err)
+		return
+	}
+	s.finishJob(id, "completed", "")
+	s.notify(reply.Content)
+	s.logger.Info("assistant.job.completed", "job", id)
+}
+
+func (s *Service) globalTurn(ctx context.Context, text string, files []opencode.PromptFile) (planner.AssistantMessage, error) {
 	sessionID, err := s.ensureGlobalSession(ctx)
 	if err != nil {
-		return user, planner.AssistantMessage{}, err
+		return planner.AssistantMessage{}, err
 	}
 	prompt := s.globalPrompt(ctx, text)
 	callCtx, cancel := context.WithTimeout(ctx, 6*time.Minute)
 	defer cancel()
 	if err := s.client.Prompt(callCtx, sessionID, prompt, nil, files); err != nil {
-		return user, planner.AssistantMessage{}, err
+		return planner.AssistantMessage{}, err
 	}
 	if err := s.client.Wait(callCtx, sessionID); err != nil {
-		return user, planner.AssistantMessage{}, err
+		return planner.AssistantMessage{}, err
 	}
 	msgs, err := s.client.Messages(callCtx, sessionID)
 	if err != nil {
-		return user, planner.AssistantMessage{}, err
+		return planner.AssistantMessage{}, err
 	}
 	raw := lastAssistantText(msgs)
 	results := s.runGlobalActions(ctx, raw)
@@ -701,8 +850,7 @@ func (s *Service) GlobalReplyWithFiles(ctx context.Context, text string, files [
 		clean = "Listo."
 	}
 	actionsJSON, _ := json.Marshal(results)
-	reply, err := s.store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "assistant", Content: clean, Actions: string(actionsJSON)})
-	return user, reply, err
+	return s.store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "assistant", Content: clean, Actions: string(actionsJSON)})
 }
 
 func (s *Service) ensureGlobalSession(ctx context.Context) (string, error) {

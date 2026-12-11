@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Gear, Image, Paperclip, PaperPlaneTilt, SpeakerHigh, Sparkle, Trash, X } from '@phosphor-icons/react'
+import { CornersOut, Gear, Image, Paperclip, PaperPlaneTilt, SpeakerHigh, Sparkle, Trash, X } from '@phosphor-icons/react'
 import { api } from '../api'
 import type { AssistantMessage, ModelInfo, Project, PromptFile } from '../types'
 import { Spinner } from '../components/Ui'
 import { ChatMessage } from '../components/Chat'
 import { ModelPicker } from '../components/ModelPicker'
+import { openFloatingAssistant } from '../floating'
 
 type Attachment = PromptFile & { size: number }
 
@@ -14,6 +15,7 @@ export function AssistantPage({ projects, onNewProject }: { projects: Project[];
   const [text, setText] = useState('')
   const [files, setFiles] = useState<Attachment[]>([])
   const [loading, setLoading] = useState(false)
+  const [posting, setPosting] = useState(false)
   const [sending, setSending] = useState(false)
   const [clearing, setClearing] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -26,6 +28,7 @@ export function AssistantPage({ projects, onNewProject }: { projects: Project[];
   const [saved, setSaved] = useState(false)
   const endRef = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
+  const postingRef = useRef(false)
 
   useEffect(() => {
     void api.models().then((r) => setModels(r.data)).catch(() => undefined)
@@ -38,16 +41,36 @@ export function AssistantPage({ projects, onNewProject }: { projects: Project[];
   }, [])
 
   useEffect(() => {
-    setLoading(true)
-    void api.globalAssistantMessages()
-      .then((result) => { setMessages(result.data); setError(null) })
-      .catch((err) => setError((err as Error).message))
-      .finally(() => setLoading(false))
+    let cancelled = false
+    let first = true
+    const tick = async () => {
+      try {
+        const [result, jobResult] = await Promise.all([api.globalAssistantMessages(), api.globalAssistantJob()])
+        if (cancelled) return
+        if (!postingRef.current) {
+          setMessages(result.data)
+        }
+        setSending(jobResult.job.status === 'running')
+      } catch (err) {
+        if (!cancelled) setError((err as Error).message)
+      } finally {
+        if (first && !cancelled) {
+          first = false
+          setLoading(false)
+        }
+      }
+    }
+    void tick()
+    const timer = window.setInterval(() => void tick(), 2000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
   }, [])
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages, sending])
+  }, [messages, sending, posting])
 
   const tour: AssistantMessage = {
     id: 'tour',
@@ -99,7 +122,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
 
   const send = async (value?: string) => {
     const content = (value ?? text).trim()
-    if (!content || sending) return
+    if (!content || sending || posting) return
     const pending: AssistantMessage = {
       id: `pending-${Date.now()}`,
       project_id: '',
@@ -108,7 +131,8 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
       actions: '[]',
       created_at: new Date().toISOString(),
     }
-    setSending(true)
+    setPosting(true)
+    postingRef.current = true
     setError(null)
     setText('')
     setMessages((prev) => [...prev, pending])
@@ -116,13 +140,29 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
     setFiles([])
     try {
       const result = await api.globalAssistantSend(content, outgoing.map(({ uri, name }) => ({ uri, name })))
-      setMessages((prev) => [...prev.filter((msg) => msg.id !== pending.id), result.user, result.reply])
+      setMessages((prev) => [...prev.filter((msg) => msg.id !== pending.id), result.user])
+      setSending(result.job.status === 'running')
     } catch (err) {
+      setMessages((prev) => prev.filter((msg) => msg.id !== pending.id))
+      setText(content)
       setError((err as Error).message)
       setFiles(outgoing)
     } finally {
-      setSending(false)
+      postingRef.current = false
+      setPosting(false)
     }
+  }
+
+  const openFloating = async () => {
+    if (window.documentPictureInPicture) {
+      try {
+        await openFloatingAssistant()
+      } catch (err) {
+        setError((err as Error).message)
+      }
+      return
+    }
+    window.open('/floating', 'nexus-floating', 'width=420,height=680,menubar=no,toolbar=no,location=no,status=no')
   }
 
   const clear = async () => {
@@ -132,6 +172,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
     try {
       await api.clearGlobalAssistantChat()
       setMessages([])
+      setSending(false)
     } catch (err) {
       setError((err as Error).message)
     } finally {
@@ -150,8 +191,11 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
         </div>
         <div className="head-actions">
           <span className="assistant-project-count">{projects.length} proyecto{projects.length === 1 ? '' : 's'}</span>
+          <button className="btn btn-ghost" onClick={() => void openFloating()}>
+            <CornersOut size={15} /> Flotante
+          </button>
           {messages.length > 0 && (
-            <button className="btn btn-ghost" onClick={() => void clear()} disabled={clearing || sending}>
+            <button className="btn btn-ghost" onClick={() => void clear()} disabled={clearing || sending || posting}>
               <Trash size={15} /> {clearing ? 'Limpiando…' : 'Limpiar chat'}
             </button>
           )}
@@ -222,7 +266,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
           ) : (
             <div className="chat-messages">
               {messages.map((msg) => <ChatMessage key={msg.id} message={msg} />)}
-              {sending && (
+              {(posting || sending) && (
                 <div className="chat-msg assistant">
                   <span className="chat-avatar"><Sparkle size={14} /></span>
                   <div className="chat-bubble typing"><span /><span /><span /></div>
@@ -263,7 +307,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
               }
             }}
           />
-          <button className="btn btn-accent" disabled={sending || !text.trim()} onClick={() => void send()}>
+          <button className="btn btn-accent" disabled={posting || sending || !text.trim()} onClick={() => void send()}>
             <PaperPlaneTilt size={16} weight="fill" /> Enviar
           </button>
         </div>

@@ -175,6 +175,14 @@ export type AssistantMessage = {
   created_at: string
 }
 
+export type AssistantJob = {
+  id?: string
+  status: 'idle' | 'running' | 'completed' | 'failed'
+  started_at?: string
+  finished_at?: string | null
+  error?: string
+}
+
 export type Channel = {
   id: string
   project_id: string

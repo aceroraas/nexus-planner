@@ -1,4 +1,4 @@
-import type { AssistantMessage, AutomationInfo, Channel, MCPInfo, TriggerInfo, TelegramChannel, ModelInfo, OpenCodeProject, OpencodeStatus, OpencodeUpdate, Plan, Project, ProjectTelegram, PermissionRequest, PromptFile, Run, SecretMeta, SessionMessage, SkillInfo, Step, Task } from './types'
+import type { AssistantJob, AssistantMessage, AutomationInfo, Channel, MCPInfo, TriggerInfo, TelegramChannel, ModelInfo, OpenCodeProject, OpencodeStatus, OpencodeUpdate, Plan, Project, ProjectTelegram, PermissionRequest, PromptFile, Run, SecretMeta, SessionMessage, SkillInfo, Step, Task } from './types'
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
@@ -21,6 +21,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   status: () => request<OpencodeStatus>('/api/opencode/status'),
+  presence: (visible: boolean, clientId: string) => request<void>('/api/presence', { method: 'POST', body: JSON.stringify({ visible, client_id: clientId }) }),
   opencodeProjects: () => request<{ data: OpenCodeProject[] }>('/api/opencode/projects'),
   mcps: (projectId?: string) => request<{ data: MCPInfo[] }>(`/api/opencode/mcps${projectId ? `?project_id=${projectId}` : ''}`),
   projectTelegram: (projectId: string) => request<ProjectTelegram>(`/api/projects/${projectId}/telegram`),
@@ -74,8 +75,9 @@ export const api = {
   deleteChannel: (id: string) => request<void>(`/api/channels/${id}`, { method: 'DELETE' }),
   globalAssistantMessages: () => request<{ data: AssistantMessage[] }>('/api/assistant/global/messages'),
   clearGlobalAssistantChat: () => request<void>('/api/assistant/global/messages', { method: 'DELETE' }),
+  globalAssistantJob: () => request<{ job: AssistantJob }>('/api/assistant/global/job'),
   globalAssistantSend: (text: string, files: PromptFile[] = []) =>
-    request<{ user: AssistantMessage; reply: AssistantMessage }>('/api/assistant/global/messages', {
+    request<{ user: AssistantMessage; job: AssistantJob }>('/api/assistant/global/messages', {
       method: 'POST',
       body: JSON.stringify({ text, files }),
     }),

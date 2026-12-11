@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { NavLink, Route, Routes, useNavigate } from 'react-router-dom'
-import { ChatCircleDots, FolderPlus, Hexagon, Key, Plugs, Plus, Sparkle } from '@phosphor-icons/react'
+import { ChatCircleDots, FolderPlus, Hexagon, Key, Plugs, Plus, Sparkle, X } from '@phosphor-icons/react'
 import { api } from './api'
-import type { OpenCodeProject, OpencodeStatus, Project } from './types'
+import { newClientId } from './client'
+import type { AssistantMessage, OpenCodeProject, OpencodeStatus, Project } from './types'
 import { Modal } from './components/Ui'
 import { HomePage } from './pages/HomePage'
 import { ProjectPage } from './pages/ProjectPage'
@@ -20,6 +21,9 @@ export function App() {
   const bootstrapped = useRef(false)
   const [showNew, setShowNew] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [assistantNotice, setAssistantNotice] = useState<AssistantMessage | null>(null)
+  const assistantRunningId = useRef<string | null>(null)
+  const presenceId = useRef(newClientId())
   const navigate = useNavigate()
 
   const load = async () => {
@@ -40,6 +44,76 @@ export function App() {
       void api.status().then(setStatus).catch(() => undefined)
     }, 5000)
     return () => window.clearInterval(timer)
+  }, [])
+
+  // Tell the daemon whether this browser window is visible and focused. The
+  // assistant uses it to avoid sending a Telegram duplicate when you are here.
+  useEffect(() => {
+    let alive = true
+    const ping = (visible: boolean) => {
+      if (!alive) return
+      void api.presence(visible, presenceId.current).catch(() => undefined)
+    }
+    const current = () => ping(document.visibilityState === 'visible' && document.hasFocus())
+    current()
+    const timer = window.setInterval(current, 10000)
+    const onVisibility = () => current()
+    const onFocus = () => ping(true)
+    const onBlur = () => ping(false)
+    const onUnload = () => {
+      void fetch('/api/presence', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ visible: false, client_id: presenceId.current }),
+        keepalive: true,
+      }).catch(() => undefined)
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('focus', onFocus)
+    window.addEventListener('blur', onBlur)
+    window.addEventListener('beforeunload', onUnload)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('focus', onFocus)
+      window.removeEventListener('blur', onBlur)
+      window.removeEventListener('beforeunload', onUnload)
+    }
+  }, [])
+
+  // If a background assistant turn finishes while you are on another screen,
+  // show an in-app notification. Telegram is handled by the daemon.
+  useEffect(() => {
+    let cancelled = false
+    const tick = async () => {
+      try {
+        const { job } = await api.globalAssistantJob()
+        if (job.status === 'running') {
+          assistantRunningId.current = job.id ?? null
+          return
+        }
+        if (assistantRunningId.current) {
+          const finishedId = assistantRunningId.current
+          assistantRunningId.current = null
+          if (job.id !== finishedId) return
+          const result = await api.globalAssistantMessages()
+          if (cancelled) return
+          const last = [...result.data].reverse().find((msg) => msg.role === 'assistant')
+          if (last && window.location.pathname !== '/assistant') {
+            setAssistantNotice(last)
+          }
+        }
+      } catch {
+        /* presence is best-effort */
+      }
+    }
+    void tick()
+    const timer = window.setInterval(() => void tick(), 2000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
   }, [])
 
   // The first visit lands on the assistant so the tour explains the product.
@@ -123,6 +197,21 @@ export function App() {
           <Route path="/mcp" element={<MCPPage />} />
         </Routes>
       </main>
+
+      {assistantNotice && (
+        <div className="app-toast">
+          <button className="app-toast-main" onClick={() => { setAssistantNotice(null); navigate('/assistant') }}>
+            <span className="app-toast-icon"><Sparkle size={16} /></span>
+            <span>
+              <strong>Respuesta lista</strong>
+              <small>{assistantNotice.content.replace(/[#*`>_]/g, '').slice(0, 180)}</small>
+            </span>
+          </button>
+          <button className="app-toast-close" onClick={() => setAssistantNotice(null)} aria-label="Cerrar aviso">
+            <X size={14} />
+          </button>
+        </div>
+      )}
 
       {showNew && (
         <NewProjectModal
