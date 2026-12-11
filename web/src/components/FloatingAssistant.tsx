@@ -13,9 +13,11 @@ export function FloatingAssistant() {
   const [sending, setSending] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const endRef = useRef<HTMLDivElement>(null)
+  const chatRef = useRef<HTMLDivElement>(null)
   const presenceId = useRef(newClientId())
   const postingRef = useRef(false)
+  const stickToBottom = useRef(true)
+  const forceScroll = useRef(false)
 
   useEffect(() => {
     let cancelled = false
@@ -65,8 +67,20 @@ export function FloatingAssistant() {
   }, [])
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages, sending, posting])
+    if (loading) return
+    const el = chatRef.current
+    if (!el) return
+    if (!forceScroll.current && !stickToBottom.current) return
+    el.scrollTop = el.scrollHeight
+    forceScroll.current = false
+    stickToBottom.current = true
+  }, [messages, sending, posting, loading])
+
+  const onChatScroll = () => {
+    const el = chatRef.current
+    if (!el) return
+    stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40
+  }
 
   const send = async () => {
     const content = text.trim()
@@ -79,6 +93,7 @@ export function FloatingAssistant() {
       actions: '[]',
       created_at: new Date().toISOString(),
     }
+    forceScroll.current = true
     setPosting(true)
     postingRef.current = true
     setError(null)
@@ -104,6 +119,7 @@ export function FloatingAssistant() {
       await api.clearGlobalAssistantChat()
       setMessages([])
       setSending(false)
+      stickToBottom.current = true
     } catch (err) {
       setError((err as Error).message)
     }
@@ -124,7 +140,7 @@ export function FloatingAssistant() {
         </button>
       </header>
 
-      <div className="floating-chat">
+      <div className="floating-chat" ref={chatRef} onScroll={onChatScroll}>
         {loading ? (
           <Spinner label="Cargando…" />
         ) : messages.length === 0 ? (
@@ -141,7 +157,6 @@ export function FloatingAssistant() {
                 <div className="chat-bubble typing"><span /><span /><span /></div>
               </div>
             )}
-            <div ref={endRef} />
           </div>
         )}
       </div>

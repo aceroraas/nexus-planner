@@ -26,9 +26,11 @@ export function AssistantPage({ projects, onNewProject }: { projects: Project[];
   const [draftEffort, setDraftEffort] = useState('')
   const [showSettings, setShowSettings] = useState(false)
   const [saved, setSaved] = useState(false)
-  const endRef = useRef<HTMLDivElement>(null)
+  const chatRef = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const postingRef = useRef(false)
+  const stickToBottom = useRef(true)
+  const forceScroll = useRef(false)
 
   useEffect(() => {
     void api.models().then((r) => setModels(r.data)).catch(() => undefined)
@@ -69,8 +71,20 @@ export function AssistantPage({ projects, onNewProject }: { projects: Project[];
   }, [])
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages, sending, posting])
+    if (loading) return
+    const el = chatRef.current
+    if (!el) return
+    if (!forceScroll.current && !stickToBottom.current) return
+    el.scrollTop = el.scrollHeight
+    forceScroll.current = false
+    stickToBottom.current = true
+  }, [messages, sending, posting, loading])
+
+  const onChatScroll = () => {
+    const el = chatRef.current
+    if (!el) return
+    stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40
+  }
 
   const tour: AssistantMessage = {
     id: 'tour',
@@ -131,6 +145,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
       actions: '[]',
       created_at: new Date().toISOString(),
     }
+    forceScroll.current = true
     setPosting(true)
     postingRef.current = true
     setError(null)
@@ -173,6 +188,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
       await api.clearGlobalAssistantChat()
       setMessages([])
       setSending(false)
+      stickToBottom.current = true
     } catch (err) {
       setError((err as Error).message)
     } finally {
@@ -246,7 +262,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
           </div>
         </div>
 
-        <div className="chat">
+        <div className="chat" ref={chatRef} onScroll={onChatScroll}>
           {loading ? (
             <Spinner label="Cargando conversación…" />
           ) : messages.length === 0 ? (
@@ -272,7 +288,6 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
                   <div className="chat-bubble typing"><span /><span /><span /></div>
                 </div>
               )}
-              <div ref={endRef} />
             </div>
           )}
         </div>
