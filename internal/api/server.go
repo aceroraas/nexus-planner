@@ -780,9 +780,9 @@ func (s *Server) setGlobalSecret(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	name := strings.TrimSpace(in.Name)
-	if !strings.HasPrefix(name, "NEXUS_GLOBAL_") || !envSecretName.MatchString(name) {
-		writeError(w, http.StatusBadRequest, "nombre global inválido", "usá NEXUS_GLOBAL_ seguido de MAYÚSCULAS, números y guión bajo")
+	name, err := normalizeGlobalSecretName(in.Name)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "nombre global inválido", err.Error())
 		return
 	}
 	if strings.TrimSpace(in.Value) == "" {
@@ -827,14 +827,14 @@ func (s *Server) setSecret(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	name := strings.TrimSpace(in.Name)
+	name, err := normalizeProjectSecretName(in.Name)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "nombre de proyecto inválido", err.Error())
+		return
+	}
 	scope := strings.TrimSpace(in.Scope)
 	if scope == "" {
 		scope = "project"
-	}
-	if !envSecretName.MatchString(name) || !strings.HasPrefix(name, "NEXUS_") || strings.HasPrefix(name, "NEXUS_GLOBAL_") {
-		writeError(w, http.StatusBadRequest, "nombre de proyecto inválido", "usá NEXUS_ seguido de MAYÚSCULAS, números y guión bajo; los globales se cargan fuera del proyecto")
-		return
 	}
 	if strings.TrimSpace(in.Value) == "" {
 		writeError(w, http.StatusBadRequest, "valor requerido", "")

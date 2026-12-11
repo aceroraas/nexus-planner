@@ -315,14 +315,19 @@ El run queda en **Esperando aprobación** hasta que lo apruebes.
 Globales:
 
 - Página **Secretos** de la barra lateral.
-- Nombre obligatorio `NEXUS_GLOBAL_X`.
-- Ejemplo: `NEXUS_GLOBAL_DEPLOY_TOKEN`.
+- Escribí solo el nombre, sin prefijo: `deploy token`.
+- La UI lo muestra como `DEPLOY_TOKEN` y agrega `NEXUS_GLOBAL_` al guardar.
+- Resultado: `NEXUS_GLOBAL_DEPLOY_TOKEN`.
 
 De proyecto:
 
 - Proyecto → **Secretos**.
-- Nombre obligatorio `NEXUS_X`.
-- Ejemplo: `NEXUS_DEPLOY_TOKEN`.
+- Escribí solo el nombre, sin prefijo: `deploy token`.
+- La UI lo muestra como `DEPLOY_TOKEN` y agrega `NEXUS_` al guardar.
+- Resultado: `NEXUS_DEPLOY_TOKEN`.
+
+El nombre se pasa a MAYÚSCULAS y los espacios, guiones y puntos se convierten en
+`_`. Si pegás el prefijo completo, la UI no lo duplica.
 
 Resolución de un paso que pide `NEXUS_DEPLOY_TOKEN`:
 

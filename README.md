@@ -225,8 +225,12 @@ Documentación completa: [`docs/como-arrancar.md`](docs/como-arrancar.md).
 
 ## Secretos
 
-- **Globales**: página **Secretos** (`NEXUS_GLOBAL_X`). Se definen una vez.
-- **De proyecto**: pestaña Secretos del proyecto (`NEXUS_X`). Pisan al global.
+- **Globales**: página **Secretos**. Escribís el nombre sin prefijo; la UI
+  agrega `NEXUS_GLOBAL_` y guarda `NEXUS_GLOBAL_X`.
+- **De proyecto**: pestaña Secretos del proyecto. La UI agrega `NEXUS_` y
+  guarda `NEXUS_X`. Pisan al global.
+- Los nombres se normalizan a MAYÚSCULAS; espacios, guiones y puntos pasan a
+  `_`. Si pegás el prefijo, no se duplica.
 - Un paso o tarea directa declara `NEXUS_X`; el runner resuelve proyecto → global
   (`NEXUS_GLOBAL_X`) y lo entrega como archivo temporal `0600`.
 - Nexus nunca devuelve el valor por API. Sirve para tokens, claves SSH, sudo y

@@ -23,6 +23,8 @@ import type { AutomationInfo, Channel, ProjectTelegram, TriggerInfo, ModelInfo, 
 import { EmptyState, ErrorBox, Modal, Spinner, StatusPill } from '../components/Ui'
 import { SkillPicker } from '../components/SkillPicker'
 import { SecretPicker } from '../components/SecretPicker'
+import { SecretNameField } from '../components/SecretNameField'
+import { PROJECT_SECRET_PREFIX } from '../secrets'
 import { ModelPicker } from '../components/ModelPicker'
 
 const TASK_STATUS: { value: TaskStatus; label: string }[] = [
@@ -765,7 +767,7 @@ function SecretsPanel({
     setBusy(true)
     setError(null)
     try {
-      await api.setSecret(projectID, { name: name.toUpperCase(), value, scope: 'project' })
+      await api.setSecret(projectID, { name: `${PROJECT_SECRET_PREFIX}${name}`, value, scope: 'project' })
       setName('')
       setValue('')
       await onChanged()
@@ -810,10 +812,12 @@ function SecretsPanel({
       </div>
       <form className="form channel-form" onSubmit={save}>
         <div className="form-row two">
-          <label>
-            Nombre
-            <input value={name} onChange={(e) => setName(e.target.value.toUpperCase())} placeholder="NEXUS_DEPLOY_TOKEN" />
-          </label>
+          <SecretNameField
+            label="Nombre"
+            prefix={PROJECT_SECRET_PREFIX}
+            value={name}
+            onChange={setName}
+          />
           <label>
             Valor
             <input type="password" value={value} onChange={(e) => setValue(e.target.value)} placeholder="Nunca se muestra de vuelta" />
@@ -826,7 +830,7 @@ function SecretsPanel({
           </button>
         </div>
         <p className="hint">
-          Convención: global `NEXUS_GLOBAL_X` se expone al proyecto como `NEXUS_X`; un secreto de proyecto `NEXUS_X` gana sobre el global. El paso recibe un archivo temporal 0600.
+          El prefijo `NEXUS_` se agrega solo. Convención: global `NEXUS_GLOBAL_X` se expone al proyecto como `NEXUS_X`; un secreto de proyecto `NEXUS_X` gana sobre el global. El paso recibe un archivo temporal 0600.
         </p>
       </form>
     </section>

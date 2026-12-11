@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Key, Trash } from '@phosphor-icons/react'
+import { SecretNameField } from '../components/SecretNameField'
+import { GLOBAL_SECRET_PREFIX } from '../secrets'
 import { api } from '../api'
 import type { SecretMeta } from '../types'
 
@@ -20,7 +22,7 @@ export function SecretsPage() {
     setBusy(true)
     setError(null)
     try {
-      await api.setGlobalSecret({ name: name.toUpperCase(), value })
+      await api.setGlobalSecret({ name: `${GLOBAL_SECRET_PREFIX}${name}`, value })
       setName('')
       setValue('')
       load()
@@ -69,10 +71,12 @@ export function SecretsPage() {
         </div>
         <form className="form channel-form" onSubmit={add}>
           <div className="form-row two">
-            <label>
-              Nombre global
-              <input value={name} onChange={(e) => setName(e.target.value.toUpperCase())} placeholder="NEXUS_GLOBAL_DEPLOY_TOKEN" />
-            </label>
+            <SecretNameField
+              label="Nombre global"
+              prefix={GLOBAL_SECRET_PREFIX}
+              value={name}
+              onChange={setName}
+            />
             <label>
               Valor
               <input type="password" value={value} onChange={(e) => setValue(e.target.value)} placeholder="Nunca se muestra de vuelta" />
@@ -84,7 +88,7 @@ export function SecretsPage() {
               {busy ? 'Guardando…' : 'Guardar global'}
             </button>
           </div>
-          <p className="hint">Los valores se cifran con AES-256-GCM. Nexus no los devuelve por API.</p>
+          <p className="hint">El prefijo <code>NEXUS_GLOBAL_</code> se agrega solo. Los valores se cifran con AES-256-GCM; Nexus no los devuelve por API.</p>
         </form>
       </section>
     </div>
