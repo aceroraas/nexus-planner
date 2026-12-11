@@ -193,6 +193,9 @@ la base ni el puerto a Internet sin auth.
 - Las sesiones piden permiso para `shell`, `edit`, `write` y `webfetch`.
 - `opencode` queda en loopback.
 - Los secretos se cifran con AES-256-GCM.
+- Los nombres se validan como `NEXUS_GLOBAL_X` o `NEXUS_X` (solo A-Z, 0-9 y
+  `_`) y se usan como nombre de archivo temporal; no admiten `/`, `..`,
+  espacios ni metacaracteres.
 - No expongas 8080 a Internet sin HTTPS/VPN.
 
 ## Estado

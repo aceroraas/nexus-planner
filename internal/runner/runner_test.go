@@ -92,3 +92,34 @@ func TestRunnerExecutesStepsSequentially(t *testing.T) {
 	}
 	t.Fatal("run did not finish")
 }
+
+func TestValidateSecretName(t *testing.T) {
+	valid := []string{
+		"NEXUS_DEPLOY_TOKEN",
+		"NEXUS_GLOBAL_DEPLOY_TOKEN",
+		"NEXUS_123",
+		"NEXUS_A_B",
+	}
+	for _, name := range valid {
+		if err := validateSecretName(name); err != nil {
+			t.Fatalf("%q: %v", name, err)
+		}
+	}
+	invalid := []string{
+		"",
+		"DEPLOY_TOKEN",
+		"nexus_lower",
+		"NEXUS_",
+		"NEXUS_GLOBAL_",
+		"NEXUS_../X",
+		"NEXUS_A B",
+		"NEXUS_A/B",
+		"NEXUS_A$B",
+		"NEXUS_" + strings.Repeat("A", 130),
+	}
+	for _, name := range invalid {
+		if err := validateSecretName(name); err == nil {
+			t.Fatalf("%q: expected an error", name)
+		}
+	}
+}

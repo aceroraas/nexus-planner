@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -367,6 +368,29 @@ func resolveDir(projectPath, stepDir string) (string, error) {
 	return dir, nil
 }
 
+var secretSuffixPattern = regexp.MustCompile(`^[A-Z0-9_]*[A-Z0-9][A-Z0-9_]*$`)
+
+// validateSecretName keeps the name safe to use as a file name under
+// data/run-secrets. It also rejects path traversal and shell metacharacters.
+func validateSecretName(name string) error {
+	if len(name) > 128 {
+		return fmt.Errorf("nombre de secreto inválido: %q", name)
+	}
+	var suffix string
+	switch {
+	case strings.HasPrefix(name, "NEXUS_GLOBAL_"):
+		suffix = strings.TrimPrefix(name, "NEXUS_GLOBAL_")
+	case strings.HasPrefix(name, "NEXUS_"):
+		suffix = strings.TrimPrefix(name, "NEXUS_")
+	default:
+		return fmt.Errorf("nombre de secreto inválido: %q", name)
+	}
+	if suffix == "" || !secretSuffixPattern.MatchString(suffix) {
+		return fmt.Errorf("nombre de secreto inválido: %q", name)
+	}
+	return nil
+}
+
 func (r *Runner) materializeSecrets(ctx context.Context, projectID, runID, stepID string, names []string) ([]opencode.PromptFile, []string, func(), error) {
 	noop := func() {}
 	if len(names) == 0 {
@@ -385,6 +409,10 @@ func (r *Runner) materializeSecrets(ctx context.Context, projectID, runID, stepI
 		name = strings.TrimSpace(name)
 		if name == "" {
 			continue
+		}
+		if err := validateSecretName(name); err != nil {
+			_ = os.RemoveAll(dir)
+			return nil, nil, noop, err
 		}
 		enc, err := r.store.SecretValue(ctx, projectID, name)
 		if err != nil {

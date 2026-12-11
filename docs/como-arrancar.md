@@ -680,6 +680,9 @@ Y en el navegador: `Ctrl+Shift+R`.
 - `opencode` queda en loopback (`127.0.0.1:4098`).
 - Las sesiones piden permiso para shell/edit/write/webfetch.
 - Los secretos se cifran con AES-256-GCM y `data/master.key` (`0600`).
+- Los nombres se normalizan y validan como `NEXUS_GLOBAL_X` o `NEXUS_X`:
+  solo A-Z, 0-9 y `_`. Se usan como nombre de archivo temporal, así que no
+  admiten `/`, `..`, espacios, `$`, comillas ni saltos de línea.
 - Los tokens de Telegram quedan en SQLite local.
 - No commitees `data/`, `bin/` ni `web/dist/`.
 - Las acciones del asistente exigen `project_id`; no actúa a ciegas entre
