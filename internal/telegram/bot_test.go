@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -242,7 +243,7 @@ func TestNotifyRunStepHonorsProgress(t *testing.T) {
 	mu.Unlock()
 }
 
-func TestNotifyPermissionIncludesCommand(t *testing.T) {
+func TestNotifyPermissionSendsButtons(t *testing.T) {
 	ctx := context.Background()
 	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
 	if err != nil {
@@ -254,20 +255,27 @@ func TestNotifyPermissionIncludesCommand(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("channel: %v", err)
 	}
+	type sentMessage struct {
+		ChatID   string `json:"chat_id"`
+		Text     string `json:"text"`
+		Keyboard struct {
+			Rows [][]struct {
+				Text string `json:"text"`
+				Data string `json:"callback_data"`
+			} `json:"inline_keyboard"`
+		} `json:"reply_markup"`
+	}
 	var mu sync.Mutex
-	sent := []string{}
+	sent := []sentMessage{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/sendMessage") {
 			http.NotFound(w, r)
 			return
 		}
-		var body struct {
-			ChatID string `json:"chat_id"`
-			Text   string `json:"text"`
-		}
+		var body sentMessage
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		mu.Lock()
-		sent = append(sent, body.ChatID+":"+body.Text)
+		sent = append(sent, body)
 		mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 	}))
@@ -280,7 +288,124 @@ func TestNotifyPermissionIncludesCommand(t *testing.T) {
 	})
 	mu.Lock()
 	defer mu.Unlock()
-	if len(sent) != 1 || !strings.Contains(sent[0], "/permitir run-1 req-1 once") {
-		t.Fatalf("sent = %v", sent)
+	if len(sent) != 1 || !strings.Contains(sent[0].Text, "Permiso pendiente") {
+		t.Fatalf("sent = %+v", sent)
+	}
+	var labels []string
+	for _, row := range sent[0].Keyboard.Rows {
+		for _, button := range row {
+			labels = append(labels, button.Text)
+			if !strings.HasPrefix(button.Data, "nx:") {
+				t.Fatalf("callback_data = %q", button.Data)
+			}
+		}
+	}
+	joined := strings.Join(labels, "|")
+	for _, want := range []string{"Permitir una vez", "Permitir siempre", "Rechazar"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("buttons = %v", labels)
+		}
+	}
+}
+
+func TestNotifyApprovalSendsButtons(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	defer store.Close()
+	if _, err := store.CreateTelegramChannel(ctx, planner.TelegramChannel{
+		Name: "Demo", Token: "test", ChatID: "777", Enabled: true,
+	}); err != nil {
+		t.Fatalf("channel: %v", err)
+	}
+	var mu sync.Mutex
+	var keyboard string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/sendMessage") {
+			http.NotFound(w, r)
+			return
+		}
+		var body struct {
+			Text        string `json:"text"`
+			ReplyMarkup struct {
+				Keyboard []any `json:"inline_keyboard"`
+			} `json:"reply_markup"`
+		}
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
+		mu.Lock()
+		keyboard = string(raw)
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	}))
+	defer srv.Close()
+
+	bot := New(store, fakeAssistant{}, fakeApprover{}, nil)
+	bot.SetBaseURL(srv.URL)
+	bot.NotifyApproval(ctx, "project-1", "run-1", "step-1", "Gate de diseño")
+	mu.Lock()
+	defer mu.Unlock()
+	for _, want := range []string{"Aprobar", "Rechazar", "nx:"} {
+		if !strings.Contains(keyboard, want) {
+			t.Fatalf("keyboard no contiene %q: %s", want, keyboard)
+		}
+	}
+}
+
+type recordingApprover struct {
+	runID    string
+	stepID   string
+	approved bool
+}
+
+func (r *recordingApprover) Approve(runID, stepID string, approved bool) bool {
+	r.runID, r.stepID, r.approved = runID, stepID, approved
+	return true
+}
+
+func TestApprovalCallbackUsesToken(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	defer store.Close()
+	edited := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/answerCallbackQuery"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		case strings.HasSuffix(r.URL.Path, "/editMessageText"):
+			var body struct {
+				Text string `json:"text"`
+			}
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &body)
+			edited = body.Text
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	rec := &recordingApprover{}
+	bot := New(store, fakeAssistant{}, rec, nil)
+	bot.SetBaseURL(srv.URL)
+	token := bot.registerCallback(callbackAction{
+		Kind: "approval", RunID: "run-1", StepID: "step-1", Decision: "approve", ChatID: "777",
+	})
+	msg := message{MessageID: 10, Text: "Aprobación pendiente"}
+	msg.Chat.ID = 777
+	bot.handleCallback(ctx, planner.TelegramChannel{Token: "test"}, callbackQuery{
+		ID: "cb-1", Data: "nx:" + token, Message: &msg,
+	})
+	if rec.runID != "run-1" || rec.stepID != "step-1" || !rec.approved {
+		t.Fatalf("approver = %+v", rec)
+	}
+	if !strings.Contains(edited, "Aprobado") {
+		t.Fatalf("edited = %q", edited)
 	}
 }

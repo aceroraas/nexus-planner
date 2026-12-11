@@ -6,6 +6,8 @@ package telegram
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -51,6 +53,9 @@ type Bot struct {
 
 	mu      sync.Mutex
 	running map[string]context.CancelFunc
+
+	callbackMu sync.Mutex
+	callbacks  map[string]callbackAction
 }
 
 func New(store *planner.Store, assistant Assistant, approver Approver, logger *slog.Logger) *Bot {
@@ -59,9 +64,10 @@ func New(store *planner.Store, assistant Assistant, approver Approver, logger *s
 	}
 	return &Bot{
 		store: store, assistant: assistant, approver: approver, logger: logger,
-		baseURL: "https://api.telegram.org",
-		client:  &http.Client{Timeout: 40 * time.Second},
-		running: make(map[string]context.CancelFunc),
+		baseURL:   "https://api.telegram.org",
+		client:    &http.Client{Timeout: 40 * time.Second},
+		running:   make(map[string]context.CancelFunc),
+		callbacks: make(map[string]callbackAction),
 	}
 }
 
@@ -90,9 +96,20 @@ func (b *Bot) NotifyPermission(ctx context.Context, projectID, runID, stepID, st
 	if detail == "" {
 		detail = "sin detalle"
 	}
-	msg := fmt.Sprintf("Permiso pendiente en %s: %s\nAcción: %s\n%s\n\n/permitir %s %s once\n/permitir %s %s always\n/permitir %s %s reject",
-		name, stepTitle, req.Action, detail, runID, req.ID, runID, req.ID, runID, req.ID)
-	_ = b.send(ctx, token, chatID, msg)
+	msg := fmt.Sprintf("Permiso pendiente en %s: %s\nAcción: %s\n%s", name, stepTitle, req.Action, detail)
+	once := b.registerCallback(callbackAction{Kind: "permission", RunID: runID, RequestID: req.ID, Decision: "once", ChatID: chatID})
+	always := b.registerCallback(callbackAction{Kind: "permission", RunID: runID, RequestID: req.ID, Decision: "always", ChatID: chatID})
+	reject := b.registerCallback(callbackAction{Kind: "permission", RunID: runID, RequestID: req.ID, Decision: "reject", ChatID: chatID})
+	if once == "" || always == "" || reject == "" {
+		_ = b.send(ctx, token, chatID, msg+fmt.Sprintf("\n\n/permitir %s %s once\n/permitir %s %s always\n/permitir %s %s reject", runID, req.ID, runID, req.ID, runID, req.ID))
+		return
+	}
+	rows := [][]inlineButton{
+		{{Text: "✅ Permitir una vez", CallbackData: "nx:" + once}},
+		{{Text: "✅ Permitir siempre", CallbackData: "nx:" + always}},
+		{{Text: "⛔ Rechazar", CallbackData: "nx:" + reject}},
+	}
+	_ = b.sendButtons(ctx, token, chatID, msg, rows)
 }
 
 // AssistantReady sends a background assistant reply to the linked Telegram
@@ -200,11 +217,85 @@ func (b *Bot) poll(ctx context.Context, ch planner.TelegramChannel) {
 			if update.UpdateID >= offset {
 				offset = update.UpdateID + 1
 			}
+			if update.CallbackQuery != nil {
+				b.handleCallback(ctx, ch, *update.CallbackQuery)
+				continue
+			}
 			if update.Message == nil {
 				continue
 			}
 			b.handle(ctx, ch, *update.Message)
 		}
+	}
+}
+
+func (b *Bot) registerCallback(action callbackAction) string {
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return ""
+	}
+	token := hex.EncodeToString(raw[:])
+	b.callbackMu.Lock()
+	if len(b.callbacks) > 800 {
+		b.callbacks = make(map[string]callbackAction)
+	}
+	b.callbacks[token] = action
+	b.callbackMu.Unlock()
+	return token
+}
+
+func (b *Bot) takeCallback(token string) (callbackAction, bool) {
+	b.callbackMu.Lock()
+	defer b.callbackMu.Unlock()
+	action, ok := b.callbacks[token]
+	if ok {
+		delete(b.callbacks, token)
+	}
+	return action, ok
+}
+
+func (b *Bot) handleCallback(ctx context.Context, ch planner.TelegramChannel, cq callbackQuery) {
+	_ = b.answerCallback(ctx, ch.Token, cq.ID, "")
+	if cq.Message == nil {
+		return
+	}
+	chatID := fmt.Sprintf("%d", cq.Message.Chat.ID)
+	token := strings.TrimPrefix(cq.Data, "nx:")
+	action, ok := b.takeCallback(token)
+	if !ok || action.ChatID != chatID {
+		_ = b.send(ctx, ch.Token, chatID, "Ese botón ya no es válido. Pedí el estado de nuevo.")
+		return
+	}
+	text := strings.TrimSpace(cq.Message.Text)
+	switch action.Kind {
+	case "approval":
+		approved := action.Decision == "approve"
+		if b.approver == nil || !b.approver.Approve(action.RunID, action.StepID, approved) {
+			_ = b.send(ctx, ch.Token, chatID, "No hay una aprobación pendiente con esos datos.")
+			return
+		}
+		label := "✅ Aprobado. El run continúa."
+		if !approved {
+			label = "⛔ Rechazado. El run se detiene."
+		}
+		_ = b.answerCallback(ctx, ch.Token, cq.ID, strings.TrimSpace(label))
+		_ = b.editMessage(ctx, ch.Token, chatID, cq.Message.MessageID, text+"\n\n"+label)
+	case "permission":
+		if b.permissions == nil {
+			_ = b.send(ctx, ch.Token, chatID, "No puedo responder permisos en este momento.")
+			return
+		}
+		if err := b.permissions.ReplyPermission(ctx, action.RunID, action.RequestID, action.Decision); err != nil {
+			_ = b.send(ctx, ch.Token, chatID, "No pude registrar el permiso: "+err.Error())
+			return
+		}
+		label := map[string]string{
+			"once":   "✅ Permitido una vez.",
+			"always": "✅ Permitido siempre.",
+			"reject": "⛔ Rechazado.",
+		}[action.Decision]
+		_ = b.answerCallback(ctx, ch.Token, cq.ID, label)
+		_ = b.editMessage(ctx, ch.Token, chatID, cq.Message.MessageID, text+"\n\n"+label)
 	}
 }
 
@@ -392,8 +483,18 @@ func (b *Bot) NotifyApproval(ctx context.Context, projectID, runID, stepID, titl
 	if project, err := b.store.GetProject(ctx, projectID); err == nil {
 		name = project.Name
 	}
-	msg := fmt.Sprintf("Aprobación pendiente en %s: %s\n\n/aprobar %s %s\n/rechazar %s %s", name, title, runID, stepID, runID, stepID)
-	_ = b.send(ctx, token, chatID, msg)
+	msg := fmt.Sprintf("Aprobación pendiente en %s: %s\nRun: %s", name, title, runID)
+	approveToken := b.registerCallback(callbackAction{Kind: "approval", RunID: runID, StepID: stepID, Decision: "approve", ChatID: chatID})
+	rejectToken := b.registerCallback(callbackAction{Kind: "approval", RunID: runID, StepID: stepID, Decision: "reject", ChatID: chatID})
+	if approveToken == "" || rejectToken == "" {
+		_ = b.send(ctx, token, chatID, msg+fmt.Sprintf("\n\n/aprobar %s %s\n/rechazar %s %s", runID, stepID, runID, stepID))
+		return
+	}
+	rows := [][]inlineButton{{
+		{Text: "✅ Aprobar", CallbackData: "nx:" + approveToken},
+		{Text: "⛔ Rechazar", CallbackData: "nx:" + rejectToken},
+	}}
+	_ = b.sendButtons(ctx, token, chatID, msg, rows)
 }
 
 func (b *Bot) handleVoice(ctx context.Context, ch planner.TelegramChannel, chatID, fileID string) {
@@ -513,8 +614,29 @@ func (b *Bot) sendStatus(ctx context.Context, ch planner.TelegramChannel, chatID
 // ---- Telegram HTTP ----
 
 type update struct {
-	UpdateID int64    `json:"update_id"`
-	Message  *message `json:"message"`
+	UpdateID      int64          `json:"update_id"`
+	Message       *message       `json:"message"`
+	CallbackQuery *callbackQuery `json:"callback_query"`
+}
+
+type callbackQuery struct {
+	ID      string   `json:"id"`
+	Data    string   `json:"data"`
+	Message *message `json:"message"`
+}
+
+type callbackAction struct {
+	Kind      string
+	RunID     string
+	StepID    string
+	RequestID string
+	Decision  string
+	ChatID    string
+}
+
+type inlineButton struct {
+	Text         string `json:"text"`
+	CallbackData string `json:"callback_data"`
 }
 
 type message struct {
@@ -555,6 +677,39 @@ func (b *Bot) getUpdates(ctx context.Context, token string, offset int64) ([]upd
 		return nil, fmt.Errorf("telegram: %s", resp.Description)
 	}
 	return resp.Result, nil
+}
+
+func (b *Bot) sendButtons(ctx context.Context, token, chatID, text string, rows [][]inlineButton) error {
+	body := map[string]any{
+		"chat_id": chatID, "text": text, "disable_web_page_preview": true,
+		"reply_markup": map[string]any{"inline_keyboard": rows},
+	}
+	var resp struct {
+		OK          bool   `json:"ok"`
+		Description string `json:"description"`
+	}
+	return b.call(ctx, token, "sendMessage", nil, body, &resp)
+}
+
+func (b *Bot) editMessage(ctx context.Context, token, chatID string, messageID int64, text string) error {
+	body := map[string]any{
+		"chat_id": chatID, "message_id": messageID, "text": text,
+		"disable_web_page_preview": true,
+		"reply_markup":             map[string]any{"inline_keyboard": []any{}},
+	}
+	var resp struct {
+		OK          bool   `json:"ok"`
+		Description string `json:"description"`
+	}
+	return b.call(ctx, token, "editMessageText", nil, body, &resp)
+}
+
+func (b *Bot) answerCallback(ctx context.Context, token, callbackID, text string) error {
+	body := map[string]any{"callback_query_id": callbackID}
+	if strings.TrimSpace(text) != "" {
+		body["text"] = text
+	}
+	return b.call(ctx, token, "answerCallbackQuery", nil, body, nil)
 }
 
 func (b *Bot) send(ctx context.Context, token, chatID, text string) error {

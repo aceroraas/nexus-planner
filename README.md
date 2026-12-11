@@ -21,7 +21,7 @@ muestra.
 - Tareas directas: una instrucción sin plan, ejecutada en una sesión.
 - Runs borrables (uno, varios o todos) junto con sus sesiones de opencode.
 - Reintento de un run desde el paso fallido o desde cualquier paso pendiente.
-- Avisos de avance y permisos tool-level por Telegram (`/permitir`).
+- Avisos de avance y permisos tool-level por Telegram con botones.
 - Asistente global (sin proyecto): conoce todos los proyectos, avisa de cuál habla y exige `project_id` en acciones.
 - Bot de Telegram global, uno o varios, contra el mismo asistente.
 - Análisis por run bajo demanda + chat con el asistente para mejorar el plan.
@@ -181,12 +181,14 @@ make test       # Go -race + build de la UI
 En **Telegram** (global, barra lateral): pegá el token del bot de @BotFather. El
 primer `/start` vincula el chat. El bot usa el asistente global, puede consultar
 todos los proyectos, crear planes/tareas/skills y avisa aprobaciones con
-`/aprobar <run> <step>` o `/rechazar <run> <step>`.
+botones **Aprobar** / **Rechazar** (los comandos `/aprobar` y `/rechazar`
+siguen como respaldo).
 
 Cada proyecto tiene **Alertas**: activa/desactiva avisos, elige un chat/grupo
 propio o el chat global, y qué eventos avisar (éxito, fallo, aprobación, avance
 de cada paso). Los permisos tool-level de opencode se responden con
-`/permitir <run> <request> once|always|reject`.
+botones **Permitir una vez**, **Permitir siempre** y **Rechazar**. Los comandos
+`/permitir ...` quedan como respaldo.
 
 Los tokens se guardan en la SQLite local. Es un daemon de confianza; no expongas
 la base ni el puerto a Internet sin auth.

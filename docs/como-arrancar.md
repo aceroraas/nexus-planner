@@ -317,12 +317,9 @@ Telegram activas, también llega un mensaje con el pedido y podés responder:
 En el paso se puede marcar **Pedir aprobación humana antes de ejecutar**.
 El run queda en **Esperando aprobación** hasta que lo apruebes.
 
-Si el proyecto tiene alertas de Telegram, llega el aviso con:
-
-```text
-/aprobar <run> <step>
-/rechazar <run> <step>
-```
+Si el proyecto tiene alertas de Telegram, llega el aviso con **botones**
+**Aprobar** y **Rechazar**. Los comandos `/aprobar` y `/rechazar` siguen
+aceptándose como respaldo.
 
 El check del paso es lo que activa el gate; el título del paso no alcanza. Los
 pasos que crea el asistente con un gate de aprobación ahora se guardan con
@@ -408,11 +405,15 @@ Página global **Telegram**:
 3. Mandá `/start` al bot.
 4. El chat queda vinculado al asistente global.
 
-Comandos:
+Comandos de respaldo:
 
 - `/estado` — proyectos y planes
 - `/aprobar <run> <step>`
 - `/rechazar <run> <step>`
+- `/permitir <run> <request> once|always|reject`
+
+Los avisos de aprobación y permisos traen botones; no hace falta escribir los
+comandos.
 
 Alertas por proyecto:
 
