@@ -119,29 +119,33 @@ type Run struct {
 }
 
 type RunStep struct {
-	ID           string     `json:"id"`
-	RunID        string     `json:"run_id"`
-	StepID       string     `json:"step_id"`
-	Position     int        `json:"position"`
-	Stage        string     `json:"stage"`
-	Title        string     `json:"title"`
-	Prompt       string     `json:"prompt"`
-	Directory    string     `json:"directory"`
-	Model        string     `json:"model"`
-	Effort       string     `json:"effort"`
-	Skills       []string   `json:"skills"`
-	Secrets      []string   `json:"secrets"`
-	Approval     bool       `json:"approval"`
-	ModelUsed    string     `json:"model_used,omitempty"`
-	Status       string     `json:"status"`
-	SessionID    string     `json:"session_id,omitempty"`
-	Output       string     `json:"output,omitempty"`
-	Error        string     `json:"error,omitempty"`
-	InputTokens  int        `json:"input_tokens"`
-	OutputTokens int        `json:"output_tokens"`
-	CostUSD      float64    `json:"cost_usd"`
-	StartedAt    *time.Time `json:"started_at,omitempty"`
-	FinishedAt   *time.Time `json:"finished_at,omitempty"`
+	ID                string     `json:"id"`
+	RunID             string     `json:"run_id"`
+	StepID            string     `json:"step_id"`
+	Position          int        `json:"position"`
+	Stage             string     `json:"stage"`
+	Title             string     `json:"title"`
+	Prompt            string     `json:"prompt"`
+	Directory         string     `json:"directory"`
+	Model             string     `json:"model"`
+	Effort            string     `json:"effort"`
+	Skills            []string   `json:"skills"`
+	Secrets           []string   `json:"secrets"`
+	Approval          bool       `json:"approval"`
+	ModelUsed         string     `json:"model_used,omitempty"`
+	Status            string     `json:"status"`
+	SessionID         string     `json:"session_id,omitempty"`
+	Output            string     `json:"output,omitempty"`
+	Error             string     `json:"error,omitempty"`
+	InputTokens       int        `json:"input_tokens"`
+	OutputTokens      int        `json:"output_tokens"`
+	CostUSD           float64    `json:"cost_usd"`
+	PriorInputTokens  int        `json:"prior_input_tokens,omitempty"`
+	PriorOutputTokens int        `json:"prior_output_tokens,omitempty"`
+	PriorCostUSD      float64    `json:"prior_cost_usd,omitempty"`
+	PriorSessionIDs   []string   `json:"prior_session_ids,omitempty"`
+	StartedAt         *time.Time `json:"started_at,omitempty"`
+	FinishedAt        *time.Time `json:"finished_at,omitempty"`
 }
 
 type Channel struct {

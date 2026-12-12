@@ -109,6 +109,10 @@ CREATE TABLE IF NOT EXISTS run_steps (
   input_tokens INTEGER NOT NULL DEFAULT 0,
   output_tokens INTEGER NOT NULL DEFAULT 0,
   cost_usd REAL NOT NULL DEFAULT 0,
+  prior_input_tokens INTEGER NOT NULL DEFAULT 0,
+  prior_output_tokens INTEGER NOT NULL DEFAULT 0,
+  prior_cost_usd REAL NOT NULL DEFAULT 0,
+  prior_session_ids TEXT NOT NULL DEFAULT '[]',
   started_at TEXT,
   finished_at TEXT
 );
@@ -234,6 +238,10 @@ CREATE TABLE IF NOT EXISTS secrets (
 		{"run_steps", "model_used", "TEXT NOT NULL DEFAULT ''"},
 		{"steps", "approval", "INTEGER NOT NULL DEFAULT 0"},
 		{"run_steps", "approval", "INTEGER NOT NULL DEFAULT 0"},
+		{"run_steps", "prior_input_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"run_steps", "prior_output_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"run_steps", "prior_cost_usd", "REAL NOT NULL DEFAULT 0"},
+		{"run_steps", "prior_session_ids", "TEXT NOT NULL DEFAULT '[]'"},
 		{"tasks", "repeat_seconds", "INTEGER NOT NULL DEFAULT 0"},
 		{"tasks", "next_run_at", "TEXT"},
 		{"tasks", "last_run_at", "TEXT"},
@@ -727,6 +735,9 @@ func (s *Store) CreateRun(ctx context.Context, planID, taskID, trigger string) (
 	run := Run{ID: newID(), PlanID: planID, Title: plan.Name, Status: RunQueued, Trigger: trigger, StartedAt: now()}
 	if taskID != "" {
 		run.TaskID = &taskID
+		if task, err := s.GetTask(ctx, taskID); err == nil && strings.TrimSpace(task.Title) != "" {
+			run.Title = task.Title
+		}
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -830,7 +841,7 @@ func (s *Store) GetRun(ctx context.Context, id string) (Run, error) {
 }
 
 func (s *Store) ListRunSteps(ctx context.Context, runID string) ([]RunStep, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,run_id,step_id,position,stage,title,prompt,directory,model,effort,skills,secrets,approval,model_used,status,session_id,output,error,input_tokens,output_tokens,cost_usd,started_at,finished_at FROM run_steps WHERE run_id=? ORDER BY position`, runID)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,run_id,step_id,position,stage,title,prompt,directory,model,effort,skills,secrets,approval,model_used,status,session_id,output,error,input_tokens,output_tokens,cost_usd,prior_input_tokens,prior_output_tokens,prior_cost_usd,prior_session_ids,started_at,finished_at FROM run_steps WHERE run_id=? ORDER BY position`, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -839,11 +850,12 @@ func (s *Store) ListRunSteps(ctx context.Context, runID string) ([]RunStep, erro
 	for rows.Next() {
 		var rs RunStep
 		var started, finished sql.NullString
-		var skills, secrets string
+		var skills, secrets, priorSessions string
 		var approval int
-		if err := rows.Scan(&rs.ID, &rs.RunID, &rs.StepID, &rs.Position, &rs.Stage, &rs.Title, &rs.Prompt, &rs.Directory, &rs.Model, &rs.Effort, &skills, &secrets, &approval, &rs.ModelUsed, &rs.Status, &rs.SessionID, &rs.Output, &rs.Error, &rs.InputTokens, &rs.OutputTokens, &rs.CostUSD, &started, &finished); err != nil {
+		if err := rows.Scan(&rs.ID, &rs.RunID, &rs.StepID, &rs.Position, &rs.Stage, &rs.Title, &rs.Prompt, &rs.Directory, &rs.Model, &rs.Effort, &skills, &secrets, &approval, &rs.ModelUsed, &rs.Status, &rs.SessionID, &rs.Output, &rs.Error, &rs.InputTokens, &rs.OutputTokens, &rs.CostUSD, &rs.PriorInputTokens, &rs.PriorOutputTokens, &rs.PriorCostUSD, &priorSessions, &started, &finished); err != nil {
 			return nil, err
 		}
+		rs.PriorSessionIDs = decodeSkills(priorSessions)
 		rs.Skills = decodeSkills(skills)
 		rs.Secrets = decodeSkills(secrets)
 		rs.Approval = approval == 1
@@ -889,13 +901,13 @@ func (s *Store) ListRuns(ctx context.Context, projectID string, limit int) ([]Ru
 // RetryRunFrom resets a failed/canceled run so the runner can continue from a
 // chosen step. Steps before that position keep their history; the chosen step
 // and the ones after it go back to pending.
-func (s *Store) RetryRunFrom(ctx context.Context, runID, stepID string) (Run, int, error) {
+func (s *Store) RetryRunFrom(ctx context.Context, runID, stepID string) (Run, int, []string, error) {
 	run, err := s.GetRun(ctx, runID)
 	if err != nil {
-		return Run{}, 0, err
+		return Run{}, 0, nil, err
 	}
 	if run.Status == RunRunning || run.Status == RunQueued || run.Status == RunWaiting {
-		return Run{}, 0, fmt.Errorf("la ejecución todavía está activa")
+		return Run{}, 0, nil, fmt.Errorf("la ejecución todavía está activa")
 	}
 	start := -1
 	if stepID != "" {
@@ -906,7 +918,7 @@ func (s *Store) RetryRunFrom(ctx context.Context, runID, stepID string) (Run, in
 			}
 		}
 		if start < 0 {
-			return Run{}, 0, fmt.Errorf("paso no encontrado")
+			return Run{}, 0, nil, fmt.Errorf("paso no encontrado")
 		}
 	} else {
 		for i, step := range run.Steps {
@@ -917,28 +929,57 @@ func (s *Store) RetryRunFrom(ctx context.Context, runID, stepID string) (Run, in
 		}
 	}
 	if start < 0 {
-		return Run{}, 0, fmt.Errorf("no hay un paso fallido o pendiente para reintentar")
+		return Run{}, 0, nil, fmt.Errorf("no hay un paso fallido o pendiente para reintentar")
+	}
+	var oldSessions []string
+	rows, err := s.db.QueryContext(ctx, `SELECT session_id FROM run_steps WHERE run_id=? AND position>=? AND session_id<>''`, runID, start)
+	if err != nil {
+		return Run{}, 0, nil, err
+	}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return Run{}, 0, nil, err
+		}
+		oldSessions = append(oldSessions, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return Run{}, 0, nil, err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return Run{}, 0, err
+		return Run{}, 0, nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `UPDATE runs SET status=?, error='', started_at=?, finished_at=NULL WHERE id=?`,
-		RunQueued, stamp(now()), runID); err != nil {
-		return Run{}, 0, err
+	title := run.Title
+	if run.TaskID != nil {
+		if task, err := s.GetTask(ctx, *run.TaskID); err == nil && strings.TrimSpace(task.Title) != "" {
+			title = task.Title
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE runs SET title=?, status=?, error='', started_at=?, finished_at=NULL WHERE id=?`,
+		title, RunQueued, stamp(now()), runID); err != nil {
+		return Run{}, 0, nil, err
 	}
 	for i := start; i < len(run.Steps); i++ {
-		if _, err := tx.ExecContext(ctx, `UPDATE run_steps SET status=?, session_id='', output='', error='', model_used='', input_tokens=0, output_tokens=0, cost_usd=0, started_at=NULL, finished_at=NULL WHERE id=?`,
-			StepPending, run.Steps[i].ID); err != nil {
-			return Run{}, 0, err
+		step := run.Steps[i]
+		priorSessions := append([]string{}, step.PriorSessionIDs...)
+		if step.SessionID != "" {
+			priorSessions = append(priorSessions, step.SessionID)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE run_steps SET status=?, session_id='', output='', error='', model_used='', input_tokens=0, output_tokens=0, cost_usd=0,
+			prior_input_tokens=prior_input_tokens+?, prior_output_tokens=prior_output_tokens+?, prior_cost_usd=prior_cost_usd+?, prior_session_ids=?, started_at=NULL, finished_at=NULL WHERE id=?`,
+			StepPending, step.InputTokens, step.OutputTokens, step.CostUSD, encodeSkills(priorSessions), step.ID); err != nil {
+			return Run{}, 0, nil, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return Run{}, 0, err
+		return Run{}, 0, nil, err
 	}
 	updated, err := s.GetRun(ctx, runID)
-	return updated, start, err
+	return updated, start, oldSessions, err
 }
 
 func (s *Store) UpdateRun(ctx context.Context, r Run) error {
@@ -1205,16 +1246,46 @@ func (s *Store) SessionIDsForRuns(ctx context.Context, runIDs []string) ([]strin
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var out []string
+	seen := map[string]bool{}
+	add := func(id string) {
+		if id == "" || seen[id] {
+			return
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
+			rows.Close()
 			return nil, err
 		}
-		out = append(out, id)
+		add(id)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	priorRows, err := s.db.QueryContext(ctx, `SELECT prior_session_ids FROM run_steps WHERE run_id IN (`+placeholders+`) AND prior_session_ids<>'[]'`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer priorRows.Close()
+	for priorRows.Next() {
+		var raw string
+		if err := priorRows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		for _, id := range decodeSkills(raw) {
+			add(id)
+		}
+	}
+	if err := priorRows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (s *Store) DeleteRuns(ctx context.Context, runIDs []string) error {

@@ -20,7 +20,9 @@ muestra.
 - Tareas repetitivas con intervalo; conservan los últimos 3 runs.
 - Tareas directas: una instrucción sin plan, ejecutada en una sesión.
 - Runs borrables (uno, varios o todos) junto con sus sesiones de opencode.
-- Reintento de un run desde el paso fallido o desde cualquier paso pendiente.
+- Reintento de un run desde el paso fallido o desde cualquier paso pendiente,
+  conservando tokens/costo de intentos anteriores.
+- Las tareas con plan envían su título y detalle como contexto a cada paso.
 - Avisos de avance y permisos tool-level por Telegram con botones.
 - Asistente global (sin proyecto): conoce todos los proyectos, avisa de cuál habla y exige `project_id` en acciones.
 - Botón flotante global del asistente en todas las pantallas, con el mismo hilo que `/assistant` y contexto de la página actual (ruta, proyecto, plan o run).

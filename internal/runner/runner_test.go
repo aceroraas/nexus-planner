@@ -123,3 +123,24 @@ func TestValidateSecretName(t *testing.T) {
 		}
 	}
 }
+
+func TestComposePromptIncludesTaskDetail(t *testing.T) {
+	plan := planner.Plan{Name: "Fix bugs UI"}
+	project := planner.Project{Name: "nexus", Path: "/tmp/nexus"}
+	step := planner.RunStep{Title: "Paso", Prompt: "arreglar la UI"}
+	task := &planner.Task{
+		Title:       "Conector de progreso",
+		Description: "la línea entre pasos tacha el icono de completado",
+	}
+	got := composePrompt(plan, project, step, 0, 1, "", nil, task)
+	for _, want := range []string{
+		"Tarea solicitada: Conector de progreso",
+		"Detalle de la tarea (manda sobre el plan genérico)",
+		"la línea entre pasos tacha el icono",
+		"priorizá el detalle de la tarea",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("el prompt no contiene %q:\n%s", want, got)
+		}
+	}
+}

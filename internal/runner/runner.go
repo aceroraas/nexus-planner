@@ -195,6 +195,12 @@ func (r *Runner) execute(ctx context.Context, runID string) {
 		_ = r.store.FinishRun(ctx, runID, planner.RunFailed, "project: "+err.Error())
 		return
 	}
+	var task *planner.Task
+	if run.TaskID != nil && strings.TrimSpace(*run.TaskID) != "" {
+		if t, err := r.store.GetTask(ctx, *run.TaskID); err == nil {
+			task = &t
+		}
+	}
 
 	run.Status = planner.RunRunning
 	if err := r.store.UpdateRun(ctx, run); err != nil {
@@ -300,7 +306,7 @@ func (r *Runner) execute(ctx context.Context, runID string) {
 			failure = rs.Title + ": " + secErr.Error()
 			break
 		}
-		prompt := composePrompt(plan, project, *rs, i, len(run.Steps), lastOutput, notes)
+		prompt := composePrompt(plan, project, *rs, i, len(run.Steps), lastOutput, notes, task)
 		promptCtx, promptCancel := context.WithTimeout(ctx, 2*time.Minute)
 		perr := r.oc.Prompt(promptCtx, session.ID, prompt, rs.Skills, files)
 		promptCancel()
@@ -547,13 +553,22 @@ func (r *Runner) materializeSecrets(ctx context.Context, projectID, runID, stepI
 	return files, notes, func() { _ = os.RemoveAll(dir) }, nil
 }
 
-func composePrompt(plan planner.Plan, project planner.Project, step planner.RunStep, index, total int, previous string, secretNotes []string) string {
+func composePrompt(plan planner.Plan, project planner.Project, step planner.RunStep, index, total int, previous string, secretNotes []string, task *planner.Task) string {
 	var b strings.Builder
 	b.WriteString("Eres un paso de un plan ejecutado por Nexus Planner sobre opencode.\n")
 	b.WriteString(fmt.Sprintf("Proyecto: %s (%s)\n", project.Name, project.Path))
 	b.WriteString(fmt.Sprintf("Plan: %s\n", plan.Name))
 	if strings.TrimSpace(plan.Description) != "" {
 		b.WriteString("Objetivo del plan: " + plan.Description + "\n")
+	}
+	if task != nil {
+		b.WriteString("Tarea solicitada: " + task.Title + "\n")
+		if strings.TrimSpace(task.Description) != "" {
+			b.WriteString("Detalle de la tarea (manda sobre el plan genérico):\n")
+			b.WriteString(truncate(strings.TrimSpace(task.Description), 8000))
+			b.WriteString("\n")
+		}
+		b.WriteString("Si el detalle de la tarea y el plan difieren, priorizá el detalle de la tarea y usá el plan como procedimiento.\n")
 	}
 	b.WriteString(fmt.Sprintf("Paso %d de %d", index+1, total))
 	if step.Stage != "" {

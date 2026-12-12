@@ -466,6 +466,27 @@ Implementado:
 
 Pendiente: cron, polling, llamada API y eventos.
 
+### Tareas con plan y detalle
+
+Cuando una tarea tiene plan, el run usa los pasos del plan como procedimiento,
+pero ahora envía también el **título y el detalle de la tarea** como contexto a
+cada paso. Si el detalle pide algo distinto o más específico que el plan, el
+agente prioriza el detalle y usa el plan como guía. El título del run pasa a ser
+el título de la tarea.
+
+Si el detalle no encaja con el plan, conviene editar el plan o pedirle al
+asistente que lo actualice antes de ejecutar.
+
+### Métricas y sesiones
+
+- Las métricas de un run incluyen los intentos anteriores de los pasos
+  reintentados: tokens de entrada, salida y costo.
+- Al reintentar, las sesiones viejas de los pasos reseteados se borran de
+  opencode. Sus tokens/costo quedan contabilizados en el run.
+- Al borrar un run, tarea, plan o proyecto se borran las sesiones de opencode
+  asociadas, incluidas las de intentos anteriores que hayan quedado
+  registradas.
+
 ### Tareas repetitivas y directas
 
 - **Repetir** en una tarea: ejecuta su plan o instrucción cada intervalo.

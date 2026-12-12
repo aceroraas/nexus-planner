@@ -757,6 +757,9 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 		runIDs = append(runIDs, ids...)
 	}
 	s.deleteSessions(r.Context(), runIDs)
+	if sessionID, err := s.store.AssistantSession(r.Context(), r.PathValue("id")); err == nil && sessionID != "" {
+		s.deleteSessionIDs(r.Context(), []string{sessionID})
+	}
 	_ = s.store.DeleteSecretsForProject(r.Context(), r.PathValue("id"))
 	if err := s.store.DeleteProject(r.Context(), r.PathValue("id")); err != nil {
 		s.fail(w, err)
@@ -1549,7 +1552,7 @@ func (s *Server) deleteRuns(w http.ResponseWriter, r *http.Request) {
 // deleteSessions removes the opencode sessions a set of runs opened. A missing
 // session is fine: the goal is that no orphan session survives the run row.
 func (s *Server) deleteSessions(ctx context.Context, runIDs []string) {
-	if s.oc == nil || s.oc.Client() == nil || len(runIDs) == 0 {
+	if len(runIDs) == 0 {
 		return
 	}
 	sessions, err := s.store.SessionIDsForRuns(ctx, runIDs)
@@ -1557,7 +1560,14 @@ func (s *Server) deleteSessions(ctx context.Context, runIDs []string) {
 		s.logger.Warn("runs.sessions", "err", err)
 		return
 	}
-	for _, id := range sessions {
+	s.deleteSessionIDs(ctx, sessions)
+}
+
+func (s *Server) deleteSessionIDs(ctx context.Context, ids []string) {
+	if s.oc == nil || s.oc.Client() == nil {
+		return
+	}
+	for _, id := range ids {
 		callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		_ = s.oc.Client().DeleteSession(callCtx, id)
 		cancel()
@@ -1866,11 +1876,12 @@ func (s *Server) retryRun(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	run, startAt, err := s.store.RetryRunFrom(r.Context(), id, strings.TrimSpace(in.StepID))
+	run, startAt, oldSessions, err := s.store.RetryRunFrom(r.Context(), id, strings.TrimSpace(in.StepID))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "no se puede reintentar", err.Error())
 		return
 	}
+	s.deleteSessionIDs(r.Context(), oldSessions)
 	s.runner.StartAt(context.Background(), run.ID, startAt)
 	writeJSON(w, http.StatusOK, run)
 }

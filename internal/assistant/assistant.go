@@ -351,6 +351,11 @@ func (s *Service) execute(ctx context.Context, project planner.Project, a action
 		if a.Priority != 0 {
 			task.Priority = a.Priority
 		}
+		if strings.TrimSpace(a.PlanID) != "" {
+			planID := strings.TrimSpace(a.PlanID)
+			task.PlanID = &planID
+			task.Mode = planner.TaskModePlan
+		}
 		if _, err := s.store.UpdateTask(ctx, task); err != nil {
 			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
 		}
@@ -381,9 +386,17 @@ func (s *Service) execute(ctx context.Context, project planner.Project, a action
 		if runID == "" {
 			return ActionResult{Type: a.Action, OK: false, Detail: "falta run_id"}
 		}
-		run, startAt, err := s.store.RetryRunFrom(ctx, runID, strings.TrimSpace(a.StepID))
+		run, startAt, oldSessions, err := s.store.RetryRunFrom(ctx, runID, strings.TrimSpace(a.StepID))
 		if err != nil {
 			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		for _, sessionID := range oldSessions {
+			if s.client == nil {
+				break
+			}
+			callCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			_ = s.client.DeleteSession(callCtx, sessionID)
+			cancel()
 		}
 		s.runner.StartAt(context.Background(), run.ID, startAt)
 		return ActionResult{Type: a.Action, OK: true, Detail: fmt.Sprintf("Run reintentado desde el paso %d", startAt+1), RunID: run.ID}
@@ -1092,12 +1105,13 @@ func (s *Service) globalContext(ctx context.Context) string {
 		FailedStepErr string `json:"failed_step_error,omitempty"`
 	}
 	type taskView struct {
-		ID     string `json:"id"`
-		Title  string `json:"title"`
-		Status string `json:"status"`
-		Mode   string `json:"mode"`
-		PlanID string `json:"plan_id,omitempty"`
-		Repeat int    `json:"repeat_seconds,omitempty"`
+		ID          string `json:"id"`
+		Title       string `json:"title"`
+		Description string `json:"description,omitempty"`
+		Status      string `json:"status"`
+		Mode        string `json:"mode"`
+		PlanID      string `json:"plan_id,omitempty"`
+		Repeat      int    `json:"repeat_seconds,omitempty"`
 	}
 	type runView struct {
 		ID            string `json:"id"`
@@ -1152,7 +1166,7 @@ func (s *Service) globalContext(ctx context.Context) string {
 				if j >= 20 {
 					break
 				}
-				tv := taskView{ID: task.ID, Title: task.Title, Status: task.Status, Mode: task.Mode, Repeat: task.RepeatSeconds}
+				tv := taskView{ID: task.ID, Title: task.Title, Description: truncateText(task.Description, 2000), Status: task.Status, Mode: task.Mode, Repeat: task.RepeatSeconds}
 				if task.PlanID != nil {
 					tv.PlanID = *task.PlanID
 				}

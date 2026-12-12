@@ -162,20 +162,26 @@ func TestRetryRunFromResetsOnlyTheChosenTail(t *testing.T) {
 	steps[0].Output = "hecho"
 	steps[1].Status = StepFailed
 	steps[1].Error = "boom"
+	steps[1].InputTokens = 100
+	steps[1].OutputTokens = 50
+	steps[1].CostUSD = 0.12
+	steps[1].SessionID = "ses-old"
 	steps[2].Status = StepPending
+	steps[2].SessionID = "ses-pending"
 	for _, step := range steps {
 		if err := store.UpdateRunStep(ctx, step); err != nil {
 			t.Fatalf("update step: %v", err)
 		}
 	}
 
-	retried, start, err := store.RetryRunFrom(ctx, run.ID, "")
+	retried, start, oldSessions, err := store.RetryRunFrom(ctx, run.ID, "")
 	if err != nil {
 		t.Fatalf("retry: %v", err)
 	}
 	if start != 1 {
 		t.Fatalf("start = %d, quiero 1", start)
 	}
+	_ = oldSessions
 	if retried.Status != RunQueued {
 		t.Fatalf("status = %q, quiero %q", retried.Status, RunQueued)
 	}
@@ -189,4 +195,35 @@ func TestRetryRunFromResetsOnlyTheChosenTail(t *testing.T) {
 		t.Fatalf("step 2 not reset: %+v", retried.Steps[2])
 	}
 
+}
+
+func contains(items []string, want string) bool {
+	for _, item := range items {
+		if item == want {
+			return true
+		}
+	}
+	return false
+}
+
+func TestCreateRunUsesTaskTitle(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer store.Close()
+	project, _ := store.CreateProject(ctx, Project{Name: "Demo", Path: "/tmp/demo"})
+	plan, _ := store.CreatePlan(ctx, Plan{
+		ProjectID: project.ID, Name: "Plan genérico", Enabled: true,
+		Steps: []Step{{Title: "Uno", Prompt: "uno"}},
+	})
+	task, _ := store.CreateTask(ctx, Task{ProjectID: project.ID, Title: "Conector específico", Status: TaskTodo, PlanID: &plan.ID})
+	run, err := store.CreateRun(ctx, plan.ID, task.ID, "task")
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if run.Title != "Conector específico" {
+		t.Fatalf("title = %q", run.Title)
+	}
 }
