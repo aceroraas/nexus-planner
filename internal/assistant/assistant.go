@@ -23,6 +23,9 @@ import (
 
 type Runner interface {
 	Start(ctx context.Context, runID string)
+	StartAt(ctx context.Context, runID string, startAt int)
+	Cancel(runID string)
+	Approve(runID, stepID string, approved bool) bool
 }
 
 // Version is the Nexus Planner version the assistant knows about.
@@ -153,6 +156,8 @@ type action struct {
 	Priority     int            `json:"priority"`
 	PlanID       string         `json:"plan_id"`
 	TaskID       string         `json:"task_id"`
+	RunID        string         `json:"run_id"`
+	StepID       string         `json:"step_id"`
 	Name         string         `json:"name"`
 	Model        string         `json:"model"`
 	Effort       string         `json:"effort"`
@@ -266,9 +271,15 @@ func (s *Service) prompt(ctx context.Context, project planner.Project, text stri
 	b.Write(contextJSON)
 	b.WriteString("\n\nAcciones disponibles. Para ejecutar una, incluí un bloque EXACTO:\n")
 	b.WriteString(`<nexus-action>{"action":"create_task","title":"...","description":"...","status":"todo","priority":1,"plan_id":""}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"run_task","task_id":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"create_plan","name":"...","description":"...","model":"provider/model","effort":"high","steps":[{"stage":"...","title":"...","prompt":"...","model":"","effort":"","skills":[],"approval":false}]}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"update_plan","plan_id":"...","name":"...","description":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"run_plan","plan_id":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"retry_run","project_id":"...","run_id":"...","step_id":""}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"cancel_run","project_id":"...","run_id":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"approve_step","project_id":"...","run_id":"...","step_id":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"reject_step","project_id":"...","run_id":"...","step_id":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"update_task","project_id":"...","task_id":"...","status":"done","priority":0,"title":"...","description":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"create_skill","name":"...","description":"...","instructions":"..."}</nexus-action>` + "\n\n")
 	b.WriteString("Reglas: create_plan usa el proyecto actual. Los pasos deben ser instrucciones concretas. ")
 	b.WriteString("Si un paso es un gate de aprobación humana, poné \"approval\": true. ")
@@ -322,6 +333,81 @@ func (s *Service) execute(ctx context.Context, project planner.Project, a action
 			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
 		}
 		return ActionResult{Type: a.Action, OK: true, Detail: "Tarea creada: " + task.Title, TaskID: task.ID}
+
+	case "update_task":
+		task, err := s.store.GetTask(ctx, a.TaskID)
+		if err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		if strings.TrimSpace(a.Title) != "" {
+			task.Title = strings.TrimSpace(a.Title)
+		}
+		if strings.TrimSpace(a.Description) != "" {
+			task.Description = strings.TrimSpace(a.Description)
+		}
+		if strings.TrimSpace(a.Status) != "" {
+			task.Status = strings.TrimSpace(a.Status)
+		}
+		if a.Priority != 0 {
+			task.Priority = a.Priority
+		}
+		if _, err := s.store.UpdateTask(ctx, task); err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		return ActionResult{Type: a.Action, OK: true, Detail: "Tarea actualizada: " + task.Title, TaskID: task.ID}
+
+	case "run_task":
+		task, err := s.store.GetTask(ctx, a.TaskID)
+		if err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		if task.PlanID != nil && strings.TrimSpace(*task.PlanID) != "" && task.Mode != planner.TaskModeDirect {
+			run, err := s.store.CreateRun(ctx, *task.PlanID, task.ID, "assistant")
+			if err != nil {
+				return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+			}
+			s.runner.Start(context.Background(), run.ID)
+			return ActionResult{Type: a.Action, OK: true, Detail: "Tarea ejecutada: " + task.Title, TaskID: task.ID, RunID: run.ID, PlanID: *task.PlanID}
+		}
+		run, err := s.store.CreateDirectRun(ctx, task.ProjectID, task.ID, task.Title, task.DirectPrompt, task.Directory, task.Model, task.Effort, task.Skills, task.Secrets)
+		if err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		s.runner.Start(context.Background(), run.ID)
+		return ActionResult{Type: a.Action, OK: true, Detail: "Tarea directa ejecutada: " + task.Title, TaskID: task.ID, RunID: run.ID}
+
+	case "retry_run":
+		runID := strings.TrimSpace(a.RunID)
+		if runID == "" {
+			return ActionResult{Type: a.Action, OK: false, Detail: "falta run_id"}
+		}
+		run, startAt, err := s.store.RetryRunFrom(ctx, runID, strings.TrimSpace(a.StepID))
+		if err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		s.runner.StartAt(context.Background(), run.ID, startAt)
+		return ActionResult{Type: a.Action, OK: true, Detail: fmt.Sprintf("Run reintentado desde el paso %d", startAt+1), RunID: run.ID}
+
+	case "cancel_run":
+		if strings.TrimSpace(a.RunID) == "" {
+			return ActionResult{Type: a.Action, OK: false, Detail: "falta run_id"}
+		}
+		s.runner.Cancel(strings.TrimSpace(a.RunID))
+		return ActionResult{Type: a.Action, OK: true, Detail: "Run cancelado", RunID: strings.TrimSpace(a.RunID)}
+
+	case "approve_step", "reject_step":
+		if strings.TrimSpace(a.RunID) == "" || strings.TrimSpace(a.StepID) == "" {
+			return ActionResult{Type: a.Action, OK: false, Detail: "faltan run_id y step_id"}
+		}
+		approved := a.Action == "approve_step"
+		if !s.runner.Approve(strings.TrimSpace(a.RunID), strings.TrimSpace(a.StepID), approved) {
+			return ActionResult{Type: a.Action, OK: false, Detail: "no hay una aprobación pendiente con esos IDs"}
+		}
+		label := "Paso aprobado"
+		if !approved {
+			label = "Paso rechazado"
+		}
+		return ActionResult{Type: a.Action, OK: true, Detail: label, RunID: strings.TrimSpace(a.RunID)}
 
 	case "create_plan":
 		name := strings.TrimSpace(a.Name)
@@ -472,6 +558,7 @@ func (s *Service) systemContext(ctx context.Context) string {
 	var info opencode.Info
 	var projects int
 	var models int
+	var modelList []string
 	var latest, mcps string
 	if s.client != nil {
 		if v, err := s.client.Info(ctx); err == nil {
@@ -482,6 +569,12 @@ func (s *Service) systemContext(ctx context.Context) string {
 		}
 		if list, err := s.client.Models(ctx); err == nil {
 			models = len(list)
+			for i, m := range list {
+				if i >= 20 {
+					break
+				}
+				modelList = append(modelList, m.ProviderID+"/"+m.ID)
+			}
 		}
 		if list, err := s.client.MCPs(ctx, cwd); err == nil {
 			var names []string
@@ -520,15 +613,24 @@ func (s *Service) systemContext(ctx context.Context) string {
 	if effort == "" {
 		effort = "default"
 	}
+	modelLine := fmt.Sprintf("%d modelos en el catálogo", models)
+	if len(modelList) > 0 {
+		modelLine += ": " + strings.Join(modelList, ", ")
+	}
+	if models == 0 {
+		modelLine = "catálogo no disponible en este turno; usá el modelo del asistente " + model
+	}
 	return fmt.Sprintf(`Contexto de Nexus y de la máquina:
 - Nexus Planner v%s: proyectos, tareas, planes por etapas/pasos, runs, modelos/efforts de opencode, skills, secretos cifrados, tareas recurrentes/directas, aprobaciones, análisis por run y Telegram.
-- Acciones que podés emitir: create_task, create_plan, update_plan, run_plan, create_skill. Usá <nexus-action> JSON.
-- opencode: %s · %s · %d proyectos conocidos · %d modelos en el catálogo. Última versión publicada: %s. Documentación y capacidades: https://opencode.ai/docs/.
+- Acciones que podés emitir: update_task, create_task, run_task, create_plan, update_plan, run_plan, retry_run, cancel_run, approve_step, reject_step, create_skill. Usá <nexus-action> JSON.
+- Para reactivar un run fallido usá retry_run con run_id y step_id del contexto; no crees un run nuevo desde el paso 1.
+- Si el plan no tiene modelo, actualizalo con update_plan usando el modelo del asistente antes de run_plan o retry_run.
+- opencode: %s · %s · %d proyectos conocidos · %s. Última versión publicada: %s. Documentación y capacidades: https://opencode.ai/docs/.
 - Modelo del asistente: %s · esfuerzo %s.
 - Máquina: %s/%s · host %s · usuario/home %s · cwd %s · %d CPUs · Go %s.
 - MCP de opencode en este proyecto: %s.
 - opencode expone sesiones, tools, MCP, skills, permisos, automations, voz, mobile y API. Nexus no reimplementa eso; lo orquesta.`,
-		Version, info.Version, info.URLs, projects, models, latest, model, effort,
+		Version, info.Version, info.URLs, projects, modelLine, latest, model, effort,
 		runtime.GOOS, runtime.GOARCH, host, user, cwd, runtime.NumCPU(), runtime.Version(), mcps)
 }
 
@@ -915,9 +1017,15 @@ func globalPromptText(system, global string, page *PageContext, text string) str
 	}
 	b.WriteString("\n\nAcciones (siempre con project_id cuando corresponda):\n")
 	b.WriteString(`<nexus-action>{"action":"create_task","project_id":"...","title":"...","description":"...","status":"todo","priority":1,"plan_id":""}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"run_task","project_id":"...","task_id":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"create_plan","project_id":"...","name":"...","description":"...","model":"provider/model","effort":"high","steps":[{"stage":"...","title":"...","prompt":"...","model":"","effort":"","skills":[],"approval":false}]}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"update_plan","project_id":"...","plan_id":"...","name":"...","description":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"run_plan","project_id":"...","plan_id":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"retry_run","project_id":"...","run_id":"...","step_id":""}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"cancel_run","project_id":"...","run_id":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"approve_step","project_id":"...","run_id":"...","step_id":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"reject_step","project_id":"...","run_id":"...","step_id":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"update_task","project_id":"...","task_id":"...","status":"done","priority":0,"title":"...","description":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"create_skill","project_id":"...","name":"...","description":"...","instructions":"..."}</nexus-action>` + "\n")
 	b.WriteString("Si un paso es un gate de aprobación humana, poné \"approval\": true.\n")
 	b.WriteString("\nMensaje de la persona:\n" + text)
@@ -972,10 +1080,16 @@ func truncateText(s string, max int) string {
 func (s *Service) globalContext(ctx context.Context) string {
 	projects, _ := s.store.ListProjects(ctx)
 	type planView struct {
-		ID     string `json:"id"`
-		Name   string `json:"name"`
-		Steps  int    `json:"steps"`
-		Status string `json:"last_status,omitempty"`
+		ID            string `json:"id"`
+		Name          string `json:"name"`
+		Steps         int    `json:"steps"`
+		Status        string `json:"last_status,omitempty"`
+		RunID         string `json:"run_id,omitempty"`
+		RunStatus     string `json:"run_status,omitempty"`
+		RunError      string `json:"run_error,omitempty"`
+		FailedStepID  string `json:"failed_step_id,omitempty"`
+		FailedStep    string `json:"failed_step,omitempty"`
+		FailedStepErr string `json:"failed_step_error,omitempty"`
 	}
 	type taskView struct {
 		ID     string `json:"id"`
@@ -985,6 +1099,16 @@ func (s *Service) globalContext(ctx context.Context) string {
 		PlanID string `json:"plan_id,omitempty"`
 		Repeat int    `json:"repeat_seconds,omitempty"`
 	}
+	type runView struct {
+		ID            string `json:"id"`
+		PlanID        string `json:"plan_id"`
+		Title         string `json:"title"`
+		Status        string `json:"status"`
+		Error         string `json:"error,omitempty"`
+		FailedStepID  string `json:"failed_step_id,omitempty"`
+		FailedStep    string `json:"failed_step,omitempty"`
+		FailedStepErr string `json:"failed_step_error,omitempty"`
+	}
 	type projectView struct {
 		ID          string     `json:"id"`
 		Name        string     `json:"name"`
@@ -992,6 +1116,7 @@ func (s *Service) globalContext(ctx context.Context) string {
 		Description string     `json:"description,omitempty"`
 		Plans       []planView `json:"plans"`
 		Tasks       []taskView `json:"tasks"`
+		Runs        []runView  `json:"runs,omitempty"`
 	}
 	out := make([]projectView, 0, len(projects))
 	for i, p := range projects {
@@ -1004,7 +1129,22 @@ func (s *Service) globalContext(ctx context.Context) string {
 				if j >= 20 {
 					break
 				}
-				pv.Plans = append(pv.Plans, planView{ID: plan.ID, Name: plan.Name, Steps: len(plan.Steps), Status: plan.LastRunStatus})
+				view := planView{ID: plan.ID, Name: plan.Name, Steps: len(plan.Steps), Status: plan.LastRunStatus, RunID: plan.LastRunID, RunStatus: plan.LastRunStatus}
+				if plan.LastRunID != "" && (plan.LastRunStatus == planner.RunFailed || plan.LastRunStatus == planner.RunCanceled || plan.LastRunStatus == planner.RunRunning || plan.LastRunStatus == planner.RunWaiting) {
+					if run, err := s.store.GetRun(ctx, plan.LastRunID); err == nil {
+						view.RunStatus = run.Status
+						view.RunError = run.Error
+						for _, step := range run.Steps {
+							if step.Status == planner.StepFailed {
+								view.FailedStepID = step.ID
+								view.FailedStep = step.Title
+								view.FailedStepErr = step.Error
+								break
+							}
+						}
+					}
+				}
+				pv.Plans = append(pv.Plans, view)
 			}
 		}
 		if tasks, err := s.store.ListTasks(ctx, p.ID); err == nil {
@@ -1017,6 +1157,22 @@ func (s *Service) globalContext(ctx context.Context) string {
 					tv.PlanID = *task.PlanID
 				}
 				pv.Tasks = append(pv.Tasks, tv)
+			}
+		}
+		if i < 10 {
+			if runs, err := s.store.ListRuns(ctx, p.ID, 3); err == nil {
+				for _, run := range runs {
+					rv := runView{ID: run.ID, PlanID: run.PlanID, Title: run.Title, Status: run.Status, Error: run.Error}
+					for _, step := range run.Steps {
+						if step.Status == planner.StepFailed {
+							rv.FailedStepID = step.ID
+							rv.FailedStep = step.Title
+							rv.FailedStepErr = step.Error
+							break
+						}
+					}
+					pv.Runs = append(pv.Runs, rv)
+				}
 			}
 		}
 		out = append(out, pv)
@@ -1047,6 +1203,13 @@ func (s *Service) runGlobalActions(ctx context.Context, raw string) []ActionResu
 		if projectID == "" && a.TaskID != "" {
 			if task, err := s.store.GetTask(ctx, a.TaskID); err == nil {
 				projectID = task.ProjectID
+			}
+		}
+		if projectID == "" && a.RunID != "" {
+			if run, err := s.store.GetRun(ctx, a.RunID); err == nil {
+				if plan, err := s.store.GetPlan(ctx, run.PlanID); err == nil {
+					projectID = plan.ProjectID
+				}
 			}
 		}
 		if projectID == "" {

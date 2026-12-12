@@ -393,6 +393,21 @@ segundo plano.
 Navegar, recargar o cerrar la pestaña no corta el turno. Un reinicio del daemon
 (`systemctl --user restart nexusd`) sí corta el turno en curso.
 
+El asistente conoce el estado de los proyectos, planes, tareas, los últimos
+runs de cada proyecto, el error y el paso fallido. También ve el catálogo de
+modelos cuando opencode lo expone. Puede actuar sobre Nexus:
+
+- `run_plan` — lanzar un plan.
+- `retry_run` — reintentar un run desde el paso fallido, sin empezar de cero.
+- `cancel_run` — cancelar un run.
+- `approve_step` / `reject_step` — resolver una aprobación humana.
+- `run_task` — ejecutar una tarea existente.
+- `update_task` — cambiar estado, prioridad, título o descripción.
+- `create_task`, `create_plan`, `update_plan`, `create_skill`.
+
+Si el plan no tiene modelo, puede actualizarlo con `update_plan` usando el
+modelo del asistente antes de ejecutar o reintentar.
+
 ### Alertas de avance
 
 En Proyecto → **Alertas** podés activar **Avisar el avance de cada paso**. El

@@ -1,10 +1,14 @@
 package assistant
 
 import (
+	"context"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"nexus/internal/planner"
 )
 
 func TestPageContextPromptIncludesAllowlistedFields(t *testing.T) {
@@ -171,4 +175,86 @@ func jsonObjectFromPrompt(t *testing.T, prompt string) string {
 	}
 	t.Fatalf("no encontré un objeto JSON en el prompt:\n%s", prompt)
 	return ""
+}
+
+type fakeRunner struct {
+	runID     string
+	startAt   int
+	cancelled string
+}
+
+func (f *fakeRunner) Start(context.Context, string) {}
+func (f *fakeRunner) StartAt(_ context.Context, runID string, startAt int) {
+	f.runID, f.startAt = runID, startAt
+}
+func (f *fakeRunner) Cancel(runID string)               { f.cancelled = runID }
+func (f *fakeRunner) Approve(string, string, bool) bool { return false }
+
+func TestRetryRunActionStartsAtFailedStep(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer store.Close()
+	project, _ := store.CreateProject(ctx, planner.Project{Name: "Demo", Path: "/tmp/demo"})
+	plan, _ := store.CreatePlan(ctx, planner.Plan{
+		ProjectID: project.ID, Name: "Plan", Enabled: true,
+		Steps: []planner.Step{
+			{Title: "Uno", Prompt: "uno"},
+			{Title: "Dos", Prompt: "dos"},
+		},
+	})
+	run, _ := store.CreateRun(ctx, plan.ID, "", "manual")
+	run.Status = planner.RunFailed
+	_ = store.UpdateRun(ctx, run)
+	steps, _ := store.ListRunSteps(ctx, run.ID)
+	steps[0].Status = planner.StepCompleted
+	steps[1].Status = planner.StepFailed
+	steps[1].Error = "boom"
+	for _, step := range steps {
+		_ = store.UpdateRunStep(ctx, step)
+	}
+
+	fake := &fakeRunner{}
+	svc := New(store, nil, fake, nil)
+	result := svc.execute(ctx, project, action{Action: "retry_run", RunID: run.ID, StepID: steps[1].ID})
+	if !result.OK {
+		t.Fatalf("result = %+v", result)
+	}
+	if fake.runID != run.ID || fake.startAt != 1 {
+		t.Fatalf("runner = %+v", fake)
+	}
+	updated, _ := store.GetRun(ctx, run.ID)
+	if updated.Status != planner.RunQueued {
+		t.Fatalf("status = %q", updated.Status)
+	}
+}
+
+func TestGlobalContextIncludesFailedRunDetails(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer store.Close()
+	project, _ := store.CreateProject(ctx, planner.Project{Name: "nexus", Path: "/tmp/nexus"})
+	plan, _ := store.CreatePlan(ctx, planner.Plan{
+		ProjectID: project.ID, Name: "Fix bugs UI", Enabled: true,
+		Steps: []planner.Step{{Title: "UI", Prompt: "arreglar"}},
+	})
+	run, _ := store.CreateRun(ctx, plan.ID, "", "manual")
+	steps, _ := store.ListRunSteps(ctx, run.ID)
+	steps[0].Status = planner.StepFailed
+	steps[0].Error = "boom de UI"
+	_ = store.UpdateRunStep(ctx, steps[0])
+	_ = store.FinishRun(ctx, run.ID, planner.RunFailed, "falló la UI")
+
+	svc := New(store, nil, &fakeRunner{}, nil)
+	got := svc.globalContext(ctx)
+	for _, want := range []string{run.ID, "Fix bugs UI", "run_error", "failed_step", "boom de UI"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("globalContext no contiene %q: %s", want, got)
+		}
+	}
 }

@@ -222,7 +222,10 @@ Documentación completa: [`docs/como-arrancar.md`](docs/como-arrancar.md).
 - Un solo modelo global para el asistente y Telegram.
 - Filtros por capacidad: audio e imagen.
 - Adjuntos desde el chat (data URL) y Markdown renderizado.
-- Conoce Nexus, opencode, la versión actual, la última publicada y la máquina.
+- Conoce Nexus, opencode, la versión actual, la última publicada, la máquina,
+  los últimos runs y el paso que falló.
+- Puede reintentar un run desde el paso fallido, cancelarlo, aprobar/rechazar
+  pasos, ejecutar tareas y actualizarlas, además de crear planes y skills.
 - Los turnos corren en segundo plano: navegar o recargar no los corta.
 - Aviso en la app al terminar y mensaje por Telegram si la ventana no está
   visible/enfocada.
