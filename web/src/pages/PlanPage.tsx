@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useBlocker, useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowDown,
   ArrowLeft,
@@ -10,16 +10,14 @@ import {
   Trash,
 } from '@phosphor-icons/react'
 import { api } from '../api'
+import { friendlyError, isAbortError, isNotFound } from '../errors'
 import type { ModelInfo, Plan, SecretMeta, SkillInfo, Step } from '../types'
 import { Track } from '../components/Track'
 import { EmptyState, ErrorBox, Spinner, StatusPill } from '../components/Ui'
 import { SkillPicker } from '../components/SkillPicker'
 import { SecretPicker } from '../components/SecretPicker'
 import { ModelPicker } from '../components/ModelPicker'
-
-function modelOptions(models: ModelInfo[]) {
-  return models.map((m) => ({ value: `${m.provider_id}/${m.id}`, label: `${m.name} · ${m.provider_id}` }))
-}
+import { stepsLabel } from '../text'
 
 function variantsFor(models: ModelInfo[], value: string): string[] {
   const found = models.find((m) => `${m.provider_id}/${m.id}` === value)
@@ -35,7 +33,8 @@ function planRunLabel(status: string): string {
   switch (status) {
     case 'queued': return 'En cola'
     case 'running': return 'Ejecutando'
-    case 'completed': return 'Hecho'
+    case 'waiting_approval': return 'Esperando aprobación'
+    case 'completed': return 'Completado'
     case 'failed': return 'Falló'
     case 'canceled': return 'Cancelado'
     default: return 'Sin ejecutar'
@@ -73,12 +72,35 @@ export function PlanPage() {
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [dirty, setDirty] = useState(false)
+  const dirtyRef = useRef(false)
+  const markDirty = (value = true) => {
+    dirtyRef.current = value
+    setDirty(value)
+  }
   const [error, setError] = useState<string | null>(null)
+  const [catalogError, setCatalogError] = useState<string | null>(null)
+  const [notFound, setNotFound] = useState(false)
+  const [reloadNonce, setReloadNonce] = useState(0)
+  const startingRef = useRef(false)
 
   useEffect(() => {
+    const controller = new AbortController()
+    setLoading(true)
+    setError(null)
+    setCatalogError(null)
+    setNotFound(false)
+    setPlan(null)
+    setSteps([])
+    setSelected('')
+    setName('')
+    setDescription('')
+    setModel('')
+    setEffort('')
+    markDirty(false)
     void (async () => {
       try {
-        const p = await api.plan(id)
+        const p = await api.plan(id, controller.signal)
+        if (controller.signal.aborted) return
         setPlan(p)
         setName(p.name)
         setDescription(p.description)
@@ -86,26 +108,71 @@ export function PlanPage() {
         setEffort(p.effort ?? '')
         setSteps(p.steps)
         setSelected(p.steps[0]?.id ?? '')
-        void api.skills(p.project_id).then((r) => setSkills(r.data)).catch(() => undefined)
-        void api.secrets(p.project_id).then((r) => setSecretCatalog(r.data)).catch(() => undefined)
+        const [skillsResult, secretsResult] = await Promise.allSettled([
+          api.skills(p.project_id, controller.signal),
+          api.secrets(p.project_id, controller.signal),
+        ])
+        if (controller.signal.aborted) return
+        const failures: string[] = []
+        if (skillsResult.status === 'fulfilled') setSkills(skillsResult.value.data)
+        else if (!isAbortError(skillsResult.reason)) failures.push(friendlyError(skillsResult.reason))
+        if (secretsResult.status === 'fulfilled') setSecretCatalog(secretsResult.value.data)
+        else if (!isAbortError(secretsResult.reason)) failures.push(friendlyError(secretsResult.reason))
+        setCatalogError(failures[0] ?? null)
       } catch (err) {
-        setError((err as Error).message)
+        if (isAbortError(err)) return
+        setError(isNotFound(err) ? 'Este plan no existe o fue borrado.' : friendlyError(err))
+        setNotFound(isNotFound(err))
       } finally {
-        setLoading(false)
+        if (!controller.signal.aborted) setLoading(false)
       }
     })()
-  }, [id])
+    return () => controller.abort()
+  }, [id, reloadNonce])
 
   useEffect(() => {
-    void api.models().then((r) => setModels(r.data)).catch(() => undefined)
+    const controller = new AbortController()
+    void api.models(controller.signal)
+      .then((r) => setModels(r.data))
+      .catch((err) => {
+        if (!isAbortError(err)) setCatalogError((prev) => prev ?? friendlyError(err))
+      })
+    return () => controller.abort()
   }, [])
 
   const current = useMemo(() => steps.find((step) => step.id === selected) ?? steps[0], [steps, selected])
 
+  const blocker = useBlocker(
+    useCallback(
+      ({ currentLocation, nextLocation }: { currentLocation: { pathname: string }; nextLocation: { pathname: string } }) =>
+        dirtyRef.current && currentLocation.pathname !== nextLocation.pathname,
+      [],
+    ),
+  )
+
+  useEffect(() => {
+    if (blocker.state !== 'blocked') return
+    if (window.confirm('Tenés cambios sin guardar en el plan. ¿Salir igual y descartarlos?')) {
+      blocker.proceed()
+    } else {
+      blocker.reset()
+    }
+  }, [blocker.state])
+
+  useEffect(() => {
+    if (!dirty) return
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [dirty])
+
   const updateStep = (patch: Partial<Step>) => {
     if (!current) return
     setSteps((prev) => prev.map((step) => (step.id === current.id ? { ...step, ...patch } : step)))
-    setDirty(true)
+    markDirty()
   }
 
   const addStep = () => {
@@ -115,14 +182,14 @@ export function PlanPage() {
     step.id = `new-${crypto.randomUUID()}`
     setSteps((prev) => [...prev, step])
     setSelected(step.id)
-    setDirty(true)
+    markDirty()
   }
 
   const removeStep = (step: Step) => {
     if (!window.confirm(`¿Quitar el paso «${step.title}»?`)) return
     setSteps((prev) => prev.filter((item) => item.id !== step.id))
     setSelected((prev) => (prev === step.id ? '' : prev))
-    setDirty(true)
+    markDirty()
   }
 
   const move = (index: number, delta: number) => {
@@ -134,11 +201,12 @@ export function PlanPage() {
       next.splice(target, 0, item)
       return next
     })
-    setDirty(true)
+    markDirty()
   }
 
   const save = async (): Promise<Plan | null> => {
-    if (!plan) return null
+    if (!plan || busy) return null
+    const selectedIndex = steps.findIndex((step) => step.id === selected)
     setBusy(true)
     setError(null)
     try {
@@ -150,11 +218,14 @@ export function PlanPage() {
       const updated = await api.updatePlan(plan.id, { name, description, model, effort, steps: clean })
       setPlan(updated)
       setSteps(updated.steps)
-      setSelected(updated.steps[0]?.id ?? '')
-      setDirty(false)
+      // Keep the editor on the same step (by position) after saving.
+      setSelected(updated.steps[selectedIndex]?.id ?? updated.steps[0]?.id ?? '')
+      // Flip the ref before navigating: the router blocker reads it in the
+      // same tick and would otherwise ask to discard a plan we just saved.
+      markDirty(false)
       return updated
     } catch (err) {
-      setError((err as Error).message)
+      setError(friendlyError(err))
       return null
     } finally {
       setBusy(false)
@@ -162,41 +233,61 @@ export function PlanPage() {
   }
 
   const run = async () => {
-    if (dirty) {
-      const updated = await save()
-      if (!updated) return
-    }
-    if (!plan) return
+    if (busy || startingRef.current || !plan) return
+    startingRef.current = true
     try {
+      if (dirty) {
+        const updated = await save()
+        if (!updated) return
+      }
       const run = await api.runPlan(plan.id)
       navigate(`/runs/${run.id}`)
     } catch (err) {
-      setError((err as Error).message)
+      setError(friendlyError(err))
+    } finally {
+      startingRef.current = false
     }
   }
 
   if (loading) return <Spinner label="Cargando plan…" />
-  if (!plan) return <ErrorBox error={error ?? 'Plan no encontrado'} />
+  if (!plan) {
+    return (
+      <div className="page">
+        <ErrorBox error={error ?? 'Plan no encontrado'} />
+        <div className="head-actions">
+          {notFound ? (
+            <Link className="btn btn-accent" to="/">Volver al inicio</Link>
+          ) : (
+            <button className="btn btn-accent" onClick={() => setReloadNonce((n) => n + 1)}>Reintentar</button>
+          )}
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="page">
       <header className="page-head plan-head">
         <div className="plan-title-edit">
-          <button className="icon-btn" onClick={() => navigate(`/projects/${plan.project_id}`)} title="Volver">
-            <ArrowLeft size={18} />
+          <button className="icon-btn" onClick={() => navigate(`/projects/${plan.project_id}`)} title="Volver" aria-label="Volver al proyecto">
+            <ArrowLeft size={18} aria-hidden="true" />
           </button>
           <div>
-            <span className="eyebrow">Plan · {steps.length} pasos</span>
+            <span className="eyebrow">Plan · {stepsLabel(steps.length)}</span>
+            {/* The editable title is an input, so the page still needs a real
+                heading for screen-reader navigation. */}
+            <h1 className="sr-only">{name || 'Plan sin título'}</h1>
             <input
               className="title-input"
               value={name}
-              onChange={(e) => { setName(e.target.value); setDirty(true) }}
+              aria-label="Título del plan"
+              onChange={(e) => { setName(e.target.value); markDirty() }}
             />
           </div>
         </div>
         <div className="head-actions">
           {dirty && <span className="dirty-dot">sin guardar</span>}
-          <button className="btn btn-ghost" onClick={() => void save()} disabled={busy}>
+          <button className="btn btn-ghost" onClick={() => void save()} disabled={busy || !dirty}>
             <FloppyDisk size={15} /> {busy ? 'Guardando…' : 'Guardar'}
           </button>
           <button className="btn btn-accent" onClick={() => void run()} disabled={busy || steps.length === 0}>
@@ -206,11 +297,12 @@ export function PlanPage() {
       </header>
 
       <ErrorBox error={error} />
+      <ErrorBox error={catalogError} />
 
       {plan.last_run_id && (
         <Link className="run-banner" to={`/runs/${plan.last_run_id}`}>
           <span>
-            <small>Última ejecución</small>
+            <small>Último run</small>
             <strong>{planRunLabel(plan.last_run_status ?? '')}</strong>
           </span>
           <StatusPill status={plan.last_run_status ?? 'queued'} label={planRunLabel(plan.last_run_status ?? '')} />
@@ -231,13 +323,14 @@ export function PlanPage() {
             <ModelPicker
               models={models}
               value={model}
-              onChange={(next) => { setModel(next); setEffort(''); setDirty(true) }}
+              ariaLabel="Modelo predeterminado del plan"
+              onChange={(next) => { setModel(next); setEffort(''); markDirty() }}
             />
           </div>
           <label>
             Esfuerzo
-            <select value={effort} onChange={(e) => { setEffort(e.target.value); setDirty(true) }} disabled={variantsFor(models, model).length === 0}>
-              <option value="">Default</option>
+            <select value={effort} onChange={(e) => { setEffort(e.target.value); markDirty() }} disabled={variantsFor(models, model).length === 0}>
+              <option value="">Predeterminado</option>
               {variantsFor(models, model).map((v) => <option key={v} value={v}>{v}</option>)}
             </select>
           </label>
@@ -252,7 +345,7 @@ export function PlanPage() {
           </div>
         </div>
         {steps.length === 0 ? (
-          <EmptyState title="Plan vacío" hint="Agregá el primer paso: una instrucción, una carpeta y un modelo." />
+          <EmptyState title="Plan vacío" hint="Agregá el primer paso: una instrucción, un directorio y un modelo." />
         ) : (
           <Track
             items={steps.map((step, index) => ({
@@ -272,8 +365,8 @@ export function PlanPage() {
         <aside className="panel steps-panel">
           <div className="panel-head tight">
             <h2>Pasos</h2>
-            <button className="btn btn-ghost" onClick={addStep}>
-              <Plus size={15} /> Agregar
+            <button className="btn btn-ghost" onClick={addStep} aria-label="Agregar paso">
+              <Plus size={15} aria-hidden="true" /> Agregar
             </button>
           </div>
           <div className="step-list">
@@ -287,14 +380,14 @@ export function PlanPage() {
                   </span>
                 </button>
                 <div className="step-tools">
-                  <button className="icon-btn" onClick={() => move(index, -1)} disabled={index === 0} title="Subir">
-                    <ArrowUp size={14} />
+                  <button className="icon-btn" onClick={() => move(index, -1)} disabled={index === 0} title="Subir" aria-label={`Subir el paso ${step.title || index + 1}`}>
+                    <ArrowUp size={14} aria-hidden="true" />
                   </button>
-                  <button className="icon-btn" onClick={() => move(index, 1)} disabled={index === steps.length - 1} title="Bajar">
-                    <ArrowDown size={14} />
+                  <button className="icon-btn" onClick={() => move(index, 1)} disabled={index === steps.length - 1} title="Bajar" aria-label={`Bajar el paso ${step.title || index + 1}`}>
+                    <ArrowDown size={14} aria-hidden="true" />
                   </button>
-                  <button className="icon-btn danger" onClick={() => removeStep(step)} title="Quitar">
-                    <Trash size={14} />
+                  <button className="icon-btn danger" onClick={() => removeStep(step)} title="Quitar" aria-label={`Quitar el paso ${step.title || index + 1}`}>
+                    <Trash size={14} aria-hidden="true" />
                   </button>
                 </div>
               </div>
@@ -322,7 +415,8 @@ export function PlanPage() {
                     <ModelPicker
                       models={models}
                       value={current.model}
-                      placeholder={`Heredar del plan (${model ? shortModel(model) : 'default'})`}
+                      ariaLabel="Modelo del paso"
+                      placeholder={`Heredar del plan (${model ? shortModel(model) : 'predeterminado'})`}
                       onChange={(next) => updateStep({ model: next, effort: '' })}
                     />
                   </div>
@@ -333,7 +427,7 @@ export function PlanPage() {
                       onChange={(e) => updateStep({ effort: e.target.value })}
                       disabled={variantsFor(models, current.model || model).length === 0}
                     >
-                      <option value="">Heredar ({effort || 'default'})</option>
+                      <option value="">Heredar ({effort || 'predeterminado'})</option>
                       {variantsFor(models, current.model || model).map((v) => <option key={v} value={v}>{v}</option>)}
                     </select>
                   </label>
@@ -352,7 +446,7 @@ export function PlanPage() {
                   />
                 </label>
                 <label>
-                  Subcarpeta
+                  Directorio
                   <input value={current.directory} onChange={(e) => updateStep({ directory: e.target.value })} placeholder="Opcional: apps/api" />
                 </label>
                 <label className="check-row">
@@ -381,8 +475,8 @@ export function PlanPage() {
                 </div>
                 <div className="plan-objective">
                   <label>
-                    Objetivo del plan
-                    <textarea rows={3} value={description} onChange={(e) => { setDescription(e.target.value); setDirty(true) }} />
+                    Estrategia / criterios del plan
+                    <textarea rows={3} value={description} onChange={(e) => { setDescription(e.target.value); markDirty() }} placeholder="Cómo se ejecuta el objetivo; no repitas el objetivo acá." />
                   </label>
                 </div>
               </div>

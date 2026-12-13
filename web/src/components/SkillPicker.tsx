@@ -30,8 +30,8 @@ export function SkillPicker({
       <div className="skill-selected">
         {selected.length === 0 && <span className="muted">{hint}</span>}
         {selected.map((id) => (
-          <button key={id} type="button" className="skill-chip" onClick={() => toggle(id)}>
-            {id} <span>×</span>
+          <button key={id} type="button" className="skill-chip" onClick={() => toggle(id)} aria-label={`Quitar la skill ${id}`}>
+            {id} <span aria-hidden="true">×</span>
           </button>
         ))}
         <button type="button" className="btn btn-ghost skill-toggle" onClick={() => setOpen((v) => !v)}>
@@ -40,7 +40,7 @@ export function SkillPicker({
       </div>
       {open && (
         <div className="skill-catalog">
-          <input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Buscar skill…" />
+          <input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Buscar skill…" aria-label="Buscar skill" />
           <div className="skill-list">
             {filtered.map((skill) => (
               <label key={skill.id} className={`skill-option ${selected.includes(skill.id) ? 'active' : ''}`}>

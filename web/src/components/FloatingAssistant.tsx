@@ -2,23 +2,27 @@ import { useEffect, useRef, useState } from 'react'
 import { PaperPlaneTilt, Sparkle, Trash, X } from '@phosphor-icons/react'
 import { api } from '../api'
 import { newClientId } from '../client'
+import { friendlyError } from '../errors'
 import type { AssistantMessage, PageContext } from '../types'
-import { ChatMessage } from './Chat'
+import { ChatMessage, messagesEqual } from './Chat'
 import { Spinner } from './Ui'
 
 type FloatingAssistantProps = {
   embedded?: boolean
   onClose?: () => void
   getPageContext?: () => Promise<PageContext>
+  draft?: { text: string; nonce: number } | null
+  onDraftConsumed?: () => void
 }
 
-export function FloatingAssistant({ embedded = false, onClose, getPageContext }: FloatingAssistantProps) {
+export function FloatingAssistant({ embedded = false, onClose, getPageContext, draft, onDraftConsumed }: FloatingAssistantProps) {
   const [messages, setMessages] = useState<AssistantMessage[]>([])
   const [text, setText] = useState('')
   const [posting, setPosting] = useState(false)
   const [sending, setSending] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [pollError, setPollError] = useState<string | null>(null)
   const chatRef = useRef<HTMLDivElement>(null)
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const presenceId = useRef(newClientId())
@@ -31,12 +35,22 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext }:
     let first = true
     const tick = async () => {
       try {
-        const [result, jobResult] = await Promise.all([api.globalAssistantMessages(), api.globalAssistantJob()])
+        const [messagesResult, jobResult] = await Promise.allSettled([
+          api.globalAssistantMessages(),
+          api.globalAssistantJob(),
+        ])
         if (cancelled) return
-        if (!postingRef.current) setMessages(result.data)
-        setSending(jobResult.job.status === 'running')
-      } catch (err) {
-        if (!cancelled) setError((err as Error).message)
+        const failures: string[] = []
+        if (messagesResult.status === 'fulfilled') {
+          if (!postingRef.current) {
+            setMessages((prev) => (messagesEqual(prev, messagesResult.value.data) ? prev : messagesResult.value.data))
+          }
+        } else {
+          failures.push(friendlyError(messagesResult.reason))
+        }
+        if (jobResult.status === 'fulfilled') setSending(jobResult.value.job.status === 'running')
+        else failures.push(friendlyError(jobResult.reason))
+        setPollError(failures[0] ?? null)
       } finally {
         if (first && !cancelled) {
           first = false
@@ -56,6 +70,13 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext }:
     if (!embedded) return
     composerRef.current?.focus()
   }, [embedded])
+
+  useEffect(() => {
+    if (!draft) return
+    setText(draft.text)
+    composerRef.current?.focus()
+    onDraftConsumed?.()
+  }, [draft?.nonce])
 
   useEffect(() => {
     const id = presenceId.current
@@ -109,6 +130,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext }:
     setPosting(true)
     postingRef.current = true
     setError(null)
+    setPollError(null)
     setText('')
     setMessages((prev) => [...prev, pending])
     try {
@@ -128,7 +150,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext }:
     } catch (err) {
       setMessages((prev) => prev.filter((msg) => msg.id !== pending.id))
       setText(content)
-      setError((err as Error).message)
+      setError(friendlyError(err))
     } finally {
       postingRef.current = false
       setPosting(false)
@@ -141,13 +163,16 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext }:
       await api.clearGlobalAssistantChat()
       setMessages([])
       setSending(false)
+      setError(null)
+      setPollError(null)
       stickToBottom.current = true
     } catch (err) {
-      setError((err as Error).message)
+      setError(friendlyError(err))
     }
   }
 
   const busy = posting || sending
+  const visibleError = error ?? pollError
 
   const body = (
     <>
@@ -173,7 +198,15 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext }:
         )}
       </header>
 
-      <div className="floating-chat" ref={chatRef} onScroll={onChatScroll}>
+      <div
+        className="floating-chat"
+        ref={chatRef}
+        onScroll={onChatScroll}
+        role="log"
+        aria-live="polite"
+        aria-relevant="additions text"
+        aria-label="Conversación del asistente"
+      >
         {loading ? (
           <Spinner label="Cargando…" />
         ) : messages.length === 0 ? (
@@ -194,7 +227,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext }:
         )}
       </div>
 
-      {error && <div className="error-box">{error}</div>}
+      {visibleError && <div className="error-box" role="alert">{visibleError}</div>}
 
       <div className="floating-composer">
         <textarea
@@ -202,6 +235,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext }:
           value={text}
           onChange={(e) => setText(e.target.value)}
           placeholder="Preguntá algo…"
+          aria-label="Mensaje para el asistente"
           rows={2}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) {

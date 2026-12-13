@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowLeft,
   ArrowsClockwise,
@@ -16,12 +16,13 @@ import {
   Warning,
 } from '@phosphor-icons/react'
 import { api } from '../api'
+import { friendlyError, isAbortError, isNotFound } from '../errors'
 import type { AssistantMessage, PermissionRequest, Plan, Run, RunStep, SessionMessage, SessionPart } from '../types'
 import { Track } from '../components/Track'
 import { ErrorBox, Spinner, StatusPill } from '../components/Ui'
-import { ChatMessage } from '../components/Chat'
+import { ChatMessage, messagesEqual } from '../components/Chat'
 import { runLabel } from './ProjectPage'
-import { friendlyError } from '../errors'
+import { stepsLabel } from '../text'
 
 export function RunPage() {
   const { id = '' } = useParams()
@@ -36,64 +37,138 @@ export function RunPage() {
   const [chatError, setChatError] = useState<string | null>(null)
   const [analyzing, setAnalyzing] = useState(false)
   const [permissions, setPermissions] = useState<PermissionRequest[]>([])
+  const [permissionsError, setPermissionsError] = useState<string | null>(null)
   const [messagesError, setMessagesError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [planError, setPlanError] = useState<string | null>(null)
+  const [action, setAction] = useState<'cancel' | 'retry' | 'delete' | null>(null)
+  const [notFound, setNotFound] = useState(false)
   const [connectionLost, setConnectionLost] = useState(false)
+  const analyzeTimer = useRef<number | null>(null)
 
-  const load = async (silent = false) => {
+  const load = async (signal?: AbortSignal, silent = false) => {
     if (!silent) setLoading(true)
     try {
-      const r = await api.run(id)
+      const r = await api.run(id, signal)
+      if (signal?.aborted) return
       setRun(r)
       setError(null)
+      setPlanError(null)
+      setNotFound(false)
       setConnectionLost(false)
-      void api.runChat(r.id).then((chat) => setRunMessages(chat.data)).catch(() => undefined)
-      if (!plan) setPlan(await api.plan(r.plan_id))
+      setChatError(null)
+      void api.runChat(r.id, signal)
+        .then((chat) => { if (!signal?.aborted) setRunMessages(chat.data) })
+        .catch((err) => { if (!isAbortError(err)) setChatError(friendlyError(err)) })
+      if (!plan || plan.id !== r.plan_id) {
+        // A missing plan must not hide a run that loaded fine.
+        try {
+          const nextPlan = await api.plan(r.plan_id, signal)
+          if (!signal?.aborted) setPlan(nextPlan)
+        } catch (err) {
+          if (!isAbortError(err) && !signal?.aborted) setPlanError(friendlyError(err))
+        }
+      }
       const running = r.steps.find((step) => step.status === 'running')
-      setSelected((prev) => prev || running?.id || r.steps[0]?.id || '')
+      setSelected((prev) => {
+        if (prev && r.steps.some((step) => step.id === prev)) return prev
+        return running?.id || r.steps[0]?.id || ''
+      })
     } catch (err) {
-      setError(friendlyError(err))
-      setConnectionLost(true)
+      if (isAbortError(err)) return
+      setError(isNotFound(err) ? 'Este run no existe o fue borrado.' : friendlyError(err))
+      setNotFound(isNotFound(err))
+      setConnectionLost(!isNotFound(err))
     } finally {
-      if (!silent) setLoading(false)
+      if (!silent && !signal?.aborted) setLoading(false)
     }
   }
 
   useEffect(() => {
-    void load()
+    const controller = new AbortController()
+    setRun(null)
+    setPlan(null)
+    setPlanError(null)
+    setAction(null)
+    setSelected('')
+    setMessages([])
+    setRunMessages([])
+    setPermissions([])
+    setError(null)
+    setPermissionsError(null)
+    setChatError(null)
+    setMessagesError(null)
+    setNotFound(false)
+    setConnectionLost(false)
+    setLoading(true)
+    void load(controller.signal)
+    return () => controller.abort()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id])
 
   useEffect(() => {
     if (!run || (run.status !== 'queued' && run.status !== 'running' && run.status !== 'waiting_approval')) return
+    const controller = new AbortController()
     const timer = window.setInterval(() => {
-      void api.run(id).then((next) => {
-        setRun(next)
-        setConnectionLost(false)
-        const running = next.steps.find((step) => step.status === 'running')
-        if (running) setSelected((prev) => {
-          const current = next.steps.find((s) => s.id === prev)
-          return current?.status === 'running' ? prev : running.id
+      void api.run(id, controller.signal)
+        .then((next) => {
+          if (controller.signal.aborted) return
+          // Keep the same run object while nothing changed: the page is mostly
+          // static output and only the running step needs to re-render.
+          setRun((prev) => (prev && sameRun(prev, next) ? prev : next))
+          setConnectionLost(false)
+          const running = next.steps.find((step) => step.status === 'running')
+          if (running) setSelected((prev) => {
+            const current = next.steps.find((s) => s.id === prev)
+            return current?.status === 'running' ? prev : running.id
+          })
         })
-      }).catch(() => setConnectionLost(true))
+        .catch((err) => {
+          if (!isAbortError(err)) setConnectionLost(true)
+        })
     }, 1200)
-    return () => window.clearInterval(timer)
-  }, [id, run])
+    return () => {
+      controller.abort()
+      window.clearInterval(timer)
+    }
+  }, [id, run?.status])
 
   useEffect(() => {
     if (!run || (run.status !== 'running' && run.status !== 'waiting_approval' && permissions.length === 0)) return
-    const load = () => {
-      void api.runPermissions(run.id).then((r) => setPermissions(r.data)).catch(() => undefined)
+    const controller = new AbortController()
+    const loadPermissions = () => {
+      void api.runPermissions(run.id, controller.signal)
+        .then((r) => {
+          if (controller.signal.aborted) return
+          setPermissions(r.data)
+          setPermissionsError(null)
+        })
+        .catch((err) => {
+          if (!isAbortError(err)) setPermissionsError(friendlyError(err))
+        })
     }
-    load()
-    const timer = window.setInterval(load, 1500)
-    return () => window.clearInterval(timer)
+    loadPermissions()
+    const timer = window.setInterval(loadPermissions, 1500)
+    return () => {
+      controller.abort()
+      window.clearInterval(timer)
+    }
   }, [run?.id, run?.status, permissions.length])
+
+  useEffect(() => () => {
+    if (analyzeTimer.current !== null) window.clearInterval(analyzeTimer.current)
+  }, [])
 
   const replyPermission = async (request: PermissionRequest, decision: 'once' | 'always' | 'reject') => {
     if (!run) return
-    await api.replyRunPermission(run.id, request.id, decision).catch((err) => setChatError(friendlyError(err)))
-    setPermissions((prev) => prev.filter((item) => item.id !== request.id))
+    try {
+      await api.replyRunPermission(run.id, request.id, decision)
+      setPermissions((prev) => prev.filter((item) => item.id !== request.id))
+      setPermissionsError(null)
+    } catch (err) {
+      setChatError(friendlyError(err))
+    }
   }
 
   const analyze = async () => {
@@ -103,19 +178,26 @@ export function RunPage() {
     try {
       await api.analyzeRun(run.id)
       let ticks = 0
-      const timer = window.setInterval(() => {
+      analyzeTimer.current = window.setInterval(() => {
         ticks++
         void api.runChat(run.id).then((chat) => {
           if (chat.data.length > 0) {
-            setRunMessages(chat.data)
+            setRunMessages((prev) => (messagesEqual(prev, chat.data) ? prev : chat.data))
             setAnalyzing(false)
-            window.clearInterval(timer)
+            if (analyzeTimer.current !== null) window.clearInterval(analyzeTimer.current)
+            analyzeTimer.current = null
           }
-        }).catch(() => undefined)
+        }).catch((err) => {
+          setAnalyzing(false)
+          setChatError(friendlyError(err))
+          if (analyzeTimer.current !== null) window.clearInterval(analyzeTimer.current)
+          analyzeTimer.current = null
+        })
         if (ticks > 20) {
           setAnalyzing(false)
           setChatError('El análisis está tardando. Probá de nuevo en unos segundos.')
-          window.clearInterval(timer)
+          if (analyzeTimer.current !== null) window.clearInterval(analyzeTimer.current)
+          analyzeTimer.current = null
         }
       }, 2500)
     } catch (err) {
@@ -123,6 +205,7 @@ export function RunPage() {
       setChatError(friendlyError(err))
     }
   }
+
 
   const cite = (what: string) => {
     setChatText((prev) => (prev ? prev + '\n' : '') + what + '\n')
@@ -157,21 +240,23 @@ export function RunPage() {
       return
     }
     let active = true
-    const load = async () => {
+    const controller = new AbortController()
+    const loadMessages = async () => {
       try {
-        const result = await api.sessionMessages(sessionID)
+        const result = await api.sessionMessages(sessionID, controller.signal)
         if (!active) return
-        setMessages(result.data)
+        setMessages((prev) => (JSON.stringify(prev) === JSON.stringify(result.data) ? prev : result.data))
         setMessagesError(null)
       } catch (err) {
-        if (active) setMessagesError(friendlyError(err))
+        if (active && !isAbortError(err)) setMessagesError(friendlyError(err))
       }
     }
-    void load()
-    if (sessionStatus !== 'running') return () => { active = false }
-    const timer = window.setInterval(() => void load(), 1200)
+    void loadMessages()
+    if (sessionStatus !== 'running') return () => { active = false; controller.abort() }
+    const timer = window.setInterval(() => void loadMessages(), 1200)
     return () => {
       active = false
+      controller.abort()
       window.clearInterval(timer)
     }
   }, [sessionID, sessionStatus])
@@ -180,29 +265,36 @@ export function RunPage() {
     if (!run) return { input: 0, output: 0, cost: 0 }
     return run.steps.reduce(
       (acc, step) => ({
-        input: acc.input + step.input_tokens,
-        output: acc.output + step.output_tokens,
-        cost: acc.cost + step.cost_usd,
+        input: acc.input + step.input_tokens + (step.prior_input_tokens ?? 0),
+        output: acc.output + step.output_tokens + (step.prior_output_tokens ?? 0),
+        cost: acc.cost + step.cost_usd + (step.prior_cost_usd ?? 0),
       }),
       { input: 0, output: 0, cost: 0 },
     )
   }, [run])
 
   const cancel = async () => {
-    if (!run || !window.confirm('¿Cancelar este run?')) return
+    if (!run || action) return
+    if (!window.confirm('¿Cancelar este run?')) return
+    setAction('cancel')
+    setError(null)
     try {
       await api.cancelRun(run.id)
       setRun(await api.run(run.id))
     } catch (err) {
       setError(friendlyError(err))
+    } finally {
+      setAction(null)
     }
   }
 
   const retry = async (stepId?: string) => {
-    if (!run) return
+    if (!run || action) return
     const step = stepId ? run.steps.find((item) => item.id === stepId) : undefined
     const label = step ? `«${step.title}»` : 'el primer paso fallido'
     if (!window.confirm(`¿Reintentar desde ${label}? Los pasos anteriores se conservan.`)) return
+    setAction('retry')
+    setError(null)
     try {
       const next = await api.retryRun(run.id, stepId)
       setRun(next)
@@ -212,6 +304,8 @@ export function RunPage() {
       setSelected(stepId ?? '')
     } catch (err) {
       setError(friendlyError(err))
+    } finally {
+      setAction(null)
     }
   }
 
@@ -221,7 +315,11 @@ export function RunPage() {
       <div className="page">
         <ErrorBox error={error ?? 'Run no encontrado'} />
         <div className="head-actions">
-          <button className="btn btn-accent" onClick={() => void load()}>Reintentar conexión</button>
+          {notFound ? (
+            <Link className="btn btn-accent" to="/">Volver al inicio</Link>
+          ) : (
+            <button className="btn btn-accent" onClick={() => void load()}>Reintentar conexión</button>
+          )}
         </div>
       </div>
     )
@@ -233,45 +331,56 @@ export function RunPage() {
     <div className="page">
       <header className="page-head">
         <div className="plan-title-edit">
-          <button className="icon-btn" onClick={() => navigate(plan ? `/projects/${plan.project_id}` : '/')} title="Volver">
-            <ArrowLeft size={18} />
+          <button className="icon-btn" onClick={() => navigate(plan ? `/projects/${plan.project_id}` : '/')} title="Volver" aria-label="Volver al proyecto">
+            <ArrowLeft size={18} aria-hidden="true" />
           </button>
           <div>
-            <span className="eyebrow">
-              Ejecución · {run.title || plan?.name || run.plan_id.slice(0, 8)}
-            </span>
-            <h1 className="run-title">{runLabel(run.status)}</h1>
+            <span className="eyebrow">Run · {stepsLabel(run.steps.length)}</span>
+            <div className="run-title">
+              <h1>{run.title || plan?.name || 'Run'}</h1>
+              <StatusPill status={run.status} label={runLabel(run.status)} />
+            </div>
             <p className="muted">
-              {done}/{run.steps.length} pasos · {run.trigger} · {formatTime(run.started_at)}
+              {done}/{stepsLabel(run.steps.length)} · {triggerLabel(run.trigger)} · {formatTime(run.started_at)}
             </p>
           </div>
         </div>
         <div className="head-actions">
           {(run.status === 'failed' || run.status === 'canceled') && (
-            <button className="btn btn-accent" onClick={() => void retry()}>
-              <ArrowsClockwise size={15} /> Reintentar
+            <button className="btn btn-accent" disabled={action !== null} onClick={() => void retry()}>
+              <ArrowsClockwise size={15} /> {action === 'retry' ? 'Reintentando…' : 'Reintentar'}
             </button>
           )}
           {(run.status === 'running' || run.status === 'queued' || run.status === 'waiting_approval') && (
-            <button className="btn btn-ghost danger" onClick={() => void cancel()}>
-              <Stop size={15} weight="fill" /> Cancelar
+            <button className="btn btn-ghost danger" disabled={action !== null} onClick={() => void cancel()}>
+              <Stop size={15} weight="fill" /> {action === 'cancel' ? 'Cancelando…' : 'Cancelar'}
             </button>
           )}
-          <button className="btn btn-ghost danger" onClick={async () => {
-            if (!window.confirm('¿Borrar esta ejecución y todas sus sesiones?')) return
-            await api.deleteRun(run.id)
-            navigate(plan ? `/projects/${plan.project_id}` : '/')
+          <button className="btn btn-ghost danger" disabled={action !== null} onClick={async () => {
+            if (action) return
+            if (!window.confirm('¿Borrar este run y todas sus sesiones?')) return
+            setAction('delete')
+            setError(null)
+            try {
+              await api.deleteRun(run.id)
+              navigate(plan ? `/projects/${plan.project_id}` : '/')
+            } catch (err) {
+              setError(friendlyError(err))
+              setAction(null)
+            }
           }}>
-            <Trash size={15} /> Borrar ejecución
+            <Trash size={15} /> {action === 'delete' ? 'Borrando…' : 'Borrar run'}
           </button>
         </div>
       </header>
 
       <ErrorBox error={error} />
+      <ErrorBox error={planError} />
+      <ErrorBox error={permissionsError} />
       {connectionLost && (
-        <div className="error-box">
+        <div className="error-box" role="alert">
           <Warning size={16} /> Conexión perdida con Nexus. Reintentando…
-          <button className="btn btn-ghost" onClick={() => void load(true)}>Reintentar ahora</button>
+          <button className="btn btn-ghost" onClick={() => void load(undefined, true)}>Reintentar ahora</button>
         </div>
       )}
 
@@ -280,7 +389,7 @@ export function RunPage() {
           <div className="panel-head tight">
             <div>
               <h2><ShieldWarning size={16} /> Permisos de opencode</h2>
-              <p>El agente está esperando tu decisión para continuar.</p>
+              <p>El agente está esperando tu decisión para continuar. <strong>Permitir siempre</strong> queda guardado para este proyecto y se aplica a los próximos pasos y runs.</p>
             </div>
           </div>
           <div className="permission-list">
@@ -318,6 +427,7 @@ export function RunPage() {
           <Metric icon={<Coins size={15} />} label="Costo" value={`$${total.cost.toFixed(4)}`} />
           <Metric icon={<Clock size={15} />} label="Inicio" value={formatTime(run.started_at)} />
         </div>
+        <p className="hint">Las métricas incluyen intentos anteriores de pasos reintentados.</p>
       </section>
 
       {current && <StepDetail step={current} runID={run.id} canRetry={run.status === 'failed' || run.status === 'canceled'} onRetry={() => void retry(current.id)} onCite={() => cite(`Sobre el paso «${current.title}»:`)} onChanged={async () => setRun(await api.run(run.id))} />}
@@ -333,13 +443,15 @@ export function RunPage() {
             <button
               key={step.id}
               className={`run-step-row ${step.id === current?.id ? 'active' : ''}`}
+              aria-pressed={step.id === current?.id}
+              aria-label={`Paso ${index + 1}: ${step.title}, ${statusLabel(step.status)}`}
               onClick={() => setSelected(step.id)}
             >
-              <span className={`step-state status-${step.status}`} />
-              <span className="run-step-num">{String(index + 1).padStart(2, '0')}</span>
+              <span className={`step-state status-${step.status}`} aria-hidden="true" />
+              <span className="run-step-num" aria-hidden="true">{String(index + 1).padStart(2, '0')}</span>
               <span className="run-step-copy">
                 <strong>{step.title}</strong>
-                <small>{step.stage || 'General'} · {step.status}</small>
+                <small>{step.stage || 'General'} · {statusLabel(step.status)}</small>
               </span>
               <span className="run-step-meta mono">
                 {step.input_tokens + step.output_tokens} tok
@@ -358,10 +470,10 @@ export function RunPage() {
           </div>
           {(run.status === 'completed' || run.status === 'failed') && (
             <div className="head-actions">
-              <button className="btn btn-ghost" onClick={() => cite(`Esta ejecución: ${run.title || run.id}`)}>Citar ejecución</button>
+              <button className="btn btn-ghost" onClick={() => cite(`Este run: ${run.title || run.id}`)}>Citar run</button>
               {runMessages.length === 0 && (
                 <button className="btn btn-accent" disabled={analyzing} onClick={() => void analyze()}>
-                  {analyzing ? 'Analizando…' : 'Analizar ejecución'}
+                  {analyzing ? 'Analizando…' : 'Analizar run'}
                 </button>
               )}
             </div>
@@ -370,8 +482,8 @@ export function RunPage() {
         {runMessages.length === 0 ? (
           <p className="muted transcript-empty">
             {(run.status === 'completed' || run.status === 'failed')
-              ? 'El análisis no es automático. Pedilo cuando quieras revisar esta ejecución.'
-              : 'La ejecución tiene que terminar para analizarla.'}
+              ? 'El análisis no es automático. Pedilo cuando quieras revisar este run.'
+              : 'El run tiene que terminar para analizarlo.'}
           </p>
         ) : (
           <div className="chat-messages run-chat-messages">
@@ -384,13 +496,14 @@ export function RunPage() {
             )}
           </div>
         )}
-        {chatError && <div className="error-box">{chatError}</div>}
+        {chatError && <div className="error-box" role="alert">{chatError}</div>}
         {(runMessages.length > 0 || run.status === 'completed' || run.status === 'failed') && (
           <div className="composer">
             <textarea
               value={chatText}
               onChange={(e) => setChatText(e.target.value)}
               placeholder="Pedile que mejore el plan o cree uno reusable…"
+              aria-label="Mensaje para analizar el run"
               rows={2}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
@@ -407,7 +520,7 @@ export function RunPage() {
       </section>
 
       {run.error && (
-        <div className="error-box">
+        <div className="error-box" role="alert">
           <Warning size={16} /> {run.error}
         </div>
       )}
@@ -430,9 +543,20 @@ function StepDetail({
   onCite: () => void
   onChanged: () => Promise<void>
 }) {
+  const [deciding, setDeciding] = useState(false)
+  const [decideError, setDecideError] = useState<string | null>(null)
   const decide = async (approved: boolean) => {
-    await api.approveStep(runID, step.id, approved).catch(() => undefined)
-    await onChanged()
+    if (deciding) return
+    setDeciding(true)
+    setDecideError(null)
+    try {
+      await api.approveStep(runID, step.id, approved)
+      await onChanged()
+    } catch (err) {
+      setDecideError(friendlyError(err))
+    } finally {
+      setDeciding(false)
+    }
   }
   return (
     <section className="panel step-detail">
@@ -442,7 +566,7 @@ function StepDetail({
           <p>
             {step.stage || 'General'}
             {' · '}
-            <code>{step.model_used || step.model || 'modelo default'}</code>
+            <code>{step.model_used || step.model || 'modelo predeterminado'}</code>
             {step.effort && <span> · esfuerzo {step.effort}</span>}
             {step.session_id && <span> · sesión {step.session_id.slice(0, 12)}</span>}
           </p>
@@ -455,10 +579,11 @@ function StepDetail({
             <strong>Este paso espera tu aprobación</strong>
             <small>Revisá la instrucción y decidí si opencode puede ejecutarlo.</small>
           </div>
-          <button className="btn btn-accent" onClick={() => void decide(true)}>Aprobar y ejecutar</button>
-          <button className="btn btn-ghost danger" onClick={() => void decide(false)}>Rechazar</button>
+          <button className="btn btn-accent" disabled={deciding} onClick={() => void decide(true)}>Aprobar y ejecutar</button>
+          <button className="btn btn-ghost danger" disabled={deciding} onClick={() => void decide(false)}>Rechazar</button>
         </div>
       )}
+      {decideError && <div className="error-box" role="alert">{decideError}</div>}
       <div className="step-cite-row">
         <button className="btn btn-ghost" onClick={onCite}>Citar este paso en el chat</button>
         {canRetry && (step.status === 'failed' || step.status === 'pending') && (
@@ -491,7 +616,7 @@ function StepDetail({
         </div>
       )}
       <div className="step-facts">
-        <span><Cpu size={14} /> {step.model_used || step.model || 'default'}{step.effort ? ` · ${step.effort}` : ''}</span>
+        <span><Cpu size={14} /> {step.model_used || step.model || 'predeterminado'}{step.effort ? ` · ${step.effort}` : ''}</span>
         <span><Hash size={14} /> {step.input_tokens} in / {step.output_tokens} out</span>
         <span><Coins size={14} /> ${step.cost_usd.toFixed(4)}</span>
         {step.started_at && <span><Clock size={14} /> {duration(step.started_at, step.finished_at)}</span>}
@@ -519,11 +644,17 @@ function Transcript({
         </div>
         {running && <span className="live-dot"><span className="dot dot-on" /> en vivo</span>}
       </div>
-      {error && <div className="error-box">{error}</div>}
+      {error && <div className="error-box" role="alert">{error}</div>}
       {visible.length === 0 ? (
         <p className="muted transcript-empty">{running ? 'La sesión está arrancando…' : 'Sin mensajes visibles.'}</p>
       ) : (
-        <div className="transcript">
+        <div
+          className="transcript"
+          role="log"
+          aria-live="polite"
+          aria-relevant="additions text"
+          aria-label="Sesión de opencode"
+        >
           {visible.map((msg) => (
             <div key={msg.id} className={`msg msg-${msg.type}`}>
               <span className="msg-role">{msg.type === 'user' ? 'vos' : 'opencode'}</span>
@@ -599,6 +730,34 @@ function statusLabel(status: string): string {
     case 'skipped': return 'Salteado'
     default: return status
   }
+}
+
+function triggerLabel(trigger: string): string {
+  switch (trigger) {
+    case 'task': return 'tarea'
+    case 'plan': return 'plan'
+    case 'manual': return 'manual'
+    case 'trigger': return 'disparador'
+    case 'webhook': return 'webhook'
+    default: return trigger
+  }
+}
+
+function sameRun(a: Run, b: Run): boolean {
+  if (a.status !== b.status || a.error !== b.error || a.finished_at !== b.finished_at || a.steps.length !== b.steps.length) return false
+  return a.steps.every((step, index) => {
+    const other = b.steps[index]
+    return (
+      step.status === other.status &&
+      step.output === other.output &&
+      step.error === other.error &&
+      step.input_tokens === other.input_tokens &&
+      step.output_tokens === other.output_tokens &&
+      step.cost_usd === other.cost_usd &&
+      step.finished_at === other.finished_at &&
+      step.session_id === other.session_id
+    )
+  })
 }
 
 function formatTime(value: string): string {

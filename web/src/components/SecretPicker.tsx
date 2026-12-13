@@ -36,8 +36,8 @@ export function SecretPicker({
       {selected.length > 0 && (
         <div className="skill-selected">
           {selected.map((name) => (
-            <button key={name} type="button" className="skill-chip" onClick={() => toggle(name)}>
-              {name} <span>×</span>
+            <button key={name} type="button" className="skill-chip" onClick={() => toggle(name)} aria-label={`Quitar el secreto ${name}`}>
+              {name} <span aria-hidden="true">×</span>
             </button>
           ))}
         </div>

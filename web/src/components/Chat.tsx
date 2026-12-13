@@ -1,10 +1,11 @@
+import { memo } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowRight, Sparkle, User } from '@phosphor-icons/react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { AssistantActionResult, AssistantMessage } from '../types'
 
-export function ChatMessage({ message, compact = false }: { message: AssistantMessage; compact?: boolean }) {
+export const ChatMessage = memo(function ChatMessage({ message, compact = false }: { message: AssistantMessage; compact?: boolean }) {
   const actions = parseActions(message.actions)
   const isUser = message.role === 'user'
   return (
@@ -22,12 +23,24 @@ export function ChatMessage({ message, compact = false }: { message: AssistantMe
       </div>
     </div>
   )
+})
+
+// Polling returns a fresh array every tick. Keeping the previous array when the
+// content is identical stops every markdown bubble from re-rendering.
+export function messagesEqual(a: AssistantMessage[], b: AssistantMessage[]): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].id !== b[i].id || a[i].content !== b[i].content || a[i].actions !== b[i].actions) return false
+  }
+  return true
 }
 
 export function ActionCard({ action }: { action: AssistantActionResult }) {
   const link =
     action.run_id ? `/runs/${action.run_id}` :
     action.plan_id ? `/plans/${action.plan_id}` :
+    action.project_id ? `/projects/${action.project_id}` :
     null
   return (
     <div className={`action-card ${action.ok ? 'ok' : 'bad'}`}>

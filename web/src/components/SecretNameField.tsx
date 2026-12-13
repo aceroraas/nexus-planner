@@ -16,9 +16,13 @@ export function SecretNameField({ label, prefix, value, onChange }: Props) {
         <input
           value={value}
           onChange={(e) => onChange(normalizeSecretSuffix(e.target.value))}
+          name="nexus-secret-name"
           placeholder="SUPER_SECRETO"
           maxLength={128 - prefix.length}
           autoComplete="off"
+          data-form-type="other"
+          data-lpignore="true"
+          data-1p-ignore="true"
           spellCheck={false}
         />
       </span>

@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { CornersOut, Gear, Image, Paperclip, PaperPlaneTilt, SpeakerHigh, Sparkle, Trash, X } from '@phosphor-icons/react'
 import { api } from '../api'
+import { friendlyError } from '../errors'
 import type { AssistantMessage, ModelInfo, Project, PromptFile } from '../types'
 import { Spinner } from '../components/Ui'
-import { ChatMessage } from '../components/Chat'
+import { ChatMessage, messagesEqual } from '../components/Chat'
 import { ModelPicker } from '../components/ModelPicker'
 import { openFloatingAssistant } from '../floating'
 import { resolvePageContext } from '../pageContext'
@@ -15,11 +16,15 @@ export function AssistantPage({ projects, onNewProject }: { projects: Project[];
   const [messages, setMessages] = useState<AssistantMessage[]>([])
   const [text, setText] = useState('')
   const [files, setFiles] = useState<Attachment[]>([])
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [retryNonce, setRetryNonce] = useState(0)
   const [posting, setPosting] = useState(false)
   const [sending, setSending] = useState(false)
   const [clearing, setClearing] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  // Load errors describe the chat fetch; action errors belong to a mutation and
+  // must survive the 2s polling, otherwise a failed send vanishes silently.
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
   const [models, setModels] = useState<ModelInfo[]>([])
   const [model, setModel] = useState('')
   const [effort, setEffort] = useState('')
@@ -27,6 +32,7 @@ export function AssistantPage({ projects, onNewProject }: { projects: Project[];
   const [draftEffort, setDraftEffort] = useState('')
   const [showSettings, setShowSettings] = useState(false)
   const [saved, setSaved] = useState(false)
+  const [savingSettings, setSavingSettings] = useState(false)
   const chatRef = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const postingRef = useRef(false)
@@ -34,13 +40,13 @@ export function AssistantPage({ projects, onNewProject }: { projects: Project[];
   const forceScroll = useRef(false)
 
   useEffect(() => {
-    void api.models().then((r) => setModels(r.data)).catch(() => undefined)
+    void api.models().then((r) => setModels(r.data)).catch((err) => setActionError((prev) => prev ?? friendlyError(err)))
     void api.assistantSettings().then((s) => {
       setModel(s.model)
       setEffort(s.effort)
       setDraftModel(s.model)
       setDraftEffort(s.effort)
-    }).catch(() => undefined)
+    }).catch((err) => setActionError((prev) => prev ?? friendlyError(err)))
   }, [])
 
   useEffect(() => {
@@ -48,14 +54,23 @@ export function AssistantPage({ projects, onNewProject }: { projects: Project[];
     let first = true
     const tick = async () => {
       try {
-        const [result, jobResult] = await Promise.all([api.globalAssistantMessages(), api.globalAssistantJob()])
+        // One endpoint failing must not hide the messages from the other.
+        const [messagesResult, jobResult] = await Promise.allSettled([
+          api.globalAssistantMessages(),
+          api.globalAssistantJob(),
+        ])
         if (cancelled) return
-        if (!postingRef.current) {
-          setMessages(result.data)
+        const failures: string[] = []
+        if (messagesResult.status === 'fulfilled') {
+          if (!postingRef.current) {
+            setMessages((prev) => (messagesEqual(prev, messagesResult.value.data) ? prev : messagesResult.value.data))
+          }
+        } else {
+          failures.push(friendlyError(messagesResult.reason))
         }
-        setSending(jobResult.job.status === 'running')
-      } catch (err) {
-        if (!cancelled) setError((err as Error).message)
+        if (jobResult.status === 'fulfilled') setSending(jobResult.value.job.status === 'running')
+        else failures.push(friendlyError(jobResult.reason))
+        setLoadError(failures[0] ?? null)
       } finally {
         if (first && !cancelled) {
           first = false
@@ -69,7 +84,8 @@ export function AssistantPage({ projects, onNewProject }: { projects: Project[];
       cancelled = true
       window.clearInterval(timer)
     }
-  }, [])
+  }, [retryNonce])
+
 
   useEffect(() => {
     if (loading) return
@@ -87,7 +103,7 @@ export function AssistantPage({ projects, onNewProject }: { projects: Project[];
     stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40
   }
 
-  const tour: AssistantMessage = {
+  const tour = useMemo<AssistantMessage>(() => ({
     id: 'tour',
     project_id: '',
     role: 'assistant',
@@ -97,7 +113,7 @@ export function AssistantPage({ projects, onNewProject }: { projects: Project[];
 
 Nexus ordena el trabajo y **opencode lo ejecuta**. El camino corto es este:
 
-1. **Proyecto** — una carpeta real de tu máquina.
+1. **Proyecto** — un directorio real de tu máquina.
 2. **Plan** — etapas y pasos; cada paso es una instrucción para opencode.
 3. **Modelo** — elegí modelo y esfuerzo; el asistente usa el mismo.
 4. **Ejecutar** — se abre una sesión real y ves tokens, costo y resultado.
@@ -106,30 +122,44 @@ Nexus ordena el trabajo y **opencode lo ejecuta**. El camino corto es este:
 7. **Telegram** — un bot global; las alertas se configuran por proyecto.
 
 ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proyecto y creá un plan cuando quieras.'} También podés pedirme que te arme un plan o una skill.`,
-  }
+  }), [projects.length])
 
   const selectedModel = models.find((m) => `${m.provider_id}/${m.id}` === model)
   const draft = models.find((m) => `${m.provider_id}/${m.id}` === draftModel)
   const draftVariants = draft?.variants.map((v) => v.id) ?? []
 
   const saveSettings = async () => {
-    const result = await api.updateAssistantSettings(draftModel, draftEffort)
-    setModel(result.model)
-    setEffort(result.effort)
-    setSaved(true)
-    window.setTimeout(() => setSaved(false), 1600)
+    if (savingSettings) return
+    setSavingSettings(true)
+    setActionError(null)
+    try {
+      const result = await api.updateAssistantSettings(draftModel, draftEffort)
+      setModel(result.model)
+      setEffort(result.effort)
+      setSaved(true)
+      window.setTimeout(() => setSaved(false), 1600)
+    } catch (err) {
+      setActionError(friendlyError(err))
+    } finally {
+      setSavingSettings(false)
+    }
   }
 
   const addFiles = async (list: FileList | null) => {
     if (!list) return
+    setActionError(null)
     const next: Attachment[] = []
     for (const file of Array.from(list)) {
       if (file.size > 12 * 1024 * 1024) {
-        setError('El archivo supera 12 MB.')
+        setActionError('El archivo supera 12 MB.')
         continue
       }
-      const uri = await readDataURL(file)
-      next.push({ uri, name: file.name, size: file.size })
+      try {
+        const uri = await readDataURL(file)
+        next.push({ uri, name: file.name, size: file.size })
+      } catch (err) {
+        setActionError(friendlyError(err))
+      }
     }
     setFiles((prev) => [...prev, ...next])
     if (fileRef.current) fileRef.current.value = ''
@@ -149,7 +179,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
     forceScroll.current = true
     setPosting(true)
     postingRef.current = true
-    setError(null)
+    setActionError(null)
     setText('')
     setMessages((prev) => [...prev, pending])
     const outgoing = files
@@ -165,7 +195,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
     } catch (err) {
       setMessages((prev) => prev.filter((msg) => msg.id !== pending.id))
       setText(content)
-      setError((err as Error).message)
+      setActionError(friendlyError(err))
       setFiles(outgoing)
     } finally {
       postingRef.current = false
@@ -174,11 +204,12 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
   }
 
   const openFloating = async () => {
+    setActionError(null)
     if (window.documentPictureInPicture) {
       try {
         await openFloatingAssistant(() => resolvePageContext('/assistant'))
       } catch (err) {
-        setError((err as Error).message)
+        setActionError(friendlyError(err))
       }
       return
     }
@@ -188,19 +219,24 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
   const clear = async () => {
     if (!window.confirm('¿Limpiar todo el chat del asistente? También se reinicia el contexto de opencode.')) return
     setClearing(true)
-    setError(null)
+    setActionError(null)
     try {
       await api.clearGlobalAssistantChat()
       setMessages([])
       setSending(false)
       stickToBottom.current = true
     } catch (err) {
-      setError((err as Error).message)
+      setActionError(friendlyError(err))
     } finally {
       setClearing(false)
     }
   }
 
+  const retry = () => {
+    setLoading(true)
+    setLoadError(null)
+    setRetryNonce((n) => n + 1)
+  }
 
   return (
     <div className="page assistant-page">
@@ -235,7 +271,9 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
             </div>
             <div className="head-actions">
               {saved && <span className="dirty-dot">guardado</span>}
-              <button className="btn btn-accent" onClick={() => void saveSettings()}>Guardar modelo</button>
+              <button className="btn btn-accent" onClick={() => void saveSettings()} disabled={savingSettings}>
+                {savingSettings ? 'Guardando…' : 'Guardar modelo'}
+              </button>
             </div>
           </div>
           <div className="form-row two">
@@ -244,13 +282,14 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
               <ModelPicker
                 models={models}
                 value={draftModel}
+                ariaLabel="Modelo del asistente"
                 onChange={(next) => { setDraftModel(next); setDraftEffort('') }}
               />
             </div>
             <label>
               Esfuerzo
               <select value={draftEffort} onChange={(e) => setDraftEffort(e.target.value)} disabled={draftVariants.length === 0}>
-                <option value="">Default</option>
+                <option value="">Predeterminado</option>
                 {draftVariants.map((v) => <option key={v} value={v}>{v}</option>)}
               </select>
             </label>
@@ -263,13 +302,28 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
           <span className="dot dot-on" />
           <div>
             <strong>Asistente global</strong>
-            <small>{selectedModel ? `${selectedModel.name}${effort ? ' · ' + effort : ''}` : model || 'modelo default de opencode'}</small>
+            <small>{selectedModel ? `${selectedModel.name}${effort ? ' · ' + effort : ''}` : model || 'modelo predeterminado de opencode'}</small>
           </div>
         </div>
 
-        <div className="chat" ref={chatRef} onScroll={onChatScroll}>
+        <div
+          className="chat"
+          ref={chatRef}
+          onScroll={onChatScroll}
+          role="log"
+          aria-live="polite"
+          aria-relevant="additions text"
+          aria-label="Conversación del asistente"
+        >
           {loading ? (
             <Spinner label="Cargando conversación…" />
+          ) : messages.length === 0 && loadError ? (
+            <div className="empty">
+              <div className="empty-orb"><Sparkle size={24} /></div>
+              <h3>No pude cargar la conversación</h3>
+              <p>{loadError}</p>
+              <button className="btn btn-accent" onClick={retry}>Reintentar</button>
+            </div>
           ) : messages.length === 0 ? (
             <div className="chat-messages tour">
               <ChatMessage message={tour} />
@@ -280,7 +334,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
               </div>
               <div className="chat-suggestions">
                 <button onClick={() => void send('Guíame paso a paso para crear mi primer plan en Nexus.')}>Guíame paso a paso</button>
-                <button onClick={() => void send('Explicame qué es opencode y cómo lo usa Nexus.')}>Cómo funciona</button>
+                <button onClick={() => void send('Explícame qué es opencode y cómo lo usa Nexus.')}>Cómo funciona</button>
                 <button onClick={() => void send('Armá un plan de ejemplo para revisar un deploy cada mañana.')}>Plan de ejemplo</button>
               </div>
             </div>
@@ -297,14 +351,16 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
           )}
         </div>
 
-        {error && <div className="error-box">{error}</div>}
+        {(actionError || (loadError && messages.length > 0)) && (
+          <div className="error-box" role="alert">{actionError ?? loadError}</div>
+        )}
 
         {files.length > 0 && (
           <div className="attachment-row">
             {files.map((file, index) => (
               <span key={index} className="attachment-chip">
                 <Paperclip size={12} /> {file.name}
-                <button onClick={() => setFiles((prev) => prev.filter((_, i) => i !== index))}><X size={11} /></button>
+                <button onClick={() => setFiles((prev) => prev.filter((_, i) => i !== index))} aria-label={`Quitar el archivo ${file.name}`}><X size={11} aria-hidden="true" /></button>
               </span>
             ))}
           </div>
@@ -312,13 +368,14 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
 
         <div className="composer">
           <input ref={fileRef} type="file" hidden multiple onChange={(e) => void addFiles(e.target.files)} />
-          <button className="icon-btn attach-btn" onClick={() => fileRef.current?.click()} title="Adjuntar archivo o foto">
-            <Paperclip size={18} />
+          <button className="icon-btn attach-btn" onClick={() => fileRef.current?.click()} title="Adjuntar archivo o foto" aria-label="Adjuntar archivo o foto">
+            <Paperclip size={18} aria-hidden="true" />
           </button>
           <textarea
             value={text}
             onChange={(e) => setText(e.target.value)}
             placeholder="Pedí un plan, una skill o una explicación…"
+            aria-label="Mensaje para el asistente"
             rows={2}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {

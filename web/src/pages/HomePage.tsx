@@ -12,24 +12,39 @@ import {
   Terminal,
 } from '@phosphor-icons/react'
 import { api } from '../api'
+import { friendlyError } from '../errors'
+import { Spinner } from '../components/Ui'
 import type { OpencodeStatus, OpencodeUpdate, Project } from '../types'
 
 export function HomePage({
   projects,
   status,
+  statusLoaded,
+  statusError,
+  loading,
+  error,
+  onRetry,
   onNew,
 }: {
   projects: Project[]
   status: OpencodeStatus | null
+  statusLoaded: boolean
+  statusError: boolean
+  loading: boolean
+  error: string | null
+  onRetry: () => void
   onNew: () => void
 }) {
   const [update, setUpdate] = useState<OpencodeUpdate | null>(null)
+  const [updateError, setUpdateError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [copied, setCopied] = useState(false)
   const [upgradeDetail, setUpgradeDetail] = useState<string | null>(null)
 
   const check = () => {
-    void api.opencodeUpdate().then(setUpdate).catch(() => undefined)
+    void api.opencodeUpdate()
+      .then((next) => { setUpdate(next); setUpdateError(null) })
+      .catch((err) => setUpdateError(friendlyError(err)))
   }
 
   useEffect(() => {
@@ -37,15 +52,17 @@ export function HomePage({
   }, [])
 
   const upgrade = async () => {
+    if (busy) return
     if (!window.confirm('¿Actualizar opencode ahora? Después hay que reiniciar Nexus.')) return
     setBusy(true)
+    setUpgradeDetail(null)
     try {
       const result = await api.upgradeOpencode()
       setUpgradeDetail(result.detail || result.error || '')
       check()
       if (result.ok) window.setTimeout(() => window.location.reload(), 2500)
     } catch (err) {
-      setUpgradeDetail((err as Error).message)
+      setUpgradeDetail(friendlyError(err))
     } finally {
       setBusy(false)
     }
@@ -56,15 +73,19 @@ export function HomePage({
       const result = await api.opencodePair()
       window.open(result.url, '_blank', 'noopener')
     } catch (err) {
-      window.alert((err as Error).message)
+      setUpgradeDetail(friendlyError(err))
     }
   }
 
   const copyCLI = async () => {
     if (!status?.url) return
-    await navigator.clipboard.writeText(`opencode --server ${status.url}`)
-    setCopied(true)
-    window.setTimeout(() => setCopied(false), 1600)
+    try {
+      await navigator.clipboard.writeText(`opencode --server ${status.url}`)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1600)
+    } catch (err) {
+      setUpgradeDetail(friendlyError(err))
+    }
   }
 
   return (
@@ -73,20 +94,30 @@ export function HomePage({
         <div>
           <span className="eyebrow">nexus</span>
           <h1>Proyectos</h1>
-          <p className="muted">Carpetas, planes y runs reales sobre opencode.</p>
+          <p className="muted">Proyectos, planes y runs reales sobre opencode.</p>
         </div>
         <div className="head-actions">
           <Link className="btn btn-ghost" to="/assistant"><Sparkle size={15} /> Asistente</Link>
-          <button className="btn btn-accent" onClick={onNew}><Plus size={15} weight="bold" /> Proyecto</button>
+          <button className="btn btn-accent" onClick={onNew}><Plus size={15} weight="bold" /> Nuevo proyecto</button>
         </div>
       </header>
 
-      <section className={`opencode-card ${status?.running ? 'online' : 'offline'}`}>
+      <section className={`opencode-card ${statusLoaded && !statusError && status?.running ? 'online' : 'offline'}`}>
         <div className="opencode-main">
-          <span className={`dot ${status?.running ? 'dot-on' : 'dot-off'}`} />
+          <span className={`dot ${statusLoaded && !statusError && status?.running ? 'dot-on' : 'dot-off'}`} />
           <div>
-            <strong>opencode {status?.version ?? 'offline'}</strong>
-            <small>{status?.running ? status.url : status?.error ?? 'no disponible'}</small>
+            <strong>
+              {!statusLoaded ? 'opencode…' : statusError ? 'opencode sin conexión' : `opencode ${status?.version ?? 'offline'}`}
+            </strong>
+            <small>
+              {!statusLoaded
+                ? 'consultando estado…'
+                : statusError
+                  ? 'sin respuesta del daemon; reintentando…'
+                  : status?.running
+                    ? status.url
+                    : status?.error ?? 'no disponible'}
+            </small>
           </div>
         </div>
         <div className="opencode-meta">
@@ -96,6 +127,7 @@ export function HomePage({
             </span>
           )}
           {update?.error && <span className="muted">update check: {update.error}</span>}
+          {updateError && <span className="muted">update check: {updateError}</span>}
         </div>
         <div className="opencode-actions">
           {status?.running && (
@@ -122,14 +154,27 @@ export function HomePage({
 
       <section className="section">
         <div className="section-head">
-          <h2>Carpetas</h2>
-          <span className="muted">{projects.length} proyectos</span>
+          <h2>Proyectos</h2>
+          <span className="muted">
+            {loading ? 'Cargando…' : error ? '—' : `${projects.length} ${projects.length === 1 ? 'proyecto' : 'proyectos'}`}
+          </span>
         </div>
-        {projects.length === 0 ? (
+        {loading ? (
+          <div className="panel">
+            <Spinner label="Cargando proyectos…" />
+          </div>
+        ) : error ? (
+          <div className="empty">
+            <div className="empty-orb"><FolderOpen size={28} /></div>
+            <h3>No pude cargar los proyectos</h3>
+            <p>{error}</p>
+            <button className="btn btn-accent" onClick={onRetry}>Reintentar</button>
+          </div>
+        ) : projects.length === 0 ? (
           <div className="empty">
             <div className="empty-orb"><FolderOpen size={28} /></div>
             <h3>No hay proyectos</h3>
-            <p>Elegí una carpeta existente de opencode o escribí una ruta.</p>
+            <p>Elegí una ruta de opencode o escribí una nueva.</p>
             <button className="btn btn-accent" onClick={onNew}><Plus size={16} /> Crear proyecto</button>
           </div>
         ) : (

@@ -7,6 +7,14 @@ export type Project = {
   updated_at: string
 }
 
+export type ProjectBrief = {
+  name?: string
+  description: string
+  stack?: string[]
+  key_dirs?: string[]
+  commands?: string[]
+}
+
 export type TaskStatus = 'inbox' | 'todo' | 'doing' | 'waiting' | 'done' | 'canceled'
 
 export type Task = {
@@ -59,7 +67,7 @@ export type Plan = {
   created_at: string
   updated_at: string
   last_run_id?: string
-  last_run_status?: string
+  last_run_status?: RunStatus
   last_run_at?: string
 }
 
@@ -79,6 +87,7 @@ export type RunStep = {
   effort: string
   skills: string[]
   secrets: string[]
+  approval: boolean
   model_used?: string
   status: StepRunStatus
   session_id?: string
@@ -87,6 +96,10 @@ export type RunStep = {
   input_tokens: number
   output_tokens: number
   cost_usd: number
+  prior_input_tokens?: number
+  prior_output_tokens?: number
+  prior_cost_usd?: number
+  prior_session_ids?: string[]
   started_at?: string | null
   finished_at?: string | null
 }
@@ -161,6 +174,7 @@ export type AssistantActionResult = {
   type: string
   ok: boolean
   detail: string
+  project_id?: string
   plan_id?: string
   run_id?: string
   task_id?: string
@@ -202,6 +216,7 @@ export type Channel = {
   chat_id: string
   enabled: boolean
   created_at: string
+  updated_at: string
 }
 
 export type SecretMeta = {
@@ -239,6 +254,16 @@ export type MCPInfo = {
   name: string
   integrationID?: string
   status: { status: string; detail?: string }
+}
+
+export type MCPConfig = {
+  name: string
+  type: 'local' | 'remote' | string
+  command?: string[]
+  environment?: Record<string, string>
+  url?: string
+  headers?: Record<string, string>
+  enabled: boolean
 }
 
 export type AutomationInfo = {
@@ -279,6 +304,7 @@ export type TelegramChannel = {
   chat_id: string
   enabled: boolean
   created_at: string
+  updated_at: string
 }
 
 export type ProjectTelegram = {

@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
-import { ChatCircleDots, FolderPlus, Hexagon, Key, Plugs, Plus, Sparkle, X } from '@phosphor-icons/react'
+import { ChatCircleDots, FolderPlus, Hexagon, Key, Plugs, Plus, Sparkle, Stack, X } from '@phosphor-icons/react'
 import { api } from './api'
-import { friendlyError } from './errors'
+import { friendlyError, isAbortError } from './errors'
 import { newClientId } from './client'
-import type { AssistantMessage, OpenCodeProject, OpencodeStatus, Project } from './types'
+import type { AssistantMessage, OpenCodeProject, OpencodeStatus, Project, ProjectBrief } from './types'
 import { Modal } from './components/Ui'
 import { FloatingAssistant } from './components/FloatingAssistant'
 import { resolvePageContext } from './pageContext'
@@ -16,42 +16,66 @@ import { ChannelsPage } from './pages/ChannelsPage'
 import { SecretsPage } from './pages/SecretsPage'
 import { MCPPage } from './pages/MCPPage'
 import { AssistantPage } from './pages/AssistantPage'
+import { SkillsPage } from './pages/SkillsPage'
 
 export function App() {
   const [projects, setProjects] = useState<Project[]>([])
+  const [projectsLoaded, setProjectsLoaded] = useState(false)
+  const [projectsError, setProjectsError] = useState<string | null>(null)
   const [status, setStatus] = useState<OpencodeStatus | null>(null)
-  const [loaded, setLoaded] = useState(false)
+  const [statusLoaded, setStatusLoaded] = useState(false)
+  const [statusError, setStatusError] = useState(false)
   const bootstrapped = useRef(false)
+  const loadSeq = useRef(0)
   const [showNew, setShowNew] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const [assistantOpen, setAssistantOpen] = useState(false)
+  const [assistantDraft, setAssistantDraft] = useState<{ text: string; nonce: number } | null>(null)
   const [assistantNotice, setAssistantNotice] = useState<AssistantMessage | null>(null)
   const assistantRunningId = useRef<string | null>(null)
+  const assistantDraftNonce = useRef(0)
   const assistantOpenRef = useRef(false)
   const assistantFabRef = useRef<HTMLButtonElement>(null)
   const presenceId = useRef(newClientId())
   const navigate = useNavigate()
   const location = useLocation()
 
-  const load = async () => {
-    try {
-      const [list, oc] = await Promise.all([api.projects(), api.status()])
-      setProjects(list.data)
-      setStatus(oc)
-    } catch (err) {
-      setError(friendlyError(err))
-    } finally {
-      setLoaded(true)
+  const load = useCallback(async () => {
+    const seq = ++loadSeq.current
+    const [list, oc] = await Promise.allSettled([api.projects(), api.status()])
+    if (seq !== loadSeq.current) return
+    if (list.status === 'fulfilled') {
+      setProjects(list.value.data)
+      setProjectsError(null)
+    } else if (!isAbortError(list.reason)) {
+      // Keep the last good list on screen instead of pretending there are 0 projects.
+      setProjectsError(friendlyError(list.reason))
     }
-  }
+    setProjectsLoaded(true)
+    if (oc.status === 'fulfilled') {
+      setStatus(oc.value)
+      setStatusError(false)
+    } else if (!isAbortError(oc.reason)) {
+      setStatusError(true)
+    }
+    setStatusLoaded(true)
+  }, [])
 
   useEffect(() => {
     void load()
     const timer = window.setInterval(() => {
-      void api.status().then(setStatus).catch(() => undefined)
+      void api.status()
+        .then((next) => {
+          setStatus(next)
+          setStatusError(false)
+          setStatusLoaded(true)
+        })
+        .catch(() => {
+          setStatusError(true)
+          setStatusLoaded(true)
+        })
     }, 5000)
     return () => window.clearInterval(timer)
-  }, [])
+  }, [load])
 
   // Tell the daemon whether this browser window is visible and focused. The
   // assistant uses it to avoid sending a Telegram duplicate when you are here.
@@ -127,6 +151,19 @@ export function App() {
     assistantOpenRef.current = assistantOpen
   }, [assistantOpen])
 
+  useEffect(() => {
+    const onDraft = (event: Event) => {
+      const text = (event as CustomEvent<string>).detail
+      if (!text || !text.trim()) return
+      setAssistantNotice(null)
+      setAssistantOpen(true)
+      assistantDraftNonce.current += 1
+      setAssistantDraft({ text, nonce: assistantDraftNonce.current })
+    }
+    window.addEventListener('nexus:assistant-draft', onDraft)
+    return () => window.removeEventListener('nexus:assistant-draft', onDraft)
+  }, [])
+
   // Esc closes the in-app panel, but never on top of an open modal. Focus goes
   // back to the floating button, which is mounted outside <Routes> too.
   useEffect(() => {
@@ -142,13 +179,15 @@ export function App() {
   }, [assistantOpen, showNew])
 
   // The first visit lands on the assistant so the tour explains the product.
+  // Never redirect while the list failed: that would look like "no projects".
   useEffect(() => {
-    if (!loaded || bootstrapped.current) return
+    if (!projectsLoaded || projectsError || bootstrapped.current) return
     bootstrapped.current = true
-    if (projects.length === 0 && window.location.pathname === '/') {
+    if (projects.length === 0 && location.pathname === '/') {
       navigate('/assistant', { replace: true })
     }
-  }, [loaded, projects.length, navigate])
+  }, [projectsLoaded, projectsError, projects.length, location.pathname, navigate])
+
 
   const closeAssistant = () => {
     setAssistantOpen(false)
@@ -167,7 +206,7 @@ export function App() {
   return (
     <div className="shell">
       <aside className="sidebar">
-        <div className="brand" onClick={() => navigate('/')}>
+        <button type="button" className="brand" onClick={() => navigate('/')} aria-label="Ir al inicio">
           <span className="brand-mark">
             <Hexagon size={22} weight="fill" />
           </span>
@@ -175,10 +214,10 @@ export function App() {
             <strong>Nexus</strong>
             <small>planner</small>
           </span>
-        </div>
+        </button>
 
         <button className="btn btn-accent btn-block" onClick={() => setShowNew(true)}>
-          <Plus size={16} weight="bold" /> Proyecto
+          <Plus size={16} weight="bold" /> Nuevo proyecto
         </button>
         <NavLink to="/assistant" className={({ isActive }) => `side-link ${isActive ? 'active' : ''}`}>
           <Sparkle size={16} /> Asistente
@@ -189,12 +228,25 @@ export function App() {
         <NavLink to="/secrets" className={({ isActive }) => `side-link ${isActive ? 'active' : ''}`}>
           <Key size={16} /> Secretos
         </NavLink>
+        <NavLink to="/skills" className={({ isActive }) => `side-link ${isActive ? 'active' : ''}`}>
+          <Stack size={16} /> Skills
+        </NavLink>
         <NavLink to="/mcp" className={({ isActive }) => `side-link ${isActive ? 'active' : ''}`}>
           <Plugs size={16} /> MCP
         </NavLink>
 
-        <div className="side-label">Carpetas</div>
-        <nav className="project-nav">
+        <div className="side-label">Proyectos</div>
+        <nav className="project-nav" aria-label="Proyectos">
+          {!projectsLoaded && <p className="side-hint">Cargando proyectos…</p>}
+          {projectsLoaded && projectsError && (
+            <div className="side-error">
+              <p className="side-hint">No pude cargar los proyectos.</p>
+              <button className="side-retry" onClick={() => void load()}>Reintentar</button>
+            </div>
+          )}
+          {projectsLoaded && !projectsError && projects.length === 0 && (
+            <p className="side-hint">Todavía no hay proyectos.</p>
+          )}
           {projects.map((project) => (
             <NavLink
               key={project.id}
@@ -208,22 +260,50 @@ export function App() {
               </span>
             </NavLink>
           ))}
-          {projects.length === 0 && <p className="side-hint">Todavía no hay proyectos.</p>}
         </nav>
 
         <div className="side-foot">
-          <span className={`dot ${status?.running ? 'dot-on' : 'dot-off'}`} />
+          <span className={`dot ${statusLoaded && !statusError && status?.running ? 'dot-on' : 'dot-off'}`} />
           <div>
-            <strong>{status?.running ? `opencode ${status.version}` : 'opencode offline'}</strong>
-            <small>{status?.running ? status.url : status?.error ?? 'iniciando…'}</small>
+            <strong>
+              {!statusLoaded
+                ? 'opencode…'
+                : statusError
+                  ? 'opencode sin conexión'
+                  : status?.running
+                    ? `opencode ${status.version}`
+                    : 'opencode offline'}
+            </strong>
+            <small>
+              {!statusLoaded
+                ? 'consultando estado…'
+                : statusError
+                  ? 'sin respuesta del daemon; reintentando…'
+                  : status?.running
+                    ? status.url
+                    : status?.error ?? 'iniciando…'}
+            </small>
           </div>
         </div>
       </aside>
 
       <main className="main">
-        {error && <div className="error-box">{error}</div>}
         <Routes>
-          <Route path="/" element={<HomePage projects={projects} status={status} onNew={() => setShowNew(true)} />} />
+          <Route
+            path="/"
+            element={
+              <HomePage
+                projects={projects}
+                status={status}
+                statusLoaded={statusLoaded}
+                statusError={statusError}
+                loading={!projectsLoaded}
+                error={projectsError}
+                onRetry={() => void load()}
+                onNew={() => setShowNew(true)}
+              />
+            }
+          />
           <Route
             path="/projects/:id"
             element={<ProjectPage onProjectsChanged={load} />}
@@ -231,35 +311,41 @@ export function App() {
           <Route path="/plans/:id" element={<PlanPage />} />
           <Route path="/runs/:id" element={<RunPage />} />
           <Route path="/assistant" element={<AssistantPage projects={projects} onNewProject={() => setShowNew(true)} />} />
+          <Route path="/skills" element={<SkillsPage projects={projects} />} />
           <Route path="/channels" element={<ChannelsPage />} />
           <Route path="/secrets" element={<SecretsPage />} />
           <Route path="/mcp" element={<MCPPage />} />
         </Routes>
       </main>
 
-      <button
-        ref={assistantFabRef}
-        type="button"
-        className={`assistant-fab ${assistantOpen ? 'is-open' : ''}`}
-        aria-label="Abrir asistente"
-        aria-expanded={assistantOpen}
-        aria-controls="floating-assistant-panel"
-        title={assistantOpen ? 'Cerrar asistente' : 'Abrir asistente'}
-        onClick={toggleAssistant}
-      >
-        {assistantOpen ? <X size={20} /> : <Sparkle size={22} weight="fill" />}
-      </button>
+      {location.pathname !== '/assistant' && (
+        <button
+          ref={assistantFabRef}
+          type="button"
+          className={`assistant-fab ${assistantOpen ? 'is-open' : ''}`}
+          aria-label="Abrir asistente"
+          aria-expanded={assistantOpen}
+          aria-controls="floating-assistant-panel"
+          aria-haspopup="dialog"
+          title={assistantOpen ? 'Cerrar asistente' : 'Abrir asistente'}
+          onClick={toggleAssistant}
+        >
+          {assistantOpen ? <X size={20} /> : <Sparkle size={22} weight="fill" />}
+        </button>
+      )}
 
       {assistantOpen && (
         <FloatingAssistant
           embedded
           onClose={closeAssistant}
           getPageContext={() => resolvePageContext(location.pathname)}
+          draft={assistantDraft}
+          onDraftConsumed={() => setAssistantDraft(null)}
         />
       )}
 
       {assistantNotice && !assistantOpen && (
-        <div className="app-toast">
+        <div className="app-toast" role="status" aria-live="polite">
           <button className="app-toast-main" onClick={() => { setAssistantNotice(null); navigate('/assistant') }}>
             <span className="app-toast-icon"><Sparkle size={16} /></span>
             <span>
@@ -298,8 +384,39 @@ function NewProjectModal({
   const [path, setPath] = useState('')
   const [description, setDescription] = useState('')
   const [busy, setBusy] = useState(false)
+  const [analyzing, setAnalyzing] = useState(false)
+  const [analysisDetail, setAnalysisDetail] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [known, setKnown] = useState<OpenCodeProject[]>([])
+  const descriptionLength = [...description].length
+  const tooLong = descriptionLength > 2000
+
+  const briefDetail = (brief: ProjectBrief) => {
+    const parts = [...(brief.stack ?? []), ...(brief.key_dirs ?? []).slice(0, 4)]
+    return parts.length > 0 ? `Detectado: ${parts.join(' · ')}` : null
+  }
+
+  const analyzePath = async (value = path) => {
+    const folder = value.trim()
+    if (!folder || analyzing) return
+    setAnalyzing(true)
+    setError(null)
+    setAnalysisDetail(null)
+    try {
+      const brief = await api.analyzeProjectPath(folder)
+      if (!name.trim() && brief.name) setName(brief.name)
+      if (description.trim() && !window.confirm('¿Reemplazar el objetivo actual con el análisis de la carpeta?')) {
+        setAnalysisDetail(briefDetail(brief))
+        return
+      }
+      setDescription(brief.description)
+      setAnalysisDetail(briefDetail(brief))
+    } catch (err) {
+      setError(friendlyError(err))
+    } finally {
+      setAnalyzing(false)
+    }
+  }
 
   useEffect(() => {
     void api.opencodeProjects()
@@ -309,20 +426,24 @@ function NewProjectModal({
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
-    setBusy(true)
     setError(null)
+    if (tooLong) {
+      setError('El objetivo supera 2.000 caracteres. Resumilo antes de crear el proyecto.')
+      return
+    }
+    setBusy(true)
     try {
       const project = await api.createProject({ name, path, description })
       onCreated(project)
     } catch (err) {
-      setError((err as Error).message)
+      setError(friendlyError(err))
     } finally {
       setBusy(false)
     }
   }
 
   return (
-    <Modal title="Nueva carpeta de trabajo" onClose={onClose}>
+    <Modal title="Nuevo proyecto" onClose={onClose}>
       <form className="form" onSubmit={submit}>
         <label>
           Nombre
@@ -330,9 +451,14 @@ function NewProjectModal({
         </label>
         {known.length > 0 && (
           <label>
-            Carpetas abiertas en opencode
-            <select value="" onChange={(e) => { if (e.target.value) setPath(e.target.value) }}>
-              <option value="">Elegir una carpeta existente…</option>
+            Proyectos abiertos en opencode
+            <select value="" onChange={(e) => {
+              const value = e.target.value
+              if (!value) return
+              setPath(value)
+              void analyzePath(value)
+            }}>
+              <option value="">Elegir una ruta existente…</option>
               {known.map((p) => (
                 <option key={p.path} value={p.path}>{p.path}</option>
               ))}
@@ -340,24 +466,38 @@ function NewProjectModal({
           </label>
         )}
         <label>
-          Carpeta
+          Ruta del proyecto
           <input value={path} onChange={(e) => setPath(e.target.value)} placeholder="~/dev/strix" />
         </label>
+        <div className="head-actions">
+          <button type="button" className="btn btn-ghost" disabled={!path.trim() || analyzing} onClick={() => void analyzePath()}>
+            {analyzing ? 'Analizando…' : 'Analizar carpeta'}
+          </button>
+          {analysisDetail && <span className="hint">{analysisDetail}</span>}
+        </div>
         <label>
-          Objetivo
+          Objetivo / brief
           <textarea
             value={description}
             onChange={(e) => setDescription(e.target.value)}
-            rows={3}
-            placeholder="Qué se trabaja en esta carpeta"
+            rows={6}
+            maxLength={2000}
+            placeholder="Qué es, stack, repos/rutas clave, cómo correr/tests y reglas no obvias"
           />
         </label>
-        {error && <div className="error-box">{error}</div>}
+        <div className="field-note">
+          <span className={tooLong ? 'danger' : 'hint'}>{descriptionLength}/2000 caracteres</span>
+        </div>
+        <p className="hint">
+          <strong>Analizar carpeta</strong> lee README/AGENTS y manifiestos (sin .env ni secretos)
+          y arma un brief corto. Después podés editarlo.
+        </p>
+        {error && <div className="error-box" role="alert">{error}</div>}
         <div className="form-actions">
           <button type="button" className="btn" onClick={onClose}>
             Cancelar
           </button>
-          <button type="submit" className="btn btn-accent" disabled={busy || !name || !path}>
+          <button type="submit" className="btn btn-accent" disabled={busy || tooLong || !name || !path}>
             {busy ? 'Creando…' : 'Crear proyecto'}
           </button>
         </div>

@@ -1,13 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowRight,
-  CalendarBlank,
-  CheckCircle,
   ChatCircleDots,
   Key,
-  Circle,
-  Clock,
   FolderOpen,
   ListChecks,
   Broadcast,
@@ -15,17 +11,20 @@ import {
   Play,
   Plus,
   Robot,
+  ShieldCheck,
   Stack,
   Trash,
 } from '@phosphor-icons/react'
 import { api } from '../api'
-import type { AutomationInfo, Channel, ProjectTelegram, TriggerInfo, ModelInfo, Plan, Project, Run, SecretMeta, SkillInfo, Task, TaskStatus } from '../types'
+import { friendlyError, isAbortError, isNotFound } from '../errors'
+import type { AutomationInfo, ProjectTelegram, TriggerInfo, ModelInfo, Plan, Project, Run, SecretMeta, SkillInfo, Task, TaskStatus } from '../types'
 import { EmptyState, ErrorBox, Modal, Spinner, StatusPill } from '../components/Ui'
 import { SkillPicker } from '../components/SkillPicker'
 import { SecretPicker } from '../components/SecretPicker'
 import { SecretNameField } from '../components/SecretNameField'
 import { PROJECT_SECRET_PREFIX, secretSuffixForSubmit } from '../secrets'
 import { ModelPicker } from '../components/ModelPicker'
+import { runsLabel, stepsLabel } from '../text'
 
 const TASK_STATUS: { value: TaskStatus; label: string }[] = [
   { value: 'inbox', label: 'Bandeja' },
@@ -36,204 +35,451 @@ const TASK_STATUS: { value: TaskStatus; label: string }[] = [
   { value: 'canceled', label: 'Cancelado' },
 ]
 
-const statusLabel = (status: string) => TASK_STATUS.find((s) => s.value === status)?.label ?? status
+const TAB_ORDER = ['planner', 'plans', 'runs', 'secretos', 'automations', 'triggers', 'permisos', 'telegram'] as const
+type ProjectTab = (typeof TAB_ORDER)[number]
 
 export function ProjectPage({ onProjectsChanged }: { onProjectsChanged: () => Promise<void> }) {
   const { id = '' } = useParams()
   const navigate = useNavigate()
+  const idRef = useRef(id)
+  idRef.current = id
   const [project, setProject] = useState<Project | null>(null)
   const [tasks, setTasks] = useState<Task[]>([])
   const [plans, setPlans] = useState<Plan[]>([])
   const [runs, setRuns] = useState<Run[]>([])
-  const [tab, setTab] = useState<'planner' | 'plans' | 'runs' | 'secretos' | 'automations' | 'triggers' | 'telegram'>('planner')
+  const [tab, setTab] = useState<ProjectTab>('planner')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [notFound, setNotFound] = useState(false)
+  const [catalogError, setCatalogError] = useState<string | null>(null)
   const [editingTask, setEditingTask] = useState<Task | null>(null)
   const [showTask, setShowTask] = useState(false)
   const [showPlan, setShowPlan] = useState(false)
-  const [channels, setChannels] = useState<Channel[]>([])
+  const [showProjectEdit, setShowProjectEdit] = useState(false)
   const [envSecrets, setEnvSecrets] = useState<SecretMeta[]>([])
   const [secretsLoaded, setSecretsLoaded] = useState(false)
+  const [secretsLoading, setSecretsLoading] = useState(false)
+  const [secretsError, setSecretsError] = useState<string | null>(null)
   const [automations, setAutomations] = useState<AutomationInfo[]>([])
   const [automationNotice, setAutomationNotice] = useState<string | null>(null)
+  const [automationsLoading, setAutomationsLoading] = useState(false)
+  const [automationsError, setAutomationsError] = useState<string | null>(null)
   const [triggers, setTriggers] = useState<TriggerInfo[]>([])
+  const [triggersLoading, setTriggersLoading] = useState(false)
+  const [triggersError, setTriggersError] = useState<string | null>(null)
   const [telegramSettings, setTelegramSettings] = useState<ProjectTelegram | null>(null)
+  const [telegramLoading, setTelegramLoading] = useState(false)
+  const [telegramError, setTelegramError] = useState<string | null>(null)
+  const [toolPolicies, setToolPolicies] = useState<Record<string, string>>({})
+  const [policiesLoading, setPoliciesLoading] = useState(false)
+  const [policiesError, setPoliciesError] = useState<string | null>(null)
+  const [revokingPolicy, setRevokingPolicy] = useState<string | null>(null)
   const [models, setModels] = useState<ModelInfo[]>([])
   const [skills, setSkills] = useState<SkillInfo[]>([])
   const [selectedRuns, setSelectedRuns] = useState<string[]>([])
+  const [runsLoading, setRunsLoading] = useState(false)
+  const [runsError, setRunsError] = useState<string | null>(null)
+  const [pollError, setPollError] = useState<string | null>(null)
+  const pendingRef = useRef<Set<string>>(new Set())
+  const [pending, setPending] = useState<string[]>([])
 
-  const load = async () => {
+  const runAction = useCallback(async (key: string, action: () => Promise<void>): Promise<boolean> => {
+    if (pendingRef.current.has(key)) return false
+    setError(null)
+    pendingRef.current.add(key)
+    setPending([...pendingRef.current])
     try {
-      const data = await api.project(id)
-      setProject(data.project)
-      setTasks(data.tasks)
-      setPlans(data.plans)
-      setError(null)
-      void api.models().then((r) => setModels(r.data)).catch(() => undefined)
-      void api.skills(id).then((r) => setSkills(r.data)).catch(() => undefined)
-      void api.secrets(id).then((r) => setEnvSecrets(r.data ?? [])).catch(() => undefined)
+      await action()
+      return true
     } catch (err) {
-      setError((err as Error).message)
+      setError(friendlyError(err))
+      return false
     } finally {
-      setLoading(false)
+      pendingRef.current.delete(key)
+      setPending([...pendingRef.current])
     }
-  }
+  }, [])
 
-  const loadRuns = async () => {
+  const loadProject = useCallback(async (signal?: AbortSignal, silent = false) => {
+    const requestedId = id
+    if (!silent) setLoading(true)
     try {
-      const data = await api.projectRuns(id)
-      setRuns(data.data)
-      setSelectedRuns((prev) => prev.filter((id) => data.data.some((run) => run.id === id)))
-    } catch {
-      /* the run list is secondary */
+      const data = await api.project(id, signal)
+      if (signal?.aborted || requestedId !== idRef.current) return
+      // Polling often returns the same payload. Keeping the previous arrays
+      // avoids re-rendering (and re-animating) the whole page every 2 seconds.
+      setProject((prev) => (prev && sameProject(prev, data.project) ? prev : data.project))
+      setTasks((prev) => (sameTasks(prev, data.tasks) ? prev : data.tasks))
+      setPlans((prev) => (samePlans(prev, data.plans) ? prev : data.plans))
+      setError(null)
+      setNotFound(false)
+      setPollError(null)
+    } catch (err) {
+      if (isAbortError(err)) return
+      if (isNotFound(err)) {
+        setNotFound(true)
+        setError('Este proyecto no existe o fue borrado.')
+      } else if (silent) {
+        setPollError(friendlyError(err))
+      } else {
+        setError(friendlyError(err))
+      }
+    } finally {
+      if (!silent && !signal?.aborted) setLoading(false)
     }
-  }
+  }, [id])
 
-  useEffect(() => {
-    setLoading(true)
-    void load()
+  const loadCatalog = useCallback(async (signal?: AbortSignal) => {
+    const requestedId = id
+    const [modelsResult, skillsResult, secretsResult] = await Promise.allSettled([
+      api.models(signal),
+      api.skills(id, signal),
+      api.secrets(id, signal),
+    ])
+    if (signal?.aborted || requestedId !== idRef.current) return
+    const failures: string[] = []
+    if (modelsResult.status === 'fulfilled') setModels(modelsResult.value.data)
+    else if (!isAbortError(modelsResult.reason)) failures.push(friendlyError(modelsResult.reason))
+    if (skillsResult.status === 'fulfilled') setSkills(skillsResult.value.data)
+    else if (!isAbortError(skillsResult.reason)) failures.push(friendlyError(skillsResult.reason))
+    if (secretsResult.status === 'fulfilled') {
+      setEnvSecrets(secretsResult.value.data ?? [])
+      setSecretsLoaded(secretsResult.value.project_loaded)
+    } else if (!isAbortError(secretsResult.reason)) failures.push(friendlyError(secretsResult.reason))
+    setCatalogError(failures[0] ?? null)
+  }, [id])
+
+  const loadRuns = useCallback(async (signal?: AbortSignal, silent = false) => {
+    const requestedId = id
+    if (!silent) setRunsLoading(true)
+    try {
+      const data = await api.projectRuns(id, signal)
+      if (signal?.aborted || requestedId !== idRef.current) return
+      setRuns((prev) => (sameRuns(prev, data.data) ? prev : data.data))
+      setSelectedRuns((prev) => prev.filter((runID) => data.data.some((run) => run.id === runID)))
+      setRunsError(null)
+    } catch (err) {
+      if (!isAbortError(err)) setRunsError(friendlyError(err))
+    } finally {
+      if (!silent && !signal?.aborted) setRunsLoading(false)
+    }
+  }, [id])
+
+  const loadSecrets = useCallback(async (signal?: AbortSignal) => {
+    const requestedId = id
+    setSecretsLoading(true)
+    setSecretsError(null)
+    try {
+      const result = await api.secrets(id, signal)
+      if (signal?.aborted || requestedId !== idRef.current) return
+      setEnvSecrets(result.data ?? [])
+      setSecretsLoaded(result.project_loaded)
+      setSecretsError(null)
+    } catch (err) {
+      if (!isAbortError(err)) setSecretsError(friendlyError(err))
+    } finally {
+      if (!signal?.aborted && requestedId === idRef.current) setSecretsLoading(false)
+    }
+  }, [id])
+
+  const loadAutomations = useCallback(async (signal?: AbortSignal) => {
+    const requestedId = id
+    setAutomationsLoading(true)
+    setAutomationsError(null)
+    try {
+      const result = await api.automations(id, signal)
+      if (signal?.aborted || requestedId !== idRef.current) return
+      setAutomations(result.data)
+      setAutomationNotice(result.available === false ? result.detail ?? 'No disponible en esta versión de opencode.' : null)
+      setAutomationsError(null)
+    } catch (err) {
+      if (!isAbortError(err)) setAutomationsError(friendlyError(err))
+    } finally {
+      if (!signal?.aborted && requestedId === idRef.current) setAutomationsLoading(false)
+    }
+  }, [id])
+
+  const loadTriggers = useCallback(async (signal?: AbortSignal) => {
+    const requestedId = id
+    setTriggersLoading(true)
+    setTriggersError(null)
+    try {
+      const result = await api.triggers(id, signal)
+      if (signal?.aborted || requestedId !== idRef.current) return
+      setTriggers(result.data)
+      setTriggersError(null)
+    } catch (err) {
+      if (!isAbortError(err)) setTriggersError(friendlyError(err))
+    } finally {
+      if (!signal?.aborted && requestedId === idRef.current) setTriggersLoading(false)
+    }
+  }, [id])
+
+  const loadTelegram = useCallback(async (signal?: AbortSignal) => {
+    const requestedId = id
+    setTelegramLoading(true)
+    setTelegramError(null)
+    try {
+      const settings = await api.projectTelegram(id, signal)
+      if (signal?.aborted || requestedId !== idRef.current) return
+      setTelegramSettings(settings)
+      setTelegramError(null)
+    } catch (err) {
+      if (!isAbortError(err)) setTelegramError(friendlyError(err))
+    } finally {
+      if (!signal?.aborted && requestedId === idRef.current) setTelegramLoading(false)
+    }
+  }, [id])
+
+  const loadPolicies = useCallback(async (signal?: AbortSignal) => {
+    const requestedId = id
+    setPoliciesLoading(true)
+    setPoliciesError(null)
+    try {
+      const policies = await api.toolPolicies(id, signal)
+      if (signal?.aborted || requestedId !== idRef.current) return
+      setToolPolicies(policies)
+      setPoliciesError(null)
+    } catch (err) {
+      if (!isAbortError(err)) setPoliciesError(friendlyError(err))
+    } finally {
+      if (!signal?.aborted && requestedId === idRef.current) setPoliciesLoading(false)
+    }
   }, [id])
 
   useEffect(() => {
-    if (tab === 'runs') void loadRuns()
-    if (tab === 'secretos') {
-      void api.secrets(id).then((result) => {
-        setEnvSecrets(result.data ?? [])
-        setSecretsLoaded(result.project_loaded)
-      }).catch(() => undefined)
-    }
-    if (tab === 'automations') {
-      void api.automations(id).then((result) => {
-        setAutomations(result.data)
-        setAutomationNotice(result.available === false ? result.detail ?? 'No disponible en esta versión de opencode.' : null)
-      }).catch(() => undefined)
-    }
-    if (tab === 'triggers') {
-      void api.triggers(id).then((result) => setTriggers(result.data)).catch(() => undefined)
-    }
-    if (tab === 'telegram') {
-      void api.projectTelegram(id).then(setTelegramSettings).catch(() => undefined)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, id])
+    const controller = new AbortController()
+    // Reset everything from the previous project before the new response arrives.
+    setProject(null)
+    setTasks([])
+    setPlans([])
+    setRuns([])
+    setSelectedRuns([])
+    setEnvSecrets([])
+    setSecretsLoaded(false)
+    setAutomations([])
+    setAutomationNotice(null)
+    setTriggers([])
+    setTelegramSettings(null)
+    setToolPolicies({})
+    setPoliciesError(null)
+    setLoading(true)
+    setError(null)
+    setNotFound(false)
+    setCatalogError(null)
+    setRunsError(null)
+    setSecretsError(null)
+    setAutomationsError(null)
+    setTriggersError(null)
+    setTelegramError(null)
+    setPollError(null)
+    void loadProject(controller.signal)
+    void loadCatalog(controller.signal)
+    return () => controller.abort()
+  }, [id, loadProject, loadCatalog])
 
   useEffect(() => {
-    const active = plans.some((plan) =>
-      plan.last_run_status === 'running' ||
-      plan.last_run_status === 'queued' ||
-      plan.last_run_status === 'waiting_approval',
-    )
-    if (!active) return
-    const timer = window.setInterval(() => void load(), 2000)
-    return () => window.clearInterval(timer)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [plans])
+    const controller = new AbortController()
+    if (tab === 'runs') void loadRuns(controller.signal)
+    if (tab === 'secretos') void loadSecrets(controller.signal)
+    if (tab === 'automations') void loadAutomations(controller.signal)
+    if (tab === 'triggers') void loadTriggers(controller.signal)
+    if (tab === 'telegram') void loadTelegram(controller.signal)
+    if (tab === 'permisos') void loadPolicies(controller.signal)
+    return () => controller.abort()
+  }, [tab, id, loadRuns, loadSecrets, loadAutomations, loadTriggers, loadTelegram, loadPolicies])
 
-  useEffect(() => {
-    if (!runs.some((run) => run.status === 'running' || run.status === 'queued' || run.status === 'waiting_approval')) return
-    const timer = window.setInterval(() => void loadRuns(), 1500)
-    return () => window.clearInterval(timer)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [runs])
-
-  const setTaskStatus = async (task: Task, status: TaskStatus) => {
-    const updated = await api.updateTask(task.id, { status })
-    setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)))
+  const revokePolicy = async (action: string) => {
+    setRevokingPolicy(action)
+    setPoliciesError(null)
+    try {
+      await api.revokeToolPolicy(id, action)
+      await loadPolicies()
+    } catch (err) {
+      setPoliciesError(friendlyError(err))
+    } finally {
+      setRevokingPolicy(null)
+    }
   }
+
+  const activePlans = plans.some((plan) =>
+    plan.last_run_status === 'running' ||
+    plan.last_run_status === 'queued' ||
+    plan.last_run_status === 'waiting_approval',
+  )
+
+  useEffect(() => {
+    if (!activePlans) return
+    const controller = new AbortController()
+    // Only the project (tasks/plans) is polled; models/skills/secrets are static.
+    const timer = window.setInterval(() => void loadProject(controller.signal, true), 2000)
+    return () => {
+      controller.abort()
+      window.clearInterval(timer)
+    }
+  }, [activePlans, loadProject])
+
+  const activeRuns = runs.some((run) =>
+    run.status === 'running' || run.status === 'queued' || run.status === 'waiting_approval',
+  )
+
+  useEffect(() => {
+    if (!activeRuns) return
+    const controller = new AbortController()
+    const timer = window.setInterval(() => void loadRuns(controller.signal, true), 1500)
+    return () => {
+      controller.abort()
+      window.clearInterval(timer)
+    }
+  }, [activeRuns, loadRuns])
+
+  const setTaskStatus = (task: Task, status: TaskStatus) =>
+    runAction(`task-${task.id}`, async () => {
+      const updated = await api.updateTask(task.id, { status })
+      setTasks((prev) => prev.map((item) => (item.id === updated.id ? updated : item)))
+    })
 
   const removeTask = async (task: Task) => {
     if (!window.confirm(`¿Borrar la tarea «${task.title}»?`)) return
-    await api.deleteTask(task.id)
-    setTasks((prev) => prev.filter((t) => t.id !== task.id))
+    await runAction(`delete-task-${task.id}`, async () => {
+      await api.deleteTask(task.id)
+      setTasks((prev) => prev.filter((item) => item.id !== task.id))
+    })
   }
 
   const runTask = async (task: Task) => {
-    try {
+    await runAction(`run-task-${task.id}`, async () => {
       const run = await api.runTask(task.id)
       navigate(`/runs/${run.id}`)
-    } catch (err) {
-      setError((err as Error).message)
-    }
+    })
   }
 
   const runPlan = async (plan: Plan) => {
-    try {
+    await runAction(`run-plan-${plan.id}`, async () => {
       const run = await api.runPlan(plan.id)
       navigate(`/runs/${run.id}`)
-    } catch (err) {
-      setError((err as Error).message)
-    }
+    })
   }
 
   const removePlan = async (plan: Plan) => {
     if (!window.confirm(`¿Borrar el plan «${plan.name}»?`)) return
-    await api.deletePlan(plan.id)
-    setPlans((prev) => prev.filter((p) => p.id !== plan.id))
+    await runAction(`delete-plan-${plan.id}`, async () => {
+      await api.deletePlan(plan.id)
+      setPlans((prev) => prev.filter((item) => item.id !== plan.id))
+    })
   }
 
-  if (loading) return <Spinner label="Cargando carpeta…" />
-  if (!project) return <ErrorBox error={error ?? 'Proyecto no encontrado'} />
+  const refresh = () => runAction('refresh', async () => {
+    await onProjectsChanged()
+    await Promise.all([loadProject(undefined, true), loadCatalog()])
+    if (tab === 'runs') await loadRuns(undefined, true)
+  })
+
+  const onTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, current: ProjectTab) => {
+    const index = TAB_ORDER.indexOf(current)
+    let next = index
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (index + 1) % TAB_ORDER.length
+    else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (index - 1 + TAB_ORDER.length) % TAB_ORDER.length
+    else if (event.key === 'Home') next = 0
+    else if (event.key === 'End') next = TAB_ORDER.length - 1
+    else return
+    event.preventDefault()
+    const target = TAB_ORDER[next]
+    setTab(target)
+    document.getElementById(`tab-${target}`)?.focus()
+  }
+
+  const tabProps = (key: ProjectTab) => ({
+    role: 'tab',
+    id: `tab-${key}`,
+    'aria-selected': tab === key,
+    'aria-controls': `panel-${key}`,
+    tabIndex: tab === key ? 0 : -1,
+    onKeyDown: (event: React.KeyboardEvent<HTMLButtonElement>) => onTabKeyDown(event, key),
+  })
+
+  if (loading) return <Spinner label="Cargando proyecto…" />
+  if (!project) {
+    return (
+      <div className="page">
+        <ErrorBox error={error ?? 'Proyecto no encontrado'} />
+        <div className="head-actions">
+          {notFound ? (
+            <Link className="btn btn-accent" to="/">Volver al inicio</Link>
+          ) : (
+            <button className="btn btn-accent" onClick={() => void loadProject()}>Reintentar</button>
+          )}
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="page">
       <header className="page-head">
         <div>
-          <span className="eyebrow">
+          <span className="eyebrow path">
             <FolderOpen size={14} /> {project.path}
           </span>
           <h1>{project.name}</h1>
-          <p className="muted">{project.description || 'Sin objetivo escrito.'}</p>
+          <ProjectDescription text={project.description} />
         </div>
         <div className="head-actions">
-          <button className="btn btn-ghost" onClick={async () => {
-            await onProjectsChanged()
-            void load()
-          }}>
-            Refrescar
+          <button className="btn btn-ghost" onClick={() => setShowProjectEdit(true)}>
+            <PencilSimple size={15} /> Editar
           </button>
-          <button className="btn btn-ghost danger" onClick={async () => {
+          <button className="btn btn-ghost" disabled={pending.includes('refresh')} onClick={() => void refresh()}>
+            {pending.includes('refresh') ? 'Refrescando…' : 'Refrescar'}
+          </button>
+          <button className="btn btn-ghost danger" disabled={pending.includes('delete-project')} onClick={() => void runAction('delete-project', async () => {
             if (!window.confirm(`¿Borrar el proyecto «${project.name}» y sus planes/tareas?`)) return
             await api.deleteProject(project.id)
             await onProjectsChanged()
             navigate('/')
-          }}>
+          })}>
             <Trash size={15} /> Borrar
           </button>
         </div>
       </header>
 
       <ErrorBox error={error} />
+      <ErrorBox error={catalogError} />
+      {pollError && <div className="error-box" role="alert">Sin conexión mientras se actualizaba el proyecto: {pollError}</div>}
 
-      <div className="tabs">
-        <button className={tab === 'planner' ? 'active' : ''} onClick={() => setTab('planner')}>
+      <div className="tabs" role="tablist" aria-label="Secciones del proyecto">
+        <button {...tabProps('planner')} className={tab === 'planner' ? 'active' : ''} onClick={() => setTab('planner')}>
           <ListChecks size={16} /> Tareas <span>{tasks.length}</span>
         </button>
-        <button className={tab === 'plans' ? 'active' : ''} onClick={() => setTab('plans')}>
+        <button {...tabProps('plans')} className={tab === 'plans' ? 'active' : ''} onClick={() => setTab('plans')}>
           <Stack size={16} /> Planes <span>{plans.length}</span>
         </button>
-        <button className={tab === 'runs' ? 'active' : ''} onClick={() => setTab('runs')}>
-          <Play size={16} /> Ejecuciones
+        <button {...tabProps('runs')} className={tab === 'runs' ? 'active' : ''} onClick={() => setTab('runs')}>
+          <Play size={16} /> Runs
         </button>
-        <button className={tab === 'secretos' ? 'active' : ''} onClick={() => setTab('secretos')}>
+        <button {...tabProps('secretos')} className={tab === 'secretos' ? 'active' : ''} onClick={() => setTab('secretos')}>
           <Key size={16} /> Secretos
         </button>
-        <button className={tab === 'automations' ? 'active' : ''} onClick={() => setTab('automations')}>
-          <Robot size={16} /> Autom.
+        <button {...tabProps('automations')} className={tab === 'automations' ? 'active' : ''} onClick={() => setTab('automations')}>
+          <Robot size={16} /> Automatizaciones
         </button>
-        <button className={tab === 'triggers' ? 'active' : ''} onClick={() => setTab('triggers')}>
-          <Broadcast size={16} /> Triggers
+        <button {...tabProps('triggers')} className={tab === 'triggers' ? 'active' : ''} onClick={() => setTab('triggers')}>
+          <Broadcast size={16} /> Disparadores
         </button>
-        <button className={tab === 'telegram' ? 'active' : ''} onClick={() => setTab('telegram')}>
+        <button {...tabProps('permisos')} className={tab === 'permisos' ? 'active' : ''} onClick={() => setTab('permisos')}>
+          <ShieldCheck size={16} /> Permisos
+        </button>
+        <button {...tabProps('telegram')} className={tab === 'telegram' ? 'active' : ''} onClick={() => setTab('telegram')}>
           <ChatCircleDots size={16} /> Alertas
         </button>
       </div>
 
       {tab === 'planner' && (
+        <div className="tab-panel" role="tabpanel" id="panel-planner" aria-labelledby="tab-planner">
         <section className="panel">
           <div className="panel-head">
             <div>
               <h2>Tareas</h2>
-              <p>Lo que hay que hacer en esta carpeta, sin depender de ClickUp.</p>
+              <p>Lo que hay que hacer en este proyecto, sin depender de ClickUp.</p>
             </div>
             <button className="btn btn-accent" onClick={() => { setEditingTask(null); setShowTask(true) }}>
               <Plus size={16} weight="bold" /> Tarea
@@ -250,12 +496,12 @@ export function ProjectPage({ onProjectsChanged }: { onProjectsChanged: () => Pr
               <table className="table planner-table">
                 <thead>
                   <tr>
-                    <th>Estado</th>
-                    <th>Tarea</th>
-                    <th>Prioridad</th>
-                    <th>Vence</th>
-                    <th>Plan</th>
-                    <th />
+                    <th scope="col">Estado</th>
+                    <th scope="col">Tarea</th>
+                    <th scope="col">Prioridad</th>
+                    <th scope="col">Vence</th>
+                    <th scope="col">Plan</th>
+                    <th scope="col"><span className="sr-only">Acciones</span></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -267,6 +513,8 @@ export function ProjectPage({ onProjectsChanged }: { onProjectsChanged: () => Pr
                           <select
                             className={`status-select status-${task.status}`}
                             value={task.status}
+                            aria-label={`Estado de ${task.title}`}
+                            disabled={pending.includes(`task-${task.id}`)}
                             onChange={(event) => void setTaskStatus(task, event.target.value as TaskStatus)}
                           >
                             {TASK_STATUS.map((s) => (
@@ -283,6 +531,9 @@ export function ProjectPage({ onProjectsChanged }: { onProjectsChanged: () => Pr
                             {task.repeat_seconds > 0 && <span className="mini-badge repeat">cada {formatInterval(task.repeat_seconds)}</span>}
                             {task.next_run_at && <span className="mini-badge next">próximo {formatDateTime(task.next_run_at)}</span>}
                           </span>
+                          <small className="task-plan-inline">
+                            {task.mode === 'direct' ? 'Directa, sin plan' : plan ? `Plan · ${plan.name}` : 'Sin plan'}
+                          </small>
                         </td>
                         <td><span className={`prio prio-${task.priority}`}>P{task.priority}</span></td>
                         <td className="mono muted">{task.due_at ? formatDate(task.due_at) : '—'}</td>
@@ -295,15 +546,15 @@ export function ProjectPage({ onProjectsChanged }: { onProjectsChanged: () => Pr
                         </td>
                         <td className="row-actions">
                           {plan && (
-                            <button className="icon-btn" title="Ejecutar plan" onClick={() => void runTask(task)}>
-                              <Play size={16} weight="fill" />
+                            <button className="icon-btn" title="Ejecutar plan" aria-label={`Ejecutar el plan de ${task.title}`} disabled={pending.includes(`run-task-${task.id}`)} onClick={() => void runTask(task)}>
+                              <Play size={16} weight="fill" aria-hidden="true" />
                             </button>
                           )}
-                          <button className="icon-btn" title="Editar" onClick={() => { setEditingTask(task); setShowTask(true) }}>
-                            <PencilSimple size={16} />
+                          <button className="icon-btn" title="Editar" aria-label={`Editar ${task.title}`} onClick={() => { setEditingTask(task); setShowTask(true) }}>
+                            <PencilSimple size={16} aria-hidden="true" />
                           </button>
-                          <button className="icon-btn danger" title="Borrar" onClick={() => void removeTask(task)}>
-                            <Trash size={16} />
+                          <button className="icon-btn danger" title="Borrar" aria-label={`Borrar ${task.title}`} disabled={pending.includes(`delete-task-${task.id}`)} onClick={() => void removeTask(task)}>
+                            <Trash size={16} aria-hidden="true" />
                           </button>
                         </td>
                       </tr>
@@ -314,9 +565,11 @@ export function ProjectPage({ onProjectsChanged }: { onProjectsChanged: () => Pr
             </div>
           )}
         </section>
+        </div>
       )}
 
       {tab === 'plans' && (
+        <div className="tab-panel" role="tabpanel" id="panel-plans" aria-labelledby="tab-plans">
         <section className="panel">
           <div className="panel-head">
             <div>
@@ -339,7 +592,7 @@ export function ProjectPage({ onProjectsChanged }: { onProjectsChanged: () => Pr
                 <article key={plan.id} className="plan-card">
                   <div className="plan-card-head">
                     <span className={`dot ${plan.enabled ? 'dot-on' : 'dot-off'}`} />
-                    <span className="muted">{plan.steps.length} pasos</span>
+                    <span className="muted">{stepsLabel(plan.steps.length)}</span>
                     {plan.last_run_status ? (
                       <StatusPill status={plan.last_run_status} label={planRunLabel(plan.last_run_status)} />
                     ) : (
@@ -352,7 +605,7 @@ export function ProjectPage({ onProjectsChanged }: { onProjectsChanged: () => Pr
                     {stagesOf(plan).map((stage) => <span key={stage}>{stage}</span>)}
                   </div>
                   <div className="plan-model">
-                    <span>{plan.model ? shortModel(plan.model) : 'modelo default'}</span>
+                    <span>{plan.model ? shortModel(plan.model) : 'modelo predeterminado'}</span>
                     {plan.effort && <span>· {plan.effort}</span>}
                   </div>
                   <div className="plan-actions">
@@ -361,14 +614,14 @@ export function ProjectPage({ onProjectsChanged }: { onProjectsChanged: () => Pr
                     </Link>
                     {plan.last_run_id && (
                       <Link className="btn btn-ghost" to={`/runs/${plan.last_run_id}`}>
-                        <Play size={15} /> Última ejecución
+                        <Play size={15} /> Último run
                       </Link>
                     )}
-                    <button className="btn btn-accent" disabled={plan.steps.length === 0} onClick={() => void runPlan(plan)}>
+                    <button className="btn btn-accent" disabled={pending.includes(`run-plan-${plan.id}`) || plan.steps.length === 0} onClick={() => void runPlan(plan)}>
                       <Play size={15} weight="fill" /> Ejecutar
                     </button>
-                    <button className="icon-btn danger" onClick={() => void removePlan(plan)}>
-                      <Trash size={15} />
+                    <button className="icon-btn danger" title="Borrar plan" aria-label={`Borrar el plan ${plan.name}`} disabled={pending.includes(`delete-plan-${plan.id}`)} onClick={() => void removePlan(plan)}>
+                      <Trash size={15} aria-hidden="true" />
                     </button>
                   </div>
                 </article>
@@ -376,137 +629,265 @@ export function ProjectPage({ onProjectsChanged }: { onProjectsChanged: () => Pr
             </div>
           )}
         </section>
+        </div>
       )}
 
       {tab === 'runs' && (
+        <div className="tab-panel" role="tabpanel" id="panel-runs" aria-labelledby="tab-runs">
         <section className="panel">
           <div className="panel-head">
             <div>
-              <h2>Ejecuciones</h2>
+              <h2>Runs</h2>
               <p>Qué se ejecutó, cuándo y con qué resultado.</p>
             </div>
             <div className="head-actions">
               {selectedRuns.length > 0 && (
-                <button className="btn btn-ghost danger" onClick={async () => {
-                  if (!window.confirm(`¿Borrar ${selectedRuns.length} ejecución(es) y sus sesiones?`)) return
+                <button className="btn btn-ghost danger" disabled={pending.includes('delete-selected-runs')} onClick={() => void runAction('delete-selected-runs', async () => {
+                  if (!window.confirm(`¿Borrar ${runsLabel(selectedRuns.length)} y sus sesiones?`)) return
                   await api.deleteRuns(selectedRuns)
                   setSelectedRuns([])
                   await loadRuns()
-                }}>
+                })}>
                   <Trash size={15} /> Borrar seleccionados
                 </button>
               )}
-              <button className="btn btn-ghost danger" disabled={runs.length === 0} onClick={async () => {
-                if (!window.confirm('¿Borrar TODAS las ejecuciones de este proyecto y sus sesiones?')) return
+              <button className="btn btn-ghost danger" disabled={runs.length === 0 || pending.includes('delete-all-runs')} onClick={() => void runAction('delete-all-runs', async () => {
+                if (!window.confirm('¿Borrar TODOS los runs de este proyecto y sus sesiones?')) return
                 await api.deleteRuns(runs.map((run) => run.id))
                 setSelectedRuns([])
                 await loadRuns()
-              }}>
+              })}>
                 <Trash size={15} /> Borrar todos
               </button>
-              <button className="btn btn-ghost" onClick={() => void loadRuns()}>Refrescar</button>
+              <button className="btn btn-ghost" disabled={runsLoading} onClick={() => void loadRuns()}>Refrescar</button>
             </div>
           </div>
-          {runs.length === 0 ? (
-            <EmptyState title="Sin ejecuciones" hint="Cuando ejecutes un plan, el run aparece acá con sus pasos y sesiones." />
+          <ErrorBox error={runsError} />
+          {runsLoading && runs.length === 0 ? (
+            <Spinner label="Cargando runs…" />
+          ) : runs.length === 0 ? (
+            runsError ? (
+              <EmptyState title="No pude cargar los runs" hint={runsError} action={<button className="btn btn-accent" onClick={() => void loadRuns()}>Reintentar</button>} />
+            ) : (
+              <EmptyState title="Sin runs" hint="Cuando ejecutes un plan, el run aparece acá con sus pasos y sesiones." />
+            )
           ) : (
             <div className="run-list">
               {runs.map((run) => (
-                <Link key={run.id} to={`/runs/${run.id}`} className="run-row">
+                <div key={run.id} className="run-row">
                   <input
                     type="checkbox"
                     className="run-check"
                     checked={selectedRuns.includes(run.id)}
-                    onClick={(e) => e.stopPropagation()}
+                    aria-label={`Seleccionar ${run.title || plans.find((plan) => plan.id === run.plan_id)?.name || 'run'}`}
                     onChange={(e) => {
-                      e.stopPropagation()
                       setSelectedRuns((prev) =>
                         e.target.checked ? [...prev, run.id] : prev.filter((id) => id !== run.id),
                       )
                     }}
                   />
-                  <StatusPill status={run.status} label={runLabel(run.status)} />
-                  <div className="run-row-main">
-                    <strong>{run.steps[0]?.stage || 'Ejecución'}</strong>
-                    <small>{run.steps.length} pasos · {formatDateTime(run.started_at)}</small>
-                  </div>
-                  <div className="run-row-meta">
-                    <span>{run.steps.filter((s) => s.status === 'completed').length}/{run.steps.length}</span>
-                    <ArrowRight size={16} />
-                  </div>
-                </Link>
+                  <Link to={`/runs/${run.id}`} className="run-row-link">
+                    <StatusPill status={run.status} label={runLabel(run.status)} />
+                    <div className="run-row-main">
+                      <strong>{run.title || plans.find((plan) => plan.id === run.plan_id)?.name || 'Run'}</strong>
+                      <small>{stepsLabel(run.steps.length)} · {formatDateTime(run.started_at)}</small>
+                    </div>
+                    <div className="run-row-meta">
+                      <span>{run.steps.filter((s) => s.status === 'completed').length}/{run.steps.length}</span>
+                      <ArrowRight size={16} />
+                    </div>
+                  </Link>
+                </div>
               ))}
             </div>
           )}
         </section>
+        </div>
       )}
 
-      {tab === 'telegram' && telegramSettings && (
-        <TelegramAlertsPanel
-          projectID={project.id}
-          settings={telegramSettings}
-          onSaved={setTelegramSettings}
-        />
+      {tab === 'permisos' && (
+        <div className="tab-panel" role="tabpanel" id="panel-permisos" aria-labelledby="tab-permisos">
+          <section className="panel">
+            <div className="panel-head">
+              <div>
+                <h2>Autonomía</h2>
+                <p>Cuando respondés <strong>Permitir siempre</strong>, Nexus guarda esa tool para este proyecto. Se aplica a los próximos pasos, runs y sesiones del asistente sin volver a preguntar.</p>
+              </div>
+              <span className="muted">{Object.keys(toolPolicies).length} permitidas</span>
+            </div>
+            <ErrorBox error={policiesError} />
+            {policiesLoading ? (
+              <Spinner label="Cargando permisos…" />
+            ) : Object.keys(toolPolicies).length === 0 ? (
+              <div className="empty compact">
+                <div className="empty-orb"><ShieldCheck size={24} /></div>
+                <h3>Sin permisos guardados</h3>
+                <p>La próxima vez que un run pida permiso, elegí <strong>Permitir siempre</strong> para no volver a responder lo mismo.</p>
+              </div>
+            ) : (
+              <div className="channel-list">
+                {Object.entries(toolPolicies).map(([action, effect]) => (
+                  <div key={action} className="channel-row">
+                    <span className="skill-icon"><ShieldCheck size={15} /></span>
+                    <div className="channel-main">
+                      <div className="channel-title">
+                        <strong>{action}</strong>
+                        <span className="mcp-kind">{effect === 'allow' ? 'permitido siempre' : effect}</span>
+                      </div>
+                      <small className="skill-desc">Se aplica a los runs y al asistente de este proyecto.</small>
+                    </div>
+                    <div className="channel-actions">
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        disabled={revokingPolicy === action}
+                        onClick={() => void revokePolicy(action)}
+                      >
+                        {revokingPolicy === action ? 'Revocando…' : 'Revocar'}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+            <p className="hint">
+              <strong>Permitir una vez</strong> no se guarda. Al revocar, la próxima vez se vuelve a preguntar.
+              Las sesiones nuevas de opencode reciben estas políticas al crearse.
+            </p>
+          </section>
+        </div>
+      )}
+
+      {tab === 'telegram' && (
+        <div className="tab-panel" role="tabpanel" id="panel-telegram" aria-labelledby="tab-telegram">
+        {telegramLoading && !telegramSettings ? (
+          <Spinner label="Cargando alertas…" />
+        ) : telegramError ? (
+          <section className="panel">
+            <div className="error-box" role="alert">
+              {telegramError}
+              <button className="btn btn-ghost" onClick={() => void loadTelegram()}>Reintentar</button>
+            </div>
+          </section>
+        ) : telegramSettings ? (
+          <TelegramAlertsPanel
+            key={project.id}
+            projectID={project.id}
+            settings={telegramSettings}
+            onSaved={setTelegramSettings}
+          />
+        ) : null}
+        </div>
       )}
 
       {tab === 'triggers' && (
-        <TriggersPanel
-          projectID={project.id}
-          plans={plans}
-          tasks={tasks}
-          triggers={triggers}
-          onChanged={async () => setTriggers((await api.triggers(project.id)).data)}
-        />
+        <div className="tab-panel" role="tabpanel" id="panel-triggers" aria-labelledby="tab-triggers">
+        {triggersLoading && triggers.length === 0 ? (
+          <Spinner label="Cargando disparadores…" />
+        ) : triggersError && triggers.length === 0 ? (
+          <div className="panel">
+            <div className="error-box" role="alert">
+              {triggersError}
+              <button className="btn btn-ghost" onClick={() => void loadTriggers()}>Reintentar</button>
+            </div>
+          </div>
+        ) : (
+          <>
+            {triggersError && (
+              <div className="error-box" role="alert">
+                {triggersError}
+                <button className="btn btn-ghost" onClick={() => void loadTriggers()}>Reintentar</button>
+              </div>
+            )}
+            <TriggersPanel
+              projectID={project.id}
+              plans={plans}
+              tasks={tasks}
+              triggers={triggers}
+              onChanged={async () => { await loadTriggers(undefined) }}
+            />
+          </>
+        )}
+        </div>
       )}
 
       {tab === 'automations' && (
+        <div className="tab-panel" role="tabpanel" id="panel-automations" aria-labelledby="tab-automations">
         <section className="panel">
           <div className="panel-head">
             <div>
               <h2>Automatizaciones de opencode</h2>
               <p>Rutinas que opencode ya ejecuta para este proyecto. Nexus solo las muestra y controla.</p>
             </div>
-            <button className="btn btn-ghost" onClick={() => void api.automations(project.id).then((r) => setAutomations(r.data))}>Refrescar</button>
+            <button className="btn btn-ghost" disabled={automationsLoading} onClick={() => void loadAutomations()}>Refrescar</button>
           </div>
-          {automationNotice && <div className="error-box">{automationNotice}</div>}
-          <div className="channel-list">
-            {automations.length === 0 && !automationNotice && <p className="muted">No hay automatizaciones en este proyecto.</p>}
-            {automations.map((a) => (
-              <div key={a.id} className="channel-row">
-                <span className={`dot ${a.status === 'active' ? 'dot-on' : 'dot-off'}`} />
-                <div>
-                  <strong>{a.name}</strong>
-                  <small>
-                    {a.trigger?.every ? `cada ${a.trigger.every}` : a.trigger?.cron ? `cron ${a.trigger.cron}` : a.trigger?.type ?? 'disparador'}
-                    {a.status === 'active' ? ' · activo' : a.status === 'paused' ? ' · pausado' : ''}
-                    {' · '}runs {a.runCount ?? 0}
-                    {a.nextDueAt ? ` · próximo ${new Date(a.nextDueAt).toLocaleString('es')}` : ''}
-                  </small>
+          {automationNotice && <div className="error-box" role="alert">{automationNotice}</div>}
+          <ErrorBox error={automationsError} />
+          {automationsLoading && automations.length === 0 ? (
+            <Spinner label="Cargando automatizaciones…" />
+          ) : (
+            <div className="channel-list">
+              {automations.length === 0 && !automationNotice && !automationsError && <p className="muted">No hay automatizaciones en este proyecto.</p>}
+              {automations.map((a) => (
+                <div key={a.id} className="channel-row">
+                  <span className={`dot ${a.status === 'active' ? 'dot-on' : 'dot-off'}`} />
+                  <div>
+                    <strong>{a.name}</strong>
+                    <small>
+                      {a.trigger?.every ? `cada ${a.trigger.every}` : a.trigger?.cron ? `cron ${a.trigger.cron}` : a.trigger?.type ?? 'disparador'}
+                      {a.status === 'active' ? ' · activo' : a.status === 'paused' ? ' · pausado' : ''}
+                      {' · '}{runsLabel(a.runCount ?? 0)}
+                      {a.nextDueAt ? ` · próximo ${new Date(a.nextDueAt).toLocaleString('es')}` : ''}
+                    </small>
+                  </div>
+                  <div className="head-actions">
+                    <button className="btn btn-ghost" disabled={pending.includes(`automation-${a.id}`)} aria-label={`${a.status === 'active' ? 'Pausar' : 'Activar'} la automatización ${a.name}`} onClick={() => void runAction(`automation-${a.id}`, async () => {
+                      await api.automationAction(a.id, a.status === 'active' ? 'pause' : 'resume')
+                      await loadAutomations()
+                    })}>
+                      {a.status === 'active' ? 'Pausar' : 'Activar'}
+                    </button>
+                    <button className="btn btn-ghost" disabled={pending.includes(`automation-${a.id}`)} aria-label={`Ejecutar la automatización ${a.name}`} onClick={() => void runAction(`automation-${a.id}`, async () => {
+                      await api.automationAction(a.id, 'run')
+                      await loadAutomations()
+                    })}>Ejecutar</button>
+                  </div>
                 </div>
-                <div className="head-actions">
-                  <button className="btn btn-ghost" onClick={async () => { await api.automationAction(a.id, a.status === 'active' ? 'pause' : 'resume'); setAutomations((await api.automations(project.id)).data) }}>
-                    {a.status === 'active' ? 'Pausar' : 'Activar'}
-                  </button>
-                  <button className="btn btn-ghost" onClick={async () => { await api.automationAction(a.id, 'run'); setAutomations((await api.automations(project.id)).data) }}>Ejecutar</button>
-                </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
           <p className="hint">Para crear o editar automatizaciones, usá opencode. Nexus no duplica esa configuración.</p>
         </section>
+        </div>
       )}
 
       {tab === 'secretos' && (
-        <SecretsPanel
-          projectID={project.id}
-          secrets={envSecrets}
-          projectLoaded={secretsLoaded}
-          onChanged={async () => {
-            const result = await api.secrets(project.id)
-            setEnvSecrets(result.data ?? [])
-            setSecretsLoaded(result.project_loaded)
-          }}
-        />
+        <div className="tab-panel" role="tabpanel" id="panel-secretos" aria-labelledby="tab-secretos">
+        {secretsLoading && envSecrets.length === 0 ? (
+          <Spinner label="Cargando secretos…" />
+        ) : secretsError && envSecrets.length === 0 ? (
+          <div className="panel">
+            <div className="error-box" role="alert">
+              {secretsError}
+              <button className="btn btn-ghost" onClick={() => void loadSecrets()}>Reintentar</button>
+            </div>
+          </div>
+        ) : (
+          <>
+            {secretsError && (
+              <div className="error-box" role="alert">
+                {secretsError}
+                <button className="btn btn-ghost" onClick={() => void loadSecrets()}>Reintentar</button>
+              </div>
+            )}
+            <SecretsPanel
+              projectID={project.id}
+              secrets={envSecrets}
+              projectLoaded={secretsLoaded}
+              onChanged={async () => { await loadSecrets(undefined) }}
+            />
+          </>
+        )}
+        </div>
       )}
 
       {showTask && (
@@ -518,9 +899,18 @@ export function ProjectPage({ onProjectsChanged }: { onProjectsChanged: () => Pr
           skills={skills}
           secrets={envSecrets}
           onClose={() => setShowTask(false)}
-          onSaved={async () => {
+          onSaved={async (saved) => {
             setShowTask(false)
-            await load()
+            // The modal can outlive a sidebar navigation; never inject a task
+            // from project A into project B.
+            if (saved.project_id === idRef.current) {
+              setTasks((prev) =>
+                prev.some((item) => item.id === saved.id)
+                  ? prev.map((item) => (item.id === saved.id ? saved : item))
+                  : [...prev, saved],
+              )
+            }
+            await loadProject(undefined, true)
           }}
         />
       )}
@@ -535,7 +925,123 @@ export function ProjectPage({ onProjectsChanged }: { onProjectsChanged: () => Pr
           }}
         />
       )}
+
+      {showProjectEdit && (
+        <ProjectEditModal
+          project={project}
+          onClose={() => setShowProjectEdit(false)}
+          onSaved={async (updated) => {
+            setProject(updated)
+            setShowProjectEdit(false)
+            await onProjectsChanged()
+          }}
+        />
+      )}
     </div>
+  )
+}
+
+function ProjectDescription({ text }: { text: string }) {
+  const [expanded, setExpanded] = useState(false)
+  if (!text.trim()) return <p className="muted">Sin objetivo escrito.</p>
+  const long = text.length > 420
+  const preview = long ? text.slice(0, 420).trimEnd() + '…' : text
+  return (
+    <div className="project-description">
+      <p className="muted">{expanded ? text : preview}</p>
+      {long && (
+        <button className="btn btn-ghost" onClick={() => setExpanded((value) => !value)}>
+          {expanded ? 'Ver menos' : 'Ver más'}
+        </button>
+      )}
+    </div>
+  )
+}
+
+function ProjectEditModal({
+  project,
+  onClose,
+  onSaved,
+}: {
+  project: Project
+  onClose: () => void
+  onSaved: (project: Project) => Promise<void>
+}) {
+  const [name, setName] = useState(project.name)
+  const [path, setPath] = useState(project.path)
+  const [description, setDescription] = useState(project.description)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const maxDescription = 2000
+  const descriptionLength = [...description].length
+  const tooLong = descriptionLength > maxDescription
+
+  const applyTemplate = () => {
+    if (description.trim() && !window.confirm('¿Reemplazar el detalle actual por la plantilla?')) return
+    setDescription('Qué es:\n\nStack:\n\nRepos/rutas clave:\n\nCómo correr/tests:\n\nReglas no obvias:')
+  }
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault()
+    if (tooLong) {
+      setError(`El detalle supera ${maxDescription} caracteres. Resumilo antes de guardar.`)
+      return
+    }
+    setBusy(true)
+    setError(null)
+    try {
+      const updated = await api.updateProject(project.id, { name: name.trim(), path: path.trim(), description })
+      await onSaved(updated)
+    } catch (err) {
+      setError(friendlyError(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Modal title="Editar proyecto" onClose={onClose}>
+      <form className="form" onSubmit={submit}>
+        <label>
+          Nombre
+          <input value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+        </label>
+        <label>
+          Carpeta
+          <input value={path} onChange={(e) => setPath(e.target.value)} />
+        </label>
+        <label>
+          Detalle / objetivo
+          <textarea
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            rows={10}
+            maxLength={maxDescription}
+            placeholder="Qué es, stack, repos/rutas clave, cómo correr/tests y reglas no obvias…"
+          />
+        </label>
+        <div className="field-note">
+          <span className={tooLong ? 'danger' : 'hint'}>
+            {descriptionLength}/{maxDescription} caracteres
+          </span>
+          <button type="button" className="btn btn-ghost" onClick={applyTemplate}>
+            Usar plantilla
+          </button>
+        </div>
+        <p className="hint">
+          Es un <strong>brief</strong>, no un inventario. Incluí qué es, stack, repos/rutas clave,
+          cómo correr/tests y reglas no obvias. No incluyas historial, tareas/planes, secretos
+          ni cosas que el agente pueda descubrir leyendo el repo. Se envía en cada paso del run.
+        </p>
+        {error && <div className="error-box">{error}</div>}
+        <div className="form-actions">
+          <button type="button" className="btn" onClick={onClose}>Cancelar</button>
+          <button type="submit" className="btn btn-accent" disabled={busy || tooLong || !name.trim() || !path.trim()}>
+            {busy ? 'Guardando…' : 'Guardar cambios'}
+          </button>
+        </div>
+      </form>
+    </Modal>
   )
 }
 
@@ -551,14 +1057,26 @@ function TelegramAlertsPanel({
   const [draft, setDraft] = useState(settings)
   const [busy, setBusy] = useState(false)
   const [saved, setSaved] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    // Re-sync when the project changes or the server returns new settings.
+    setDraft(settings)
+    setError(null)
+  }, [settings])
+  const dirty = JSON.stringify(draft) !== JSON.stringify(settings)
   const save = async () => {
+    if (busy || !dirty) return
     setBusy(true)
+    setError(null)
     try {
       const { project_id, ...input } = draft
       const result = await api.setProjectTelegram(projectID, input)
       onSaved(result)
+      setDraft(result)
       setSaved(true)
       window.setTimeout(() => setSaved(false), 1600)
+    } catch (err) {
+      setError(friendlyError(err))
     } finally {
       setBusy(false)
     }
@@ -581,6 +1099,7 @@ function TelegramAlertsPanel({
           <p>El bot es global (página Telegram). Acá elegís si este proyecto avisa y a qué chat.</p>
         </div>
         {saved && <span className="dirty-dot">guardado</span>}
+        {dirty && <span className="dirty-dot">sin guardar</span>}
       </div>
       <div className="form">
         {check('enabled', 'Activar alertas de este proyecto')}
@@ -599,8 +1118,9 @@ function TelegramAlertsPanel({
           {check('notify_approval', 'Avisar aprobaciones pendientes')}
           {check('notify_progress', 'Avisar el avance de cada paso')}
         </div>
+        {error && <div className="error-box" role="alert">{error}</div>}
         <div className="form-actions">
-          <button className="btn btn-accent" onClick={() => void save()} disabled={busy}>
+          <button className="btn btn-accent" onClick={() => void save()} disabled={busy || !dirty}>
             {busy ? 'Guardando…' : 'Guardar alertas'}
           </button>
         </div>
@@ -628,10 +1148,12 @@ function TriggersPanel({
   const [target, setTarget] = useState('')
   const [interval, setInterval] = useState(3600)
   const [busy, setBusy] = useState(false)
+  const [pending, setPending] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
+    if (busy) return
     setBusy(true)
     setError(null)
     try {
@@ -646,21 +1168,39 @@ function TriggersPanel({
       setName('')
       await onChanged()
     } catch (err) {
-      setError((err as Error).message)
+      setError(friendlyError(err))
     } finally {
       setBusy(false)
     }
   }
 
   const toggle = async (trigger: TriggerInfo) => {
-    await api.updateTrigger(trigger.id, !trigger.enabled)
-    await onChanged()
+    if (pending) return
+    setPending(trigger.id)
+    setError(null)
+    try {
+      await api.updateTrigger(trigger.id, !trigger.enabled)
+      await onChanged()
+    } catch (err) {
+      setError(friendlyError(err))
+    } finally {
+      setPending(null)
+    }
   }
 
   const remove = async (trigger: TriggerInfo) => {
+    if (pending) return
     if (!window.confirm(`¿Borrar el disparador ${trigger.name}?`)) return
-    await api.deleteTrigger(trigger.id)
-    await onChanged()
+    setPending(trigger.id)
+    setError(null)
+    try {
+      await api.deleteTrigger(trigger.id)
+      await onChanged()
+    } catch (err) {
+      setError(friendlyError(err))
+    } finally {
+      setPending(null)
+    }
   }
 
   return (
@@ -694,8 +1234,8 @@ function TriggersPanel({
                 )}
               </div>
               <div className="head-actions">
-                <button className="btn btn-ghost" onClick={() => void toggle(trigger)}>{trigger.enabled ? 'Pausar' : 'Activar'}</button>
-                <button className="icon-btn danger" onClick={() => void remove(trigger)}><Trash size={15} /></button>
+                <button className="btn btn-ghost" disabled={pending === trigger.id} onClick={() => void toggle(trigger)}>{trigger.enabled ? 'Pausar' : 'Activar'}</button>
+                <button className="icon-btn danger" aria-label={`Borrar el disparador ${trigger.name}`} disabled={pending === trigger.id} onClick={() => void remove(trigger)}><Trash size={15} aria-hidden="true" /></button>
               </div>
             </div>
           )
@@ -735,7 +1275,7 @@ function TriggersPanel({
             </select>
           </label>
         )}
-        {error && <div className="error-box">{error}</div>}
+        {error && <div className="error-box" role="alert">{error}</div>}
         <div className="form-actions">
           <button className="btn btn-accent" disabled={busy || !name || !target}>
             {busy ? 'Creando…' : 'Crear disparador'}
@@ -761,13 +1301,14 @@ function SecretsPanel({
   const [name, setName] = useState('')
   const [value, setValue] = useState('')
   const [busy, setBusy] = useState(false)
+  const [removing, setRemoving] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const suffix = secretSuffixForSubmit(name)
 
   const save = async (event: React.FormEvent) => {
     event.preventDefault()
-    if (!suffix) return
+    if (!suffix || busy) return
     setBusy(true)
     setError(null)
     try {
@@ -776,16 +1317,25 @@ function SecretsPanel({
       setValue('')
       await onChanged()
     } catch (err) {
-      setError((err as Error).message)
+      setError(friendlyError(err))
     } finally {
       setBusy(false)
     }
   }
 
   const remove = async (secret: SecretMeta) => {
+    if (removing || secret.scope === 'global') return
     if (!window.confirm(`¿Borrar el secreto ${secret.name}?`)) return
-    await api.deleteSecret(secret.id)
-    await onChanged()
+    setRemoving(secret.id)
+    setError(null)
+    try {
+      await api.deleteSecret(secret.id)
+      await onChanged()
+    } catch (err) {
+      setError(friendlyError(err))
+    } finally {
+      setRemoving(null)
+    }
   }
 
   return (
@@ -793,11 +1343,11 @@ function SecretsPanel({
       <div className="panel-head">
         <div>
           <h2>Secretos del proyecto</h2>
-          <p>Cifrados con AES-256-GCM. Los globales se definen fuera del proyecto y se exponen acá como `NEXUS_*`.</p>
+          <p>Cifrados con AES-256-GCM. Los globales se definen fuera del proyecto y se exponen acá como <code>NEXUS_*</code>.</p>
         </div>
       </div>
       {!projectLoaded && (
-        <div className="error-box">Todavía no hay secretos cargados.</div>
+        <div className="error-box" role="alert">Todavía no hay secretos cargados.</div>
       )}
       <div className="channel-list">
         {secrets.length === 0 && <p className="muted">No hay secretos configurados.</p>}
@@ -806,15 +1356,17 @@ function SecretsPanel({
             <span className="secret-icon"><Key size={15} /></span>
             <div>
               <strong>{secret.name}</strong>
-              <small>{secret.scope === 'global' ? 'global' : 'proyecto'} · valor oculto</small>
+              <small>{secret.scope === 'global' ? 'global · se edita en Secretos globales' : 'proyecto · valor oculto'}</small>
             </div>
-            <button className="icon-btn danger" onClick={() => void remove(secret)}>
-              <Trash size={15} />
-            </button>
+            {secret.scope !== 'global' && (
+              <button className="icon-btn danger" aria-label={`Borrar el secreto ${secret.name}`} disabled={removing === secret.id} onClick={() => void remove(secret)}>
+                <Trash size={15} aria-hidden="true" />
+              </button>
+            )}
           </div>
         ))}
       </div>
-      <form className="form channel-form" onSubmit={save}>
+      <form className="form channel-form" onSubmit={save} autoComplete="off" data-form-type="other">
         <div className="form-row two">
           <SecretNameField
             label="Nombre"
@@ -824,110 +1376,28 @@ function SecretsPanel({
           />
           <label>
             Valor
-            <input type="password" value={value} onChange={(e) => setValue(e.target.value)} placeholder="Nunca se muestra de vuelta" />
+            <input
+              type="password"
+              name="nexus-project-secret-value"
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+              placeholder="Nunca se muestra de vuelta"
+              autoComplete="new-password"
+              data-form-type="other"
+              data-lpignore="true"
+              data-1p-ignore="true"
+              spellCheck={false}
+            />
           </label>
         </div>
-        {error && <div className="error-box">{error}</div>}
+        {error && <div className="error-box" role="alert">{error}</div>}
         <div className="form-actions">
           <button className="btn btn-accent" disabled={busy || !suffix || !value.trim()}>
             {busy ? 'Guardando…' : 'Guardar secreto'}
           </button>
         </div>
         <p className="hint">
-          El prefijo `NEXUS_` se agrega solo. Solo A-Z, 0-9 y `_`; espacios, guiones y puntos pasan a `_`. Convención: global `NEXUS_GLOBAL_X` se expone al proyecto como `NEXUS_X`; un secreto de proyecto `NEXUS_X` gana sobre el global. El paso recibe un archivo temporal 0600.
-        </p>
-      </form>
-    </section>
-  )
-}
-
-function ChannelPanel({
-  projectID,
-  channels,
-  onChanged,
-}: {
-  projectID: string
-  channels: Channel[]
-  onChanged: () => Promise<void>
-}) {
-  const [token, setToken] = useState('')
-  const [chatID, setChatID] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const add = async (event: React.FormEvent) => {
-    event.preventDefault()
-    if (!token.trim()) return
-    setBusy(true)
-    setError(null)
-    try {
-      await api.createChannel(projectID, { token: token.trim(), chat_id: chatID.trim(), enabled: true })
-      setToken('')
-      setChatID('')
-      await onChanged()
-    } catch (err) {
-      setError((err as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const toggle = async (channel: Channel) => {
-    await api.updateChannel(channel.id, { enabled: !channel.enabled })
-    await onChanged()
-  }
-
-  const remove = async (channel: Channel) => {
-    if (!window.confirm('¿Eliminar este canal de Telegram?')) return
-    await api.deleteChannel(channel.id)
-    await onChanged()
-  }
-
-  return (
-    <section className="panel">
-      <div className="panel-head">
-        <div>
-          <h2>Telegram</h2>
-          <p>El bot de este proyecto conversa con el mismo asistente y puede crear planes.</p>
-        </div>
-      </div>
-      <div className="channel-list">
-        {channels.length === 0 && <p className="muted">Todavía no hay bots conectados.</p>}
-        {channels.map((channel) => (
-          <div key={channel.id} className="channel-row">
-            <span className={`dot ${channel.enabled ? 'dot-on' : 'dot-off'}`} />
-            <div>
-              <strong>Telegram</strong>
-              <small>{channel.chat_id ? `chat ${channel.chat_id}` : 'esperando /start'} · token {channel.token_set ? 'configurado' : 'falta'}</small>
-            </div>
-            <button className="btn btn-ghost" onClick={() => void toggle(channel)}>
-              {channel.enabled ? 'Pausar' : 'Activar'}
-            </button>
-            <button className="icon-btn danger" onClick={() => void remove(channel)}>
-              <Trash size={15} />
-            </button>
-          </div>
-        ))}
-      </div>
-      <form className="form channel-form" onSubmit={add}>
-        <div className="form-row two">
-          <label>
-            Bot token
-            <input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="123456:ABC…" />
-          </label>
-          <label>
-            Chat ID (opcional)
-            <input value={chatID} onChange={(e) => setChatID(e.target.value)} placeholder="Se completa con /start" />
-          </label>
-        </div>
-        {error && <div className="error-box">{error}</div>}
-        <div className="form-actions">
-          <button className="btn btn-accent" disabled={busy || !token.trim()}>
-            {busy ? 'Conectando…' : 'Conectar bot'}
-          </button>
-        </div>
-        <p className="hint">
-          Creá un bot con @BotFather, pegá el token y mandale <code>/start</code>. El chat queda vinculado a este proyecto.
+          El prefijo <code>NEXUS_</code> se agrega solo. Solo A-Z, 0-9 y <code>_</code>; espacios, guiones y puntos pasan a <code>_</code>. Convención: global <code>NEXUS_GLOBAL_X</code> se expone al proyecto como <code>NEXUS_X</code>; un secreto de proyecto <code>NEXUS_X</code> gana sobre el global. El paso recibe un archivo temporal 0600.
         </p>
       </form>
     </section>
@@ -951,7 +1421,7 @@ function TaskModal({
   skills: SkillInfo[]
   secrets: SecretMeta[]
   onClose: () => void
-  onSaved: () => Promise<void>
+  onSaved: (task: Task) => Promise<void>
 }) {
   const [title, setTitle] = useState(task?.title ?? '')
   const [description, setDescription] = useState(task?.description ?? '')
@@ -974,6 +1444,7 @@ function TaskModal({
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
+    if (busy) return
     setBusy(true)
     setError(null)
     try {
@@ -993,14 +1464,12 @@ function TaskModal({
         skills: selectedSkills,
         secrets: selectedSecrets,
       }
-      if (task) {
-        await api.updateTask(task.id, input)
-      } else {
-        await api.createTask({ ...input, project_id: projectId, title })
-      }
-      await onSaved()
+      const saved = task
+        ? await api.updateTask(task.id, input)
+        : await api.createTask({ ...input, project_id: projectId, title })
+      await onSaved(saved)
     } catch (err) {
-      setError((err as Error).message)
+      setError(friendlyError(err))
     } finally {
       setBusy(false)
     }
@@ -1010,13 +1479,14 @@ function TaskModal({
     <Modal title={task ? 'Editar tarea' : 'Nueva tarea'} onClose={onClose} wide>
       <form className="form" onSubmit={submit}>
         <label>
-          Título
-          <input value={title} onChange={(e) => setTitle(e.target.value)} autoFocus />
+          Objetivo
+          <input value={title} onChange={(e) => setTitle(e.target.value)} autoFocus placeholder="Qué hay que lograr" />
         </label>
         <label>
-          Detalle
-          <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={2} />
+          Detalle / criterios de aceptación
+          <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={2} placeholder="Qué significa que esté cumplido" />
         </label>
+        <p className="hint">La tarea es el <strong>qué</strong>; el plan es el <strong>cómo</strong>.</p>
         <div className="form-row">
           <label>
             Estado
@@ -1061,13 +1531,21 @@ function TaskModal({
         </div>
 
         {mode === 'plan' ? (
-          <label>
-            Plan
-            <select value={planId} onChange={(e) => setPlanId(e.target.value)}>
-              <option value="">Sin plan</option>
-              {plans.map((plan) => <option key={plan.id} value={plan.id}>{plan.name}</option>)}
-            </select>
-          </label>
+          <>
+            <label>
+              Plan
+              <select value={planId} onChange={(e) => setPlanId(e.target.value)}>
+                <option value="">Sin plan</option>
+                {plans.map((plan) => <option key={plan.id} value={plan.id}>{plan.name}</option>)}
+              </select>
+            </label>
+            {planId && (
+              <p className="hint">
+                La tarea es el objetivo; el plan es la guía. El título y el detalle de la tarea se envían
+                como contexto a cada paso. Si el detalle pide algo que el plan no cubre, revisá o actualizá el plan.
+              </p>
+            )}
+          </>
         ) : (
           <>
             <label>
@@ -1081,7 +1559,7 @@ function TaskModal({
             </label>
             <div className="form-row">
               <label>
-                Subcarpeta
+                Directorio
                 <input value={directory} onChange={(e) => setDirectory(e.target.value)} placeholder="Opcional: apps/api" />
               </label>
               <div className="field-block">
@@ -1089,13 +1567,14 @@ function TaskModal({
                 <ModelPicker
                   models={models}
                   value={model}
+                  ariaLabel="Modelo de la tarea"
                   onChange={(next) => { setModel(next); setEffort('') }}
                 />
               </div>
               <label>
                 Esfuerzo
                 <select value={effort} onChange={(e) => setEffort(e.target.value)} disabled={variants.length === 0}>
-                  <option value="">Default</option>
+                  <option value="">Predeterminado</option>
                   {variants.map((v) => <option key={v} value={v}>{v}</option>)}
                 </select>
               </label>
@@ -1114,7 +1593,7 @@ function TaskModal({
         {repeat > 0 && (
           <p className="hint">Se ejecuta cada {formatInterval(repeat)} y conserva los últimos 3 runs. El plan/tarea no se borra.</p>
         )}
-        {error && <div className="error-box">{error}</div>}
+        {error && <div className="error-box" role="alert">{error}</div>}
         <div className="form-actions">
           <button type="button" className="btn" onClick={onClose}>Cancelar</button>
           <button type="submit" className="btn btn-accent" disabled={busy || !title || (mode === 'direct' && !directPrompt.trim())}>
@@ -1127,9 +1606,16 @@ function TaskModal({
 }
 
 function formatInterval(seconds: number): string {
-  if (seconds % 86400 === 0) return `${seconds / 86400} día(s)`
-  if (seconds % 3600 === 0) return `${seconds / 3600} hora(s)`
-  return `${Math.round(seconds / 60)} minuto(s)`
+  if (seconds % 86400 === 0) {
+    const days = seconds / 86400
+    return days === 1 ? '1 día' : `${days} días`
+  }
+  if (seconds % 3600 === 0) {
+    const hours = seconds / 3600
+    return hours === 1 ? '1 hora' : `${hours} horas`
+  }
+  const minutes = Math.round(seconds / 60)
+  return minutes === 1 ? '1 minuto' : `${minutes} minutos`
 }
 
 function NewPlanModal({
@@ -1148,13 +1634,14 @@ function NewPlanModal({
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
+    if (busy) return
     setBusy(true)
     setError(null)
     try {
       const plan = await api.createPlan({ project_id: projectId, name, description, steps: [] })
       onCreated(plan)
     } catch (err) {
-      setError((err as Error).message)
+      setError(friendlyError(err))
     } finally {
       setBusy(false)
     }
@@ -1164,14 +1651,15 @@ function NewPlanModal({
     <Modal title="Nuevo plan" onClose={onClose}>
       <form className="form" onSubmit={submit}>
         <label>
-          Nombre
+          Nombre del plan
           <input value={name} onChange={(e) => setName(e.target.value)} autoFocus placeholder="Code review semanal" />
         </label>
         <label>
-          Objetivo
-          <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={3} />
+          Estrategia / criterios
+          <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={3} placeholder="Cómo se va a lograr el objetivo; no repitas el objetivo acá." />
         </label>
-        {error && <div className="error-box">{error}</div>}
+        <p className="hint">La tarea es el <strong>objetivo</strong>; el plan es la <strong>guía de pasos</strong> para cumplirlo.</p>
+        {error && <div className="error-box" role="alert">{error}</div>}
         <div className="form-actions">
           <button type="button" className="btn" onClick={onClose}>Cancelar</button>
           <button type="submit" className="btn btn-accent" disabled={busy || !name}>
@@ -1196,7 +1684,52 @@ function stagesOf(plan: Plan): string[] {
   return out
 }
 
+function sameProject(a: Project, b: Project): boolean {
+  return a.id === b.id && a.name === b.name && a.path === b.path &&
+    a.description === b.description && a.updated_at === b.updated_at
+}
+
+function sameTasks(a: Task[], b: Task[]): boolean {
+  if (a.length !== b.length) return false
+  return a.every((task, index) => {
+    const other = b[index]
+    return task.id === other.id && task.title === other.title && task.status === other.status &&
+      task.priority === other.priority && task.due_at === other.due_at && task.plan_id === other.plan_id &&
+      task.next_run_at === other.next_run_at && task.updated_at === other.updated_at
+  })
+}
+
+function samePlans(a: Plan[], b: Plan[]): boolean {
+  if (a.length !== b.length) return false
+  return a.every((plan, index) => {
+    const other = b[index]
+    return plan.id === other.id && plan.name === other.name && plan.description === other.description &&
+      plan.updated_at === other.updated_at && plan.last_run_id === other.last_run_id &&
+      plan.last_run_status === other.last_run_status && plan.last_run_at === other.last_run_at &&
+      plan.steps.length === other.steps.length
+  })
+}
+
+function sameRuns(a: Run[], b: Run[]): boolean {
+  if (a.length !== b.length) return false
+  return a.every((run, index) => {
+    const other = b[index]
+    return run.id === other.id && run.status === other.status && run.title === other.title &&
+      run.error === other.error && run.finished_at === other.finished_at &&
+      run.steps.length === other.steps.length &&
+      run.steps.every((step, i) => step.status === other.steps[i].status)
+  })
+}
+
 export function formatDate(value: string): string {
+  // due_at is a calendar date (stored at UTC midnight). Formatting it in local
+  // time moved it one day back in negative offsets, so parse the date part.
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})/.exec(value)
+  if (dateOnly) {
+    const [, year, month, day] = dateOnly
+    return new Date(Number(year), Number(month) - 1, Number(day))
+      .toLocaleDateString('es', { day: '2-digit', month: 'short' })
+  }
   return new Date(value).toLocaleDateString('es', { day: '2-digit', month: 'short' })
 }
 
@@ -1212,7 +1745,6 @@ function shortModel(value: string): string {
 }
 
 function planRunLabel(status: string): string {
-  if (status === 'completed') return 'Hecho'
   return runLabel(status)
 }
 

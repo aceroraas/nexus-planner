@@ -1,45 +1,68 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Key, Trash } from '@phosphor-icons/react'
 import { SecretNameField } from '../components/SecretNameField'
 import { GLOBAL_SECRET_PREFIX, secretSuffixForSubmit } from '../secrets'
 import { api } from '../api'
+import { friendlyError } from '../errors'
+import { Spinner } from '../components/Ui'
 import type { SecretMeta } from '../types'
 
 export function SecretsPage() {
   const [secrets, setSecrets] = useState<SecretMeta[]>([])
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
   const [name, setName] = useState('')
   const [value, setValue] = useState('')
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [removing, setRemoving] = useState<string | null>(null)
 
-  const load = () => {
-    void api.globalSecrets().then((r) => setSecrets(r.data)).catch((err) => setError((err as Error).message))
-  }
-  useEffect(load, [])
+  const load = useCallback(async () => {
+    setLoading(true)
+    try {
+      const result = await api.globalSecrets()
+      setSecrets(result.data)
+      setLoadError(null)
+    } catch (err) {
+      setLoadError(friendlyError(err))
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+  useEffect(() => { void load() }, [load])
 
   const suffix = secretSuffixForSubmit(name)
 
   const add = async (event: React.FormEvent) => {
     event.preventDefault()
-    if (!suffix) return
+    if (!suffix || busy) return
     setBusy(true)
     setError(null)
     try {
-      await api.setGlobalSecret({ name: `${GLOBAL_SECRET_PREFIX}${suffix}`, value })
+      const created = await api.setGlobalSecret({ name: `${GLOBAL_SECRET_PREFIX}${suffix}`, value })
+      setSecrets((prev) => [...prev.filter((secret) => secret.id !== created.id), created])
       setName('')
       setValue('')
-      load()
     } catch (err) {
-      setError((err as Error).message)
+      setError(friendlyError(err))
     } finally {
       setBusy(false)
     }
   }
 
   const remove = async (secret: SecretMeta) => {
+    if (removing) return
     if (!window.confirm(`¿Borrar el secreto global ${secret.name}?`)) return
-    await api.deleteSecret(secret.id)
-    load()
+    setRemoving(secret.id)
+    setError(null)
+    try {
+      await api.deleteSecret(secret.id)
+      setSecrets((prev) => prev.filter((item) => item.id !== secret.id))
+    } catch (err) {
+      setError(friendlyError(err))
+    } finally {
+      setRemoving(null)
+    }
   }
 
   return (
@@ -59,20 +82,30 @@ export function SecretsPage() {
             <p><code>NEXUS_GLOBAL_DEPLOY_TOKEN</code> se expone al proyecto como <code>NEXUS_DEPLOY_TOKEN</code>. Un secreto de proyecto con ese nombre lo pisa.</p>
           </div>
         </div>
-        <div className="channel-list">
-          {secrets.length === 0 && <p className="muted">No hay secretos globales.</p>}
-          {secrets.map((secret) => (
-            <div key={secret.id} className="channel-row">
-              <span className="secret-icon"><Key size={15} /></span>
-              <div>
-                <strong>{secret.name}</strong>
-                <small>global · valor oculto</small>
+        {loadError && (
+          <div className="error-box" role="alert">
+            {loadError}
+            <button className="btn btn-ghost" onClick={() => void load()}>Reintentar</button>
+          </div>
+        )}
+        {loading ? (
+          <Spinner label="Cargando secretos…" />
+        ) : (
+          <div className="channel-list">
+            {secrets.length === 0 && !loadError && <p className="muted">No hay secretos globales.</p>}
+            {secrets.map((secret) => (
+              <div key={secret.id} className="channel-row">
+                <span className="secret-icon"><Key size={15} /></span>
+                <div>
+                  <strong>{secret.name}</strong>
+                  <small>global · valor oculto</small>
+                </div>
+                <button className="icon-btn danger" disabled={removing === secret.id} aria-label={`Borrar el secreto global ${secret.name}`} onClick={() => void remove(secret)}><Trash size={15} aria-hidden="true" /></button>
               </div>
-              <button className="icon-btn danger" onClick={() => void remove(secret)}><Trash size={15} /></button>
-            </div>
-          ))}
-        </div>
-        <form className="form channel-form" onSubmit={add}>
+            ))}
+          </div>
+        )}
+        <form className="form channel-form" onSubmit={add} autoComplete="off" data-form-type="other">
           <div className="form-row two">
             <SecretNameField
               label="Nombre global"
@@ -82,10 +115,21 @@ export function SecretsPage() {
             />
             <label>
               Valor
-              <input type="password" value={value} onChange={(e) => setValue(e.target.value)} placeholder="Nunca se muestra de vuelta" />
+              <input
+                type="password"
+                name="nexus-global-secret-value"
+                value={value}
+                onChange={(e) => setValue(e.target.value)}
+                placeholder="Nunca se muestra de vuelta"
+                autoComplete="new-password"
+                data-form-type="other"
+                data-lpignore="true"
+                data-1p-ignore="true"
+                spellCheck={false}
+              />
             </label>
           </div>
-          {error && <div className="error-box">{error}</div>}
+          {error && <div className="error-box" role="alert">{error}</div>}
           <div className="form-actions">
             <button className="btn btn-accent" disabled={busy || !suffix || !value.trim()}>
               {busy ? 'Guardando…' : 'Guardar global'}
