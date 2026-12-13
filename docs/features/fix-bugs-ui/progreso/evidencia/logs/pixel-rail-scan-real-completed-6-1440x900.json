@@ -1,0 +1,186 @@
+{
+  "case": "real-completed-6 (run a61f5c6d, 6/6 completed)",
+  "viewport": "1440x900",
+  "railClip": {
+    "x": 337,
+    "y": 225,
+    "width": 1015,
+    "height": 6
+  },
+  "scannedRow": 3,
+  "rowScore": 852,
+  "track": {
+    "left": 337,
+    "top": 205.796875,
+    "width": 1015
+  },
+  "rail": {
+    "left": 421.578125,
+    "top": 226.796875,
+    "width": 845.84375,
+    "height": 2
+  },
+  "fill": {
+    "left": 421.578125,
+    "top": 226.796875,
+    "width": 845.828125
+  },
+  "dots": [
+    {
+      "index": 0,
+      "status": "status-completed",
+      "dotSpanRelTrack": [
+        70,
+        100
+      ],
+      "dotBackground": "rgba(104, 211, 145, 0.08)",
+      "linePixelsInsideDot": 15,
+      "interiorWidth": 27,
+      "lineCoversInteriorPct": 55.6,
+      "sampleAtDotCenter": [
+        103,
+        207,
+        143
+      ],
+      "sampleLeftHalf": [
+        23,
+        36,
+        35
+      ],
+      "verdict": "RIEL/FILL PINTADO DENTRO DEL ICONO"
+    },
+    {
+      "index": 1,
+      "status": "status-completed",
+      "dotSpanRelTrack": [
+        240,
+        270
+      ],
+      "dotBackground": "rgba(104, 211, 145, 0.08)",
+      "linePixelsInsideDot": 27,
+      "interiorWidth": 27,
+      "lineCoversInteriorPct": 100,
+      "sampleAtDotCenter": [
+        105,
+        211,
+        144
+      ],
+      "sampleLeftHalf": [
+        120,
+        217,
+        138
+      ],
+      "verdict": "RIEL/FILL PINTADO DENTRO DEL ICONO"
+    },
+    {
+      "index": 2,
+      "status": "status-completed",
+      "dotSpanRelTrack": [
+        410,
+        440
+      ],
+      "dotBackground": "rgba(104, 211, 145, 0.08)",
+      "linePixelsInsideDot": 27,
+      "interiorWidth": 27,
+      "lineCoversInteriorPct": 100,
+      "sampleAtDotCenter": [
+        106,
+        211,
+        144
+      ],
+      "sampleLeftHalf": [
+        137,
+        223,
+        131
+      ],
+      "verdict": "RIEL/FILL PINTADO DENTRO DEL ICONO"
+    },
+    {
+      "index": 3,
+      "status": "status-completed",
+      "dotSpanRelTrack": [
+        580,
+        610
+      ],
+      "dotBackground": "rgba(104, 211, 145, 0.08)",
+      "linePixelsInsideDot": 27,
+      "interiorWidth": 27,
+      "lineCoversInteriorPct": 100,
+      "sampleAtDotCenter": [
+        107,
+        212,
+        143
+      ],
+      "sampleLeftHalf": [
+        155,
+        229,
+        124
+      ],
+      "verdict": "RIEL/FILL PINTADO DENTRO DEL ICONO"
+    },
+    {
+      "index": 4,
+      "status": "status-completed",
+      "dotSpanRelTrack": [
+        750,
+        780
+      ],
+      "dotBackground": "rgba(104, 211, 145, 0.08)",
+      "linePixelsInsideDot": 27,
+      "interiorWidth": 27,
+      "lineCoversInteriorPct": 100,
+      "sampleAtDotCenter": [
+        109,
+        212,
+        143
+      ],
+      "sampleLeftHalf": [
+        173,
+        235,
+        117
+      ],
+      "verdict": "RIEL/FILL PINTADO DENTRO DEL ICONO"
+    },
+    {
+      "index": 5,
+      "status": "status-completed",
+      "dotSpanRelTrack": [
+        920,
+        950
+      ],
+      "dotBackground": "rgba(104, 211, 145, 0.08)",
+      "linePixelsInsideDot": 11,
+      "interiorWidth": 27,
+      "lineCoversInteriorPct": 40.7,
+      "sampleAtDotCenter": [
+        98,
+        198,
+        137
+      ],
+      "sampleLeftHalf": [
+        190,
+        241,
+        110
+      ],
+      "verdict": "RIEL/FILL PINTADO DENTRO DEL ICONO"
+    }
+  ],
+  "colors": {
+    "panel": [
+      17,
+      21,
+      27
+    ],
+    "line": [
+      137,
+      222,
+      129
+    ],
+    "dotBackgroundOverPanel": [
+      103,
+      207,
+      143
+    ]
+  },
+  "note": "El recorte es una banda de 6px centrada en el riel de 2px; la fila escaneada es la de cobertura completa."
+}

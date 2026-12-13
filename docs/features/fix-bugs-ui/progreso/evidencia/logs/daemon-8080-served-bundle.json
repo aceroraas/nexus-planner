@@ -1,0 +1,19 @@
+{
+  "asset": [
+    "/assets/index-Bf26vGfq.js"
+  ],
+  "railCss": {
+    "top": "21px",
+    "background": "rgb(35, 42, 52)"
+  },
+  "dotBg": [
+    "rgba(104, 211, 145, 0.08)",
+    "rgba(104, 211, 145, 0.08)",
+    "rgba(104, 211, 145, 0.08)",
+    "rgba(104, 211, 145, 0.08)",
+    "rgba(104, 211, 145, 0.08)",
+    "rgba(104, 211, 145, 0.08)"
+  ],
+  "railEndVsLastDotCenter": -4.58,
+  "scrollRange": 5
+}

@@ -42,6 +42,7 @@ Proyecto (carpeta)
 - [x] Proyectos desde carpetas conocidas por opencode; subcarpetas validadas.
 - [x] Bot de Telegram por proyecto (texto) + aprobaciones inline por comando.
 - [x] Asistente global sin proyecto, con modelo/effort, adjuntos y Markdown.
+- [x] Botón flotante global del asistente con contexto de página (ruta, proyecto, plan o run) y continuidad con `/assistant`.
 - [x] Telegram global (varios bots) contra el asistente global.
 - [x] Secretos globales `NEXUS_GLOBAL_*` y de proyecto `NEXUS_*`, con fallback.
 - [x] Buscador/autocompletado de modelos en todos los selectores.

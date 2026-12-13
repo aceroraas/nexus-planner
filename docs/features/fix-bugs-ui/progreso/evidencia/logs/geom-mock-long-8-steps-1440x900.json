@@ -1,0 +1,849 @@
+{
+  "case": "mock-long-8-steps",
+  "viewport": "1440x900",
+  "url": "/runs/mock-long-8",
+  "data": {
+    "viewport": {
+      "w": 1440,
+      "h": 900
+    },
+    "scrollLeft": 0,
+    "track": {
+      "left": 337,
+      "width": 1015,
+      "padding": "6px 2px 10px",
+      "gap": "4px",
+      "overflowX": "auto",
+      "scrollWidth": 1319,
+      "clientWidth": 1015,
+      "hasHorizontalScroll": true,
+      "scrollRange": 304,
+      "background": "rgba(0, 0, 0, 0)",
+      "flexDirection": "row"
+    },
+    "rail": {
+      "left": 400.44,
+      "right": 1288.56,
+      "top": 268.59,
+      "bottom": 270.59,
+      "height": 2,
+      "width": 888.13,
+      "relLeft": 63.44,
+      "relRight": 951.56,
+      "cssLeft": "63.4375px",
+      "cssRight": "63.4375px",
+      "cssTop": "21px",
+      "cssHeight": "2px",
+      "display": "block",
+      "opacity": "1",
+      "zIndex": "auto",
+      "background": "rgb(35, 42, 52)",
+      "position": "absolute",
+      "visible": true
+    },
+    "fill": {
+      "left": 400.44,
+      "right": 907.94,
+      "top": 268.59,
+      "bottom": 270.59,
+      "height": 2,
+      "width": 507.5,
+      "relLeft": 63.44,
+      "relRight": 570.94,
+      "cssLeft": "63.4375px",
+      "cssWidth": "507.5px",
+      "cssTop": "21px",
+      "opacity": "1",
+      "zIndex": "auto",
+      "backgroundImage": "linear-gradient(90deg, rgb(104, 211, 145), rgb(198, 243, 107), rgb(104, 211, 145))",
+      "boxShadow": "rgba(198, 243, 107, 0.25) 0px 0px 12px 0px",
+      "animation": "flow",
+      "visible": true
+    },
+    "dots": [
+      {
+        "index": 0,
+        "status": "completed",
+        "title": "Triage del defecto reportado",
+        "item": {
+          "width": 166,
+          "left": 339
+        },
+        "dot": {
+          "left": 407,
+          "right": 437,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 422,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "railVisibleThroughDot": true,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": 21.56,
+        "iconInkOverlap": {
+          "x": 26,
+          "y": 2,
+          "area": 52
+        }
+      },
+      {
+        "index": 1,
+        "status": "completed",
+        "title": "Medir geometría del riel",
+        "item": {
+          "width": 166,
+          "left": 509
+        },
+        "dot": {
+          "left": 577,
+          "right": 607,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 592,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "railVisibleThroughDot": true,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": 64.69,
+        "iconInkOverlap": {
+          "x": 26,
+          "y": 2,
+          "area": 52
+        }
+      },
+      {
+        "index": 2,
+        "status": "completed",
+        "title": "Aprobar cambio de estilos",
+        "item": {
+          "width": 166,
+          "left": 679
+        },
+        "dot": {
+          "left": 747,
+          "right": 777,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 762,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "railVisibleThroughDot": true,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": 107.81,
+        "iconInkOverlap": {
+          "x": 26,
+          "y": 2,
+          "area": 52
+        }
+      },
+      {
+        "index": 3,
+        "status": "completed",
+        "title": "Aplicar fix en Track.tsx",
+        "item": {
+          "width": 166,
+          "left": 849
+        },
+        "dot": {
+          "left": 917,
+          "right": 947,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 932,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "railVisibleThroughDot": true,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": 150.94,
+        "iconInkOverlap": {
+          "x": 26,
+          "y": 2,
+          "area": 52
+        }
+      },
+      {
+        "index": 4,
+        "status": "running",
+        "title": "Verificar desktop 1440",
+        "item": {
+          "width": 166,
+          "left": 1019
+        },
+        "dot": {
+          "left": 1087,
+          "right": 1117,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 1102,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgba(198, 243, 107, 0.1)",
+        "dotBgAlpha": 0.1,
+        "dotBorder": "rgb(198, 243, 107)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "railVisibleThroughDot": true,
+        "compositeThroughDot": "rgb(51.3, 62.1, 57.5)",
+        "compositeContrastVsPanel": 1.65,
+        "centerDriftPx": 194.06,
+        "iconInkOverlap": {
+          "x": 26,
+          "y": 2,
+          "area": 52
+        }
+      },
+      {
+        "index": 5,
+        "status": "pending",
+        "title": "Verificar mobile 375",
+        "item": {
+          "width": 152.38,
+          "left": 1189
+        },
+        "dot": {
+          "left": 1250.19,
+          "right": 1280.19,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 1265.19,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgb(17, 21, 27)",
+        "dotBgAlpha": 1,
+        "dotBorder": "rgb(35, 42, 52)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(17.0, 21.0, 27.0)",
+        "compositeContrastVsPanel": 1,
+        "centerDriftPx": 230.38,
+        "iconInkOverlap": {
+          "x": 26,
+          "y": 2,
+          "area": 52
+        }
+      },
+      {
+        "index": 6,
+        "status": "pending",
+        "title": "Rebuild embebido",
+        "item": {
+          "width": 138.42,
+          "left": 1345.38
+        },
+        "dot": {
+          "left": 1399.58,
+          "right": 1429.58,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 1414.58,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgb(17, 21, 27)",
+        "dotBgAlpha": 1,
+        "dotBorder": "rgb(35, 42, 52)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(17.0, 21.0, 27.0)",
+        "compositeContrastVsPanel": 1,
+        "centerDriftPx": 252.89,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 2,
+          "area": 0
+        }
+      },
+      {
+        "index": 7,
+        "status": "pending",
+        "title": "Documentar resultado",
+        "item": {
+          "width": 166,
+          "left": 1487.8
+        },
+        "dot": {
+          "left": 1555.8,
+          "right": 1585.8,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 1570.8,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgb(17, 21, 27)",
+        "dotBgAlpha": 1,
+        "dotBorder": "rgb(35, 42, 52)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(17.0, 21.0, 27.0)",
+        "compositeContrastVsPanel": 1,
+        "centerDriftPx": 282.23,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 2,
+          "area": 0
+        }
+      }
+    ],
+    "geometry": {
+      "railStartVsFirstDotCenter": -21.56,
+      "railEndVsLastDotCenter": -282.24,
+      "railEndVsLastDotRightEdge": -297.24,
+      "railEndVsTrackRight": -63.44,
+      "fillEndVsLastDotCenter": -662.86,
+      "fillEndVsLastDotLeftEdge": -647.86,
+      "fillEndVsFirstDotCenter": 485.94,
+      "railTopVsDotCenterY": 0,
+      "maxDotDriftPx": 282.23
+    },
+    "queries": {
+      "dotsCrossedByRail": 5,
+      "dotsWithIconInkCrossed": 5
+    }
+  },
+  "scrolledToEnd": {
+    "viewport": {
+      "w": 1440,
+      "h": 900
+    },
+    "scrollLeft": 304,
+    "track": {
+      "left": 337,
+      "width": 1015,
+      "padding": "6px 2px 10px",
+      "gap": "4px",
+      "overflowX": "auto",
+      "scrollWidth": 1319,
+      "clientWidth": 1015,
+      "hasHorizontalScroll": true,
+      "scrollRange": 304,
+      "background": "rgba(0, 0, 0, 0)",
+      "flexDirection": "row"
+    },
+    "rail": {
+      "left": 96.44,
+      "right": 984.56,
+      "top": 268.59,
+      "bottom": 270.59,
+      "height": 2,
+      "width": 888.13,
+      "relLeft": -240.56,
+      "relRight": 647.56,
+      "cssLeft": "63.4375px",
+      "cssRight": "63.4375px",
+      "cssTop": "21px",
+      "cssHeight": "2px",
+      "display": "block",
+      "opacity": "1",
+      "zIndex": "auto",
+      "background": "rgb(35, 42, 52)",
+      "position": "absolute",
+      "visible": true
+    },
+    "fill": {
+      "left": 96.44,
+      "right": 603.94,
+      "top": 268.59,
+      "bottom": 270.59,
+      "height": 2,
+      "width": 507.5,
+      "relLeft": -240.56,
+      "relRight": 266.94,
+      "cssLeft": "63.4375px",
+      "cssWidth": "507.5px",
+      "cssTop": "21px",
+      "opacity": "1",
+      "zIndex": "auto",
+      "backgroundImage": "linear-gradient(90deg, rgb(104, 211, 145), rgb(198, 243, 107), rgb(104, 211, 145))",
+      "boxShadow": "rgba(198, 243, 107, 0.25) 0px 0px 12px 0px",
+      "animation": "flow",
+      "visible": true
+    },
+    "dots": [
+      {
+        "index": 0,
+        "status": "completed",
+        "title": "Triage del defecto reportado",
+        "item": {
+          "width": 166,
+          "left": 35
+        },
+        "dot": {
+          "left": 103,
+          "right": 133,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 118,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "railVisibleThroughDot": true,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": -282.44,
+        "iconInkOverlap": {
+          "x": 26,
+          "y": 2,
+          "area": 52
+        }
+      },
+      {
+        "index": 1,
+        "status": "completed",
+        "title": "Medir geometría del riel",
+        "item": {
+          "width": 166,
+          "left": 205
+        },
+        "dot": {
+          "left": 273,
+          "right": 303,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 288,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "railVisibleThroughDot": true,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": -239.31,
+        "iconInkOverlap": {
+          "x": 26,
+          "y": 2,
+          "area": 52
+        }
+      },
+      {
+        "index": 2,
+        "status": "completed",
+        "title": "Aprobar cambio de estilos",
+        "item": {
+          "width": 166,
+          "left": 375
+        },
+        "dot": {
+          "left": 443,
+          "right": 473,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 458,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "railVisibleThroughDot": true,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": -196.19,
+        "iconInkOverlap": {
+          "x": 26,
+          "y": 2,
+          "area": 52
+        }
+      },
+      {
+        "index": 3,
+        "status": "completed",
+        "title": "Aplicar fix en Track.tsx",
+        "item": {
+          "width": 166,
+          "left": 545
+        },
+        "dot": {
+          "left": 613,
+          "right": 643,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 628,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "railVisibleThroughDot": true,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": -153.06,
+        "iconInkOverlap": {
+          "x": 26,
+          "y": 2,
+          "area": 52
+        }
+      },
+      {
+        "index": 4,
+        "status": "running",
+        "title": "Verificar desktop 1440",
+        "item": {
+          "width": 166,
+          "left": 715
+        },
+        "dot": {
+          "left": 783,
+          "right": 813,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 798,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgba(198, 243, 107, 0.1)",
+        "dotBgAlpha": 0.1,
+        "dotBorder": "rgb(198, 243, 107)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "railVisibleThroughDot": true,
+        "compositeThroughDot": "rgb(51.3, 62.1, 57.5)",
+        "compositeContrastVsPanel": 1.65,
+        "centerDriftPx": -109.94,
+        "iconInkOverlap": {
+          "x": 26,
+          "y": 2,
+          "area": 52
+        }
+      },
+      {
+        "index": 5,
+        "status": "pending",
+        "title": "Verificar mobile 375",
+        "item": {
+          "width": 152.38,
+          "left": 885
+        },
+        "dot": {
+          "left": 946.19,
+          "right": 976.19,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 961.19,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgb(17, 21, 27)",
+        "dotBgAlpha": 1,
+        "dotBorder": "rgb(35, 42, 52)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(17.0, 21.0, 27.0)",
+        "compositeContrastVsPanel": 1,
+        "centerDriftPx": -73.63,
+        "iconInkOverlap": {
+          "x": 26,
+          "y": 2,
+          "area": 52
+        }
+      },
+      {
+        "index": 6,
+        "status": "pending",
+        "title": "Rebuild embebido",
+        "item": {
+          "width": 138.42,
+          "left": 1041.38
+        },
+        "dot": {
+          "left": 1095.58,
+          "right": 1125.58,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 1110.58,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgb(17, 21, 27)",
+        "dotBgAlpha": 1,
+        "dotBorder": "rgb(35, 42, 52)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(17.0, 21.0, 27.0)",
+        "compositeContrastVsPanel": 1,
+        "centerDriftPx": -51.11,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 2,
+          "area": 0
+        }
+      },
+      {
+        "index": 7,
+        "status": "pending",
+        "title": "Documentar resultado",
+        "item": {
+          "width": 166,
+          "left": 1183.8
+        },
+        "dot": {
+          "left": 1251.8,
+          "right": 1281.8,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 1266.8,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgb(17, 21, 27)",
+        "dotBgAlpha": 1,
+        "dotBorder": "rgb(35, 42, 52)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(17.0, 21.0, 27.0)",
+        "compositeContrastVsPanel": 1,
+        "centerDriftPx": -21.77,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 2,
+          "area": 0
+        }
+      }
+    ],
+    "geometry": {
+      "railStartVsFirstDotCenter": -21.56,
+      "railEndVsLastDotCenter": -282.24,
+      "railEndVsLastDotRightEdge": -297.24,
+      "railEndVsTrackRight": -367.44,
+      "fillEndVsLastDotCenter": -662.86,
+      "fillEndVsLastDotLeftEdge": -647.86,
+      "fillEndVsFirstDotCenter": 485.94,
+      "railTopVsDotCenterY": 0,
+      "maxDotDriftPx": 282.44
+    },
+    "queries": {
+      "dotsCrossedByRail": 5,
+      "dotsWithIconInkCrossed": 5
+    }
+  },
+  "consoleErrors": [
+    "HTTP 500 /api/sessions/ses_d9925bdcbffezWetehM3Yle0fr/messages",
+    "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+  ]
+}

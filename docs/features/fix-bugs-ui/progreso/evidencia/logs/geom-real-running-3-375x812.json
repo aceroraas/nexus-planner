@@ -1,0 +1,416 @@
+{
+  "case": "real-running-3",
+  "viewport": "375x812",
+  "url": "/runs/894604b0-2cd4-40da-9304-69d5bb957717",
+  "data": {
+    "viewport": {
+      "w": 375,
+      "h": 812
+    },
+    "scrollLeft": 0,
+    "track": {
+      "left": 27,
+      "width": 306,
+      "padding": "6px 2px 10px",
+      "gap": "0px",
+      "overflowX": "visible",
+      "scrollWidth": 312,
+      "clientWidth": 306,
+      "hasHorizontalScroll": true,
+      "scrollRange": 6,
+      "background": "rgba(0, 0, 0, 0)",
+      "flexDirection": "column"
+    },
+    "rail": {
+      "left": 0,
+      "right": 0,
+      "top": 0,
+      "bottom": 0,
+      "height": 0,
+      "width": 0,
+      "relLeft": -27,
+      "relRight": -27,
+      "cssLeft": "16.6667%",
+      "cssRight": "16.6667%",
+      "cssTop": "21px",
+      "cssHeight": "2px",
+      "display": "none",
+      "opacity": "1",
+      "zIndex": "auto",
+      "background": "rgb(35, 42, 52)",
+      "position": "absolute",
+      "visible": false
+    },
+    "fill": {
+      "left": 0,
+      "right": 0,
+      "top": 0,
+      "bottom": 0,
+      "height": 0,
+      "width": 0,
+      "relLeft": -27,
+      "relRight": -27,
+      "cssLeft": "16.6667%",
+      "cssWidth": "0%",
+      "cssTop": "21px",
+      "opacity": "1",
+      "zIndex": "auto",
+      "backgroundImage": "linear-gradient(90deg, rgb(104, 211, 145), rgb(198, 243, 107), rgb(104, 211, 145))",
+      "boxShadow": "rgba(198, 243, 107, 0.25) 0px 0px 12px 0px",
+      "animation": "flow",
+      "visible": false
+    },
+    "dots": [
+      {
+        "index": 0,
+        "status": "running",
+        "title": "Reproducir el conector roto",
+        "item": {
+          "width": 302,
+          "left": 29
+        },
+        "dot": {
+          "left": 29,
+          "right": 59,
+          "top": 525.78,
+          "bottom": 555.78,
+          "width": 30,
+          "height": 30,
+          "centerX": 44,
+          "centerY": 540.78
+        },
+        "dotBackground": "rgba(198, 243, 107, 0.1)",
+        "dotBgAlpha": 0.1,
+        "dotBorder": "rgb(198, 243, 107)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(51.3, 62.1, 57.5)",
+        "compositeContrastVsPanel": 1.65,
+        "centerDriftPx": -34,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 0,
+          "area": 0
+        }
+      },
+      {
+        "index": 1,
+        "status": "pending",
+        "title": "Corregir riel, dots y ultimo paso",
+        "item": {
+          "width": 302,
+          "left": 29
+        },
+        "dot": {
+          "left": 29,
+          "right": 59,
+          "top": 588.28,
+          "bottom": 618.28,
+          "width": 30,
+          "height": 30,
+          "centerX": 44,
+          "centerY": 603.28
+        },
+        "dotBackground": "rgb(17, 21, 27)",
+        "dotBgAlpha": 1,
+        "dotBorder": "rgb(35, 42, 52)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(17.0, 21.0, 27.0)",
+        "compositeContrastVsPanel": 1,
+        "centerDriftPx": -136,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 0,
+          "area": 0
+        }
+      },
+      {
+        "index": 2,
+        "status": "pending",
+        "title": "Verificar y rebuild embebido",
+        "item": {
+          "width": 302,
+          "left": 29
+        },
+        "dot": {
+          "left": 29,
+          "right": 59,
+          "top": 650.78,
+          "bottom": 680.78,
+          "width": 30,
+          "height": 30,
+          "centerX": 44,
+          "centerY": 665.78
+        },
+        "dotBackground": "rgb(17, 21, 27)",
+        "dotBgAlpha": 1,
+        "dotBorder": "rgb(35, 42, 52)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(17.0, 21.0, 27.0)",
+        "compositeContrastVsPanel": 1,
+        "centerDriftPx": -238,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 0,
+          "area": 0
+        }
+      }
+    ],
+    "geometry": {
+      "railStartVsFirstDotCenter": -44,
+      "railEndVsLastDotCenter": -44,
+      "railEndVsLastDotRightEdge": -59,
+      "railEndVsTrackRight": -333,
+      "fillEndVsLastDotCenter": -44,
+      "fillEndVsLastDotLeftEdge": -29,
+      "fillEndVsFirstDotCenter": -44,
+      "railTopVsDotCenterY": -540.78,
+      "maxDotDriftPx": 238
+    },
+    "queries": {
+      "dotsCrossedByRail": 0,
+      "dotsWithIconInkCrossed": 0
+    }
+  },
+  "scrolledToEnd": {
+    "viewport": {
+      "w": 375,
+      "h": 812
+    },
+    "scrollLeft": 0,
+    "track": {
+      "left": 27,
+      "width": 306,
+      "padding": "6px 2px 10px",
+      "gap": "0px",
+      "overflowX": "visible",
+      "scrollWidth": 312,
+      "clientWidth": 306,
+      "hasHorizontalScroll": true,
+      "scrollRange": 6,
+      "background": "rgba(0, 0, 0, 0)",
+      "flexDirection": "column"
+    },
+    "rail": {
+      "left": 0,
+      "right": 0,
+      "top": 0,
+      "bottom": 0,
+      "height": 0,
+      "width": 0,
+      "relLeft": -27,
+      "relRight": -27,
+      "cssLeft": "16.6667%",
+      "cssRight": "16.6667%",
+      "cssTop": "21px",
+      "cssHeight": "2px",
+      "display": "none",
+      "opacity": "1",
+      "zIndex": "auto",
+      "background": "rgb(35, 42, 52)",
+      "position": "absolute",
+      "visible": false
+    },
+    "fill": {
+      "left": 0,
+      "right": 0,
+      "top": 0,
+      "bottom": 0,
+      "height": 0,
+      "width": 0,
+      "relLeft": -27,
+      "relRight": -27,
+      "cssLeft": "16.6667%",
+      "cssWidth": "0%",
+      "cssTop": "21px",
+      "opacity": "1",
+      "zIndex": "auto",
+      "backgroundImage": "linear-gradient(90deg, rgb(104, 211, 145), rgb(198, 243, 107), rgb(104, 211, 145))",
+      "boxShadow": "rgba(198, 243, 107, 0.25) 0px 0px 12px 0px",
+      "animation": "flow",
+      "visible": false
+    },
+    "dots": [
+      {
+        "index": 0,
+        "status": "running",
+        "title": "Reproducir el conector roto",
+        "item": {
+          "width": 302,
+          "left": 29
+        },
+        "dot": {
+          "left": 29,
+          "right": 59,
+          "top": 525.78,
+          "bottom": 555.78,
+          "width": 30,
+          "height": 30,
+          "centerX": 44,
+          "centerY": 540.78
+        },
+        "dotBackground": "rgba(198, 243, 107, 0.1)",
+        "dotBgAlpha": 0.1,
+        "dotBorder": "rgb(198, 243, 107)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(51.3, 62.1, 57.5)",
+        "compositeContrastVsPanel": 1.65,
+        "centerDriftPx": -34,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 0,
+          "area": 0
+        }
+      },
+      {
+        "index": 1,
+        "status": "pending",
+        "title": "Corregir riel, dots y ultimo paso",
+        "item": {
+          "width": 302,
+          "left": 29
+        },
+        "dot": {
+          "left": 29,
+          "right": 59,
+          "top": 588.28,
+          "bottom": 618.28,
+          "width": 30,
+          "height": 30,
+          "centerX": 44,
+          "centerY": 603.28
+        },
+        "dotBackground": "rgb(17, 21, 27)",
+        "dotBgAlpha": 1,
+        "dotBorder": "rgb(35, 42, 52)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(17.0, 21.0, 27.0)",
+        "compositeContrastVsPanel": 1,
+        "centerDriftPx": -136,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 0,
+          "area": 0
+        }
+      },
+      {
+        "index": 2,
+        "status": "pending",
+        "title": "Verificar y rebuild embebido",
+        "item": {
+          "width": 302,
+          "left": 29
+        },
+        "dot": {
+          "left": 29,
+          "right": 59,
+          "top": 650.78,
+          "bottom": 680.78,
+          "width": 30,
+          "height": 30,
+          "centerX": 44,
+          "centerY": 665.78
+        },
+        "dotBackground": "rgb(17, 21, 27)",
+        "dotBgAlpha": 1,
+        "dotBorder": "rgb(35, 42, 52)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(17.0, 21.0, 27.0)",
+        "compositeContrastVsPanel": 1,
+        "centerDriftPx": -238,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 0,
+          "area": 0
+        }
+      }
+    ],
+    "geometry": {
+      "railStartVsFirstDotCenter": -44,
+      "railEndVsLastDotCenter": -44,
+      "railEndVsLastDotRightEdge": -59,
+      "railEndVsTrackRight": -333,
+      "fillEndVsLastDotCenter": -44,
+      "fillEndVsLastDotLeftEdge": -29,
+      "fillEndVsFirstDotCenter": -44,
+      "railTopVsDotCenterY": -540.78,
+      "maxDotDriftPx": 238
+    },
+    "queries": {
+      "dotsCrossedByRail": 0,
+      "dotsWithIconInkCrossed": 0
+    }
+  },
+  "consoleErrors": []
+}

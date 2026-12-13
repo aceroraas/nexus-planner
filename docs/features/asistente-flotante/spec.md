@@ -1,7 +1,7 @@
 # Asistente flotante global
 
 - **Slug:** `asistente-flotante`
-- **Estado:** diseño — paso 3 de 6 (esperando aprobación)
+- **Estado:** implementado y verificado — paso 6 de 6 (ver `resultado.md`)
 - **Fuente:** tarea `Asistente FLotante` (`df5256ba-cd21-451c-a3e3-0e5ec3d967b3`), plan `Ciclo de feature end-to-end (plantilla)` (`4f8132f6-86f1-4e83-8f5b-b5536c5e0588`).
 - **Fecha:** 2026-12-11
 

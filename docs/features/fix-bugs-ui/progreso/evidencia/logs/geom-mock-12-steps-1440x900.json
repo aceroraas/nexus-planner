@@ -1,0 +1,1193 @@
+{
+  "case": "mock-12-steps",
+  "viewport": "1440x900",
+  "url": "/runs/mock-12",
+  "data": {
+    "viewport": {
+      "w": 1440,
+      "h": 900
+    },
+    "scrollLeft": 0,
+    "track": {
+      "left": 337,
+      "width": 1015,
+      "padding": "6px 2px 10px",
+      "gap": "4px",
+      "overflowX": "auto",
+      "scrollWidth": 2040,
+      "clientWidth": 1015,
+      "hasHorizontalScroll": true,
+      "scrollRange": 1025,
+      "background": "rgba(0, 0, 0, 0)",
+      "flexDirection": "row"
+    },
+    "rail": {
+      "left": 379.28,
+      "right": 1309.72,
+      "top": 268.59,
+      "bottom": 270.59,
+      "height": 2,
+      "width": 930.44,
+      "relLeft": 42.28,
+      "relRight": 972.72,
+      "cssLeft": "42.2812px",
+      "cssRight": "42.2812px",
+      "cssTop": "21px",
+      "cssHeight": "2px",
+      "display": "block",
+      "opacity": "1",
+      "zIndex": "auto",
+      "background": "rgb(35, 42, 52)",
+      "position": "absolute",
+      "visible": true
+    },
+    "fill": {
+      "left": 379.28,
+      "right": 802.19,
+      "top": 268.59,
+      "bottom": 270.59,
+      "height": 2,
+      "width": 422.91,
+      "relLeft": 42.28,
+      "relRight": 465.19,
+      "cssLeft": "42.2812px",
+      "cssWidth": "422.906px",
+      "cssTop": "21px",
+      "opacity": "1",
+      "zIndex": "auto",
+      "backgroundImage": "linear-gradient(90deg, rgb(104, 211, 145), rgb(198, 243, 107), rgb(104, 211, 145))",
+      "boxShadow": "rgba(198, 243, 107, 0.25) 0px 0px 12px 0px",
+      "animation": "flow",
+      "visible": true
+    },
+    "dots": [
+      {
+        "index": 0,
+        "status": "completed",
+        "title": "Paso 1 del recorrido largo",
+        "item": {
+          "width": 166,
+          "left": 339
+        },
+        "dot": {
+          "left": 407,
+          "right": 437,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 422,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "railVisibleThroughDot": true,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": 42.71,
+        "iconInkOverlap": {
+          "x": 26,
+          "y": 2,
+          "area": 52
+        }
+      },
+      {
+        "index": 1,
+        "status": "completed",
+        "title": "Paso 2 del recorrido largo",
+        "item": {
+          "width": 166,
+          "left": 509
+        },
+        "dot": {
+          "left": 577,
+          "right": 607,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 592,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "railVisibleThroughDot": true,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": 128.13,
+        "iconInkOverlap": {
+          "x": 26,
+          "y": 2,
+          "area": 52
+        }
+      },
+      {
+        "index": 2,
+        "status": "completed",
+        "title": "Paso 3 del recorrido largo",
+        "item": {
+          "width": 166,
+          "left": 679
+        },
+        "dot": {
+          "left": 747,
+          "right": 777,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 762,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "railVisibleThroughDot": true,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": 213.54,
+        "iconInkOverlap": {
+          "x": 26,
+          "y": 2,
+          "area": 52
+        }
+      },
+      {
+        "index": 3,
+        "status": "completed",
+        "title": "Paso 4 del recorrido largo",
+        "item": {
+          "width": 166,
+          "left": 849
+        },
+        "dot": {
+          "left": 917,
+          "right": 947,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 932,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "railVisibleThroughDot": true,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": 298.96,
+        "iconInkOverlap": {
+          "x": 26,
+          "y": 2,
+          "area": 52
+        }
+      },
+      {
+        "index": 4,
+        "status": "completed",
+        "title": "Paso 5 del recorrido largo",
+        "item": {
+          "width": 166,
+          "left": 1019
+        },
+        "dot": {
+          "left": 1087,
+          "right": 1117,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 1102,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "railVisibleThroughDot": true,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": 384.38,
+        "iconInkOverlap": {
+          "x": 26,
+          "y": 2,
+          "area": 52
+        }
+      },
+      {
+        "index": 5,
+        "status": "running",
+        "title": "Paso 6 del recorrido largo",
+        "item": {
+          "width": 166,
+          "left": 1189
+        },
+        "dot": {
+          "left": 1257,
+          "right": 1287,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 1272,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgba(198, 243, 107, 0.1)",
+        "dotBgAlpha": 0.1,
+        "dotBorder": "rgb(198, 243, 107)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "railVisibleThroughDot": true,
+        "compositeThroughDot": "rgb(51.3, 62.1, 57.5)",
+        "compositeContrastVsPanel": 1.65,
+        "centerDriftPx": 469.79,
+        "iconInkOverlap": {
+          "x": 26,
+          "y": 2,
+          "area": 52
+        }
+      },
+      {
+        "index": 6,
+        "status": "pending",
+        "title": "Paso 7 del recorrido largo",
+        "item": {
+          "width": 166,
+          "left": 1359
+        },
+        "dot": {
+          "left": 1427,
+          "right": 1457,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 1442,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgb(17, 21, 27)",
+        "dotBgAlpha": 1,
+        "dotBorder": "rgb(35, 42, 52)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(17.0, 21.0, 27.0)",
+        "compositeContrastVsPanel": 1,
+        "centerDriftPx": 555.21,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 2,
+          "area": 0
+        }
+      },
+      {
+        "index": 7,
+        "status": "pending",
+        "title": "Paso 8 del recorrido largo",
+        "item": {
+          "width": 166,
+          "left": 1529
+        },
+        "dot": {
+          "left": 1597,
+          "right": 1627,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 1612,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgb(17, 21, 27)",
+        "dotBgAlpha": 1,
+        "dotBorder": "rgb(35, 42, 52)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(17.0, 21.0, 27.0)",
+        "compositeContrastVsPanel": 1,
+        "centerDriftPx": 640.63,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 2,
+          "area": 0
+        }
+      },
+      {
+        "index": 8,
+        "status": "pending",
+        "title": "Paso 9 del recorrido largo",
+        "item": {
+          "width": 166,
+          "left": 1699
+        },
+        "dot": {
+          "left": 1767,
+          "right": 1797,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 1782,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgb(17, 21, 27)",
+        "dotBgAlpha": 1,
+        "dotBorder": "rgb(35, 42, 52)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(17.0, 21.0, 27.0)",
+        "compositeContrastVsPanel": 1,
+        "centerDriftPx": 726.04,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 2,
+          "area": 0
+        }
+      },
+      {
+        "index": 9,
+        "status": "pending",
+        "title": "Paso 10 del recorrido largo",
+        "item": {
+          "width": 166,
+          "left": 1869
+        },
+        "dot": {
+          "left": 1937,
+          "right": 1967,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 1952,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgb(17, 21, 27)",
+        "dotBgAlpha": 1,
+        "dotBorder": "rgb(35, 42, 52)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(17.0, 21.0, 27.0)",
+        "compositeContrastVsPanel": 1,
+        "centerDriftPx": 811.46,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 2,
+          "area": 0
+        }
+      },
+      {
+        "index": 10,
+        "status": "pending",
+        "title": "Paso 11 del recorrido largo",
+        "item": {
+          "width": 166,
+          "left": 2039
+        },
+        "dot": {
+          "left": 2107,
+          "right": 2137,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 2122,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgb(17, 21, 27)",
+        "dotBgAlpha": 1,
+        "dotBorder": "rgb(35, 42, 52)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(17.0, 21.0, 27.0)",
+        "compositeContrastVsPanel": 1,
+        "centerDriftPx": 896.88,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 2,
+          "area": 0
+        }
+      },
+      {
+        "index": 11,
+        "status": "pending",
+        "title": "Paso 12 del recorrido largo",
+        "item": {
+          "width": 166,
+          "left": 2209
+        },
+        "dot": {
+          "left": 2277,
+          "right": 2307,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 2292,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgb(17, 21, 27)",
+        "dotBgAlpha": 1,
+        "dotBorder": "rgb(35, 42, 52)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(17.0, 21.0, 27.0)",
+        "compositeContrastVsPanel": 1,
+        "centerDriftPx": 982.29,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 2,
+          "area": 0
+        }
+      }
+    ],
+    "geometry": {
+      "railStartVsFirstDotCenter": -42.72,
+      "railEndVsLastDotCenter": -982.28,
+      "railEndVsLastDotRightEdge": -997.28,
+      "railEndVsTrackRight": -42.28,
+      "fillEndVsLastDotCenter": -1489.81,
+      "fillEndVsLastDotLeftEdge": -1474.81,
+      "fillEndVsFirstDotCenter": 380.19,
+      "railTopVsDotCenterY": 0,
+      "maxDotDriftPx": 982.29
+    },
+    "queries": {
+      "dotsCrossedByRail": 6,
+      "dotsWithIconInkCrossed": 6
+    }
+  },
+  "scrolledToEnd": {
+    "viewport": {
+      "w": 1440,
+      "h": 900
+    },
+    "scrollLeft": 1025,
+    "track": {
+      "left": 337,
+      "width": 1015,
+      "padding": "6px 2px 10px",
+      "gap": "4px",
+      "overflowX": "auto",
+      "scrollWidth": 2040,
+      "clientWidth": 1015,
+      "hasHorizontalScroll": true,
+      "scrollRange": 1025,
+      "background": "rgba(0, 0, 0, 0)",
+      "flexDirection": "row"
+    },
+    "rail": {
+      "left": -645.72,
+      "right": 284.72,
+      "top": 268.59,
+      "bottom": 270.59,
+      "height": 2,
+      "width": 930.44,
+      "relLeft": -982.72,
+      "relRight": -52.28,
+      "cssLeft": "42.2812px",
+      "cssRight": "42.2812px",
+      "cssTop": "21px",
+      "cssHeight": "2px",
+      "display": "block",
+      "opacity": "1",
+      "zIndex": "auto",
+      "background": "rgb(35, 42, 52)",
+      "position": "absolute",
+      "visible": true
+    },
+    "fill": {
+      "left": -645.72,
+      "right": -222.81,
+      "top": 268.59,
+      "bottom": 270.59,
+      "height": 2,
+      "width": 422.91,
+      "relLeft": -982.72,
+      "relRight": -559.81,
+      "cssLeft": "42.2812px",
+      "cssWidth": "422.906px",
+      "cssTop": "21px",
+      "opacity": "1",
+      "zIndex": "auto",
+      "backgroundImage": "linear-gradient(90deg, rgb(104, 211, 145), rgb(198, 243, 107), rgb(104, 211, 145))",
+      "boxShadow": "rgba(198, 243, 107, 0.25) 0px 0px 12px 0px",
+      "animation": "flow",
+      "visible": true
+    },
+    "dots": [
+      {
+        "index": 0,
+        "status": "completed",
+        "title": "Paso 1 del recorrido largo",
+        "item": {
+          "width": 166,
+          "left": -686
+        },
+        "dot": {
+          "left": -618,
+          "right": -588,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": -603,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "railVisibleThroughDot": true,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": -982.29,
+        "iconInkOverlap": {
+          "x": 26,
+          "y": 2,
+          "area": 52
+        }
+      },
+      {
+        "index": 1,
+        "status": "completed",
+        "title": "Paso 2 del recorrido largo",
+        "item": {
+          "width": 166,
+          "left": -516
+        },
+        "dot": {
+          "left": -448,
+          "right": -418,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": -433,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "railVisibleThroughDot": true,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": -896.88,
+        "iconInkOverlap": {
+          "x": 26,
+          "y": 2,
+          "area": 52
+        }
+      },
+      {
+        "index": 2,
+        "status": "completed",
+        "title": "Paso 3 del recorrido largo",
+        "item": {
+          "width": 166,
+          "left": -346
+        },
+        "dot": {
+          "left": -278,
+          "right": -248,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": -263,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "railVisibleThroughDot": true,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": -811.46,
+        "iconInkOverlap": {
+          "x": 26,
+          "y": 2,
+          "area": 52
+        }
+      },
+      {
+        "index": 3,
+        "status": "completed",
+        "title": "Paso 4 del recorrido largo",
+        "item": {
+          "width": 166,
+          "left": -176
+        },
+        "dot": {
+          "left": -108,
+          "right": -78,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": -93,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "railVisibleThroughDot": true,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": -726.04,
+        "iconInkOverlap": {
+          "x": 26,
+          "y": 2,
+          "area": 52
+        }
+      },
+      {
+        "index": 4,
+        "status": "completed",
+        "title": "Paso 5 del recorrido largo",
+        "item": {
+          "width": 166,
+          "left": -6
+        },
+        "dot": {
+          "left": 62,
+          "right": 92,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 77,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "railVisibleThroughDot": true,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": -640.63,
+        "iconInkOverlap": {
+          "x": 26,
+          "y": 2,
+          "area": 52
+        }
+      },
+      {
+        "index": 5,
+        "status": "running",
+        "title": "Paso 6 del recorrido largo",
+        "item": {
+          "width": 166,
+          "left": 164
+        },
+        "dot": {
+          "left": 232,
+          "right": 262,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 247,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgba(198, 243, 107, 0.1)",
+        "dotBgAlpha": 0.1,
+        "dotBorder": "rgb(198, 243, 107)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 26,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "railVisibleThroughDot": true,
+        "compositeThroughDot": "rgb(51.3, 62.1, 57.5)",
+        "compositeContrastVsPanel": 1.65,
+        "centerDriftPx": -555.21,
+        "iconInkOverlap": {
+          "x": 26,
+          "y": 2,
+          "area": 52
+        }
+      },
+      {
+        "index": 6,
+        "status": "pending",
+        "title": "Paso 7 del recorrido largo",
+        "item": {
+          "width": 166,
+          "left": 334
+        },
+        "dot": {
+          "left": 402,
+          "right": 432,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 417,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgb(17, 21, 27)",
+        "dotBgAlpha": 1,
+        "dotBorder": "rgb(35, 42, 52)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(17.0, 21.0, 27.0)",
+        "compositeContrastVsPanel": 1,
+        "centerDriftPx": -469.79,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 2,
+          "area": 0
+        }
+      },
+      {
+        "index": 7,
+        "status": "pending",
+        "title": "Paso 8 del recorrido largo",
+        "item": {
+          "width": 166,
+          "left": 504
+        },
+        "dot": {
+          "left": 572,
+          "right": 602,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 587,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgb(17, 21, 27)",
+        "dotBgAlpha": 1,
+        "dotBorder": "rgb(35, 42, 52)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(17.0, 21.0, 27.0)",
+        "compositeContrastVsPanel": 1,
+        "centerDriftPx": -384.38,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 2,
+          "area": 0
+        }
+      },
+      {
+        "index": 8,
+        "status": "pending",
+        "title": "Paso 9 del recorrido largo",
+        "item": {
+          "width": 166,
+          "left": 674
+        },
+        "dot": {
+          "left": 742,
+          "right": 772,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 757,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgb(17, 21, 27)",
+        "dotBgAlpha": 1,
+        "dotBorder": "rgb(35, 42, 52)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(17.0, 21.0, 27.0)",
+        "compositeContrastVsPanel": 1,
+        "centerDriftPx": -298.96,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 2,
+          "area": 0
+        }
+      },
+      {
+        "index": 9,
+        "status": "pending",
+        "title": "Paso 10 del recorrido largo",
+        "item": {
+          "width": 166,
+          "left": 844
+        },
+        "dot": {
+          "left": 912,
+          "right": 942,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 927,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgb(17, 21, 27)",
+        "dotBgAlpha": 1,
+        "dotBorder": "rgb(35, 42, 52)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(17.0, 21.0, 27.0)",
+        "compositeContrastVsPanel": 1,
+        "centerDriftPx": -213.54,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 2,
+          "area": 0
+        }
+      },
+      {
+        "index": 10,
+        "status": "pending",
+        "title": "Paso 11 del recorrido largo",
+        "item": {
+          "width": 166,
+          "left": 1014
+        },
+        "dot": {
+          "left": 1082,
+          "right": 1112,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 1097,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgb(17, 21, 27)",
+        "dotBgAlpha": 1,
+        "dotBorder": "rgb(35, 42, 52)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(17.0, 21.0, 27.0)",
+        "compositeContrastVsPanel": 1,
+        "centerDriftPx": -128.13,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 2,
+          "area": 0
+        }
+      },
+      {
+        "index": 11,
+        "status": "pending",
+        "title": "Paso 12 del recorrido largo",
+        "item": {
+          "width": 166,
+          "left": 1184
+        },
+        "dot": {
+          "left": 1252,
+          "right": 1282,
+          "top": 253.59,
+          "bottom": 283.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 1267,
+          "centerY": 268.59
+        },
+        "dotBackground": "rgb(17, 21, 27)",
+        "dotBgAlpha": 1,
+        "dotBorder": "rgb(35, 42, 52)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 2
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(17.0, 21.0, 27.0)",
+        "compositeContrastVsPanel": 1,
+        "centerDriftPx": -42.71,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 2,
+          "area": 0
+        }
+      }
+    ],
+    "geometry": {
+      "railStartVsFirstDotCenter": -42.72,
+      "railEndVsLastDotCenter": -982.28,
+      "railEndVsLastDotRightEdge": -997.28,
+      "railEndVsTrackRight": -1067.28,
+      "fillEndVsLastDotCenter": -1489.81,
+      "fillEndVsLastDotLeftEdge": -1474.81,
+      "fillEndVsFirstDotCenter": 380.19,
+      "railTopVsDotCenterY": 0,
+      "maxDotDriftPx": 982.29
+    },
+    "queries": {
+      "dotsCrossedByRail": 6,
+      "dotsWithIconInkCrossed": 6
+    }
+  },
+  "consoleErrors": [
+    "HTTP 500 /api/sessions/ses_d992097e6ffekslchfsb3tfzTI/messages",
+    "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+  ]
+}

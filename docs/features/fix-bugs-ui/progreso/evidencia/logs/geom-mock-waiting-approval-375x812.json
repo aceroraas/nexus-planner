@@ -1,0 +1,502 @@
+{
+  "case": "mock-waiting-approval",
+  "viewport": "375x812",
+  "url": "/runs/mock-waiting",
+  "data": {
+    "viewport": {
+      "w": 375,
+      "h": 812
+    },
+    "scrollLeft": 0,
+    "track": {
+      "left": 27,
+      "width": 306,
+      "padding": "6px 2px 10px",
+      "gap": "0px",
+      "overflowX": "visible",
+      "scrollWidth": 312,
+      "clientWidth": 306,
+      "hasHorizontalScroll": true,
+      "scrollRange": 6,
+      "background": "rgba(0, 0, 0, 0)",
+      "flexDirection": "column"
+    },
+    "rail": {
+      "left": 0,
+      "right": 0,
+      "top": 0,
+      "bottom": 0,
+      "height": 0,
+      "width": 0,
+      "relLeft": -27,
+      "relRight": -27,
+      "cssLeft": "12.5%",
+      "cssRight": "12.5%",
+      "cssTop": "21px",
+      "cssHeight": "2px",
+      "display": "none",
+      "opacity": "1",
+      "zIndex": "auto",
+      "background": "rgb(35, 42, 52)",
+      "position": "absolute",
+      "visible": false
+    },
+    "fill": {
+      "left": 0,
+      "right": 0,
+      "top": 0,
+      "bottom": 0,
+      "height": 0,
+      "width": 0,
+      "relLeft": -27,
+      "relRight": -27,
+      "cssLeft": "12.5%",
+      "cssWidth": "0%",
+      "cssTop": "21px",
+      "opacity": "1",
+      "zIndex": "auto",
+      "backgroundImage": "linear-gradient(90deg, rgb(104, 211, 145), rgb(198, 243, 107), rgb(104, 211, 145))",
+      "boxShadow": "rgba(198, 243, 107, 0.25) 0px 0px 12px 0px",
+      "animation": "none",
+      "visible": false
+    },
+    "dots": [
+      {
+        "index": 0,
+        "status": "completed",
+        "title": "Triage del defecto",
+        "item": {
+          "width": 302,
+          "left": 29
+        },
+        "dot": {
+          "left": 29,
+          "right": 59,
+          "top": 468.59,
+          "bottom": 498.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 44,
+          "centerY": 483.59
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": -21.25,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 0,
+          "area": 0
+        }
+      },
+      {
+        "index": 1,
+        "status": "waiting_approval",
+        "title": "Aprobar migración del riel",
+        "item": {
+          "width": 302,
+          "left": 29
+        },
+        "dot": {
+          "left": 29,
+          "right": 59,
+          "top": 531.09,
+          "bottom": 561.09,
+          "width": 30,
+          "height": 30,
+          "centerX": 44,
+          "centerY": 546.09
+        },
+        "dotBackground": "rgba(255, 200, 87, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(255, 200, 87)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(52.6, 54.6, 54.8)",
+        "compositeContrastVsPanel": 1.52,
+        "centerDriftPx": -97.75,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 0,
+          "area": 0
+        }
+      },
+      {
+        "index": 2,
+        "status": "pending",
+        "title": "Corregir riel y dots",
+        "item": {
+          "width": 302,
+          "left": 29
+        },
+        "dot": {
+          "left": 29,
+          "right": 59,
+          "top": 593.59,
+          "bottom": 623.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 44,
+          "centerY": 608.59
+        },
+        "dotBackground": "rgb(17, 21, 27)",
+        "dotBgAlpha": 1,
+        "dotBorder": "rgb(35, 42, 52)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(17.0, 21.0, 27.0)",
+        "compositeContrastVsPanel": 1,
+        "centerDriftPx": -174.25,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 0,
+          "area": 0
+        }
+      },
+      {
+        "index": 3,
+        "status": "pending",
+        "title": "Verificar en build",
+        "item": {
+          "width": 302,
+          "left": 29
+        },
+        "dot": {
+          "left": 29,
+          "right": 59,
+          "top": 656.09,
+          "bottom": 686.09,
+          "width": 30,
+          "height": 30,
+          "centerX": 44,
+          "centerY": 671.09
+        },
+        "dotBackground": "rgb(17, 21, 27)",
+        "dotBgAlpha": 1,
+        "dotBorder": "rgb(35, 42, 52)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(17.0, 21.0, 27.0)",
+        "compositeContrastVsPanel": 1,
+        "centerDriftPx": -250.75,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 0,
+          "area": 0
+        }
+      }
+    ],
+    "geometry": {
+      "railStartVsFirstDotCenter": -44,
+      "railEndVsLastDotCenter": -44,
+      "railEndVsLastDotRightEdge": -59,
+      "railEndVsTrackRight": -333,
+      "fillEndVsLastDotCenter": -44,
+      "fillEndVsLastDotLeftEdge": -29,
+      "fillEndVsFirstDotCenter": -44,
+      "railTopVsDotCenterY": -483.59,
+      "maxDotDriftPx": 250.75
+    },
+    "queries": {
+      "dotsCrossedByRail": 0,
+      "dotsWithIconInkCrossed": 0
+    }
+  },
+  "scrolledToEnd": {
+    "viewport": {
+      "w": 375,
+      "h": 812
+    },
+    "scrollLeft": 0,
+    "track": {
+      "left": 27,
+      "width": 306,
+      "padding": "6px 2px 10px",
+      "gap": "0px",
+      "overflowX": "visible",
+      "scrollWidth": 312,
+      "clientWidth": 306,
+      "hasHorizontalScroll": true,
+      "scrollRange": 6,
+      "background": "rgba(0, 0, 0, 0)",
+      "flexDirection": "column"
+    },
+    "rail": {
+      "left": 0,
+      "right": 0,
+      "top": 0,
+      "bottom": 0,
+      "height": 0,
+      "width": 0,
+      "relLeft": -27,
+      "relRight": -27,
+      "cssLeft": "12.5%",
+      "cssRight": "12.5%",
+      "cssTop": "21px",
+      "cssHeight": "2px",
+      "display": "none",
+      "opacity": "1",
+      "zIndex": "auto",
+      "background": "rgb(35, 42, 52)",
+      "position": "absolute",
+      "visible": false
+    },
+    "fill": {
+      "left": 0,
+      "right": 0,
+      "top": 0,
+      "bottom": 0,
+      "height": 0,
+      "width": 0,
+      "relLeft": -27,
+      "relRight": -27,
+      "cssLeft": "12.5%",
+      "cssWidth": "0%",
+      "cssTop": "21px",
+      "opacity": "1",
+      "zIndex": "auto",
+      "backgroundImage": "linear-gradient(90deg, rgb(104, 211, 145), rgb(198, 243, 107), rgb(104, 211, 145))",
+      "boxShadow": "rgba(198, 243, 107, 0.25) 0px 0px 12px 0px",
+      "animation": "none",
+      "visible": false
+    },
+    "dots": [
+      {
+        "index": 0,
+        "status": "completed",
+        "title": "Triage del defecto",
+        "item": {
+          "width": 302,
+          "left": 29
+        },
+        "dot": {
+          "left": 29,
+          "right": 59,
+          "top": 468.59,
+          "bottom": 498.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 44,
+          "centerY": 483.59
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": -21.25,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 0,
+          "area": 0
+        }
+      },
+      {
+        "index": 1,
+        "status": "waiting_approval",
+        "title": "Aprobar migración del riel",
+        "item": {
+          "width": 302,
+          "left": 29
+        },
+        "dot": {
+          "left": 29,
+          "right": 59,
+          "top": 531.09,
+          "bottom": 561.09,
+          "width": 30,
+          "height": 30,
+          "centerX": 44,
+          "centerY": 546.09
+        },
+        "dotBackground": "rgba(255, 200, 87, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(255, 200, 87)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(52.6, 54.6, 54.8)",
+        "compositeContrastVsPanel": 1.52,
+        "centerDriftPx": -97.75,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 0,
+          "area": 0
+        }
+      },
+      {
+        "index": 2,
+        "status": "pending",
+        "title": "Corregir riel y dots",
+        "item": {
+          "width": 302,
+          "left": 29
+        },
+        "dot": {
+          "left": 29,
+          "right": 59,
+          "top": 593.59,
+          "bottom": 623.59,
+          "width": 30,
+          "height": 30,
+          "centerX": 44,
+          "centerY": 608.59
+        },
+        "dotBackground": "rgb(17, 21, 27)",
+        "dotBgAlpha": 1,
+        "dotBorder": "rgb(35, 42, 52)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(17.0, 21.0, 27.0)",
+        "compositeContrastVsPanel": 1,
+        "centerDriftPx": -174.25,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 0,
+          "area": 0
+        }
+      },
+      {
+        "index": 3,
+        "status": "pending",
+        "title": "Verificar en build",
+        "item": {
+          "width": 302,
+          "left": 29
+        },
+        "dot": {
+          "left": 29,
+          "right": 59,
+          "top": 656.09,
+          "bottom": 686.09,
+          "width": 30,
+          "height": 30,
+          "centerX": 44,
+          "centerY": 671.09
+        },
+        "dotBackground": "rgb(17, 21, 27)",
+        "dotBgAlpha": 1,
+        "dotBorder": "rgb(35, 42, 52)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(17.0, 21.0, 27.0)",
+        "compositeContrastVsPanel": 1,
+        "centerDriftPx": -250.75,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 0,
+          "area": 0
+        }
+      }
+    ],
+    "geometry": {
+      "railStartVsFirstDotCenter": -44,
+      "railEndVsLastDotCenter": -44,
+      "railEndVsLastDotRightEdge": -59,
+      "railEndVsTrackRight": -333,
+      "fillEndVsLastDotCenter": -44,
+      "fillEndVsLastDotLeftEdge": -29,
+      "fillEndVsFirstDotCenter": -44,
+      "railTopVsDotCenterY": -483.59,
+      "maxDotDriftPx": 250.75
+    },
+    "queries": {
+      "dotsCrossedByRail": 0,
+      "dotsWithIconInkCrossed": 0
+    }
+  },
+  "consoleErrors": []
+}

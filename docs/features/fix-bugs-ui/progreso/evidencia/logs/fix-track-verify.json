@@ -1,0 +1,4662 @@
+[
+  {
+    "case": "real-running-3",
+    "viewport": "1440x900",
+    "failedAsserts": [],
+    "consoleErrors": [],
+    "data": {
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "vertical": false,
+      "scroll": {
+        "left": 0,
+        "scrollWidth": 1015,
+        "clientWidth": 1015,
+        "documentScrollWidth": 1425
+      },
+      "track": {
+        "left": 337,
+        "right": 1352,
+        "top": 247.59,
+        "bottom": 350.09,
+        "width": 1015,
+        "height": 102.5,
+        "gap": "4px",
+        "overflowX": "auto"
+      },
+      "items": [
+        {
+          "index": 0,
+          "status": "completed",
+          "classes": [
+            "out-failed"
+          ],
+          "itemWidth": 334.33,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": false,
+            "left": 0,
+            "right": 339,
+            "top": 267.59,
+            "bottom": 269.59,
+            "width": 0,
+            "height": 2,
+            "animation": "none",
+            "background": "rgb(35, 42, 52)"
+          },
+          "after": {
+            "visible": false,
+            "left": 339,
+            "top": 253.59,
+            "bottom": 253.59,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 1,
+          "status": "failed",
+          "classes": [
+            "seg-failed",
+            "out-failed"
+          ],
+          "itemWidth": 334.34,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 521.16,
+            "right": 829.5,
+            "top": 267.59,
+            "bottom": 269.59,
+            "width": 308.34,
+            "height": 2,
+            "animation": "none",
+            "background": "rgb(255, 110, 110)"
+          },
+          "after": {
+            "visible": false,
+            "left": 677.33,
+            "top": 253.59,
+            "bottom": 253.59,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 2,
+          "status": "failed",
+          "classes": [
+            "seg-failed"
+          ],
+          "itemWidth": 334.33,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 859.51,
+            "right": 1167.84,
+            "top": 267.59,
+            "bottom": 269.59,
+            "width": 308.33,
+            "height": 2,
+            "animation": "none",
+            "background": "rgb(255, 110, 110)"
+          },
+          "after": {
+            "visible": false,
+            "left": 1015.67,
+            "top": 253.59,
+            "bottom": 253.59,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        }
+      ],
+      "geometryChecks": [
+        {
+          "check": "tramo 0->1: llega al borde del dot actual",
+          "endVsDotLeft": 0,
+          "startVsPrevDotRight": 0,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 1->2: llega al borde del dot actual",
+          "endVsDotLeft": 0.01,
+          "startVsPrevDotRight": 0.01,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        }
+      ],
+      "asserts": {
+        "legacyRailAbsent": true,
+        "equalItemWidths": true,
+        "titlesFit": true,
+        "dotsOpaque": true,
+        "noRailInsideDots": true,
+        "allSegmentsReach": true,
+        "animationsOnlyRunning": true,
+        "noPageOverflow": true
+      }
+    }
+  },
+  {
+    "case": "real-completed-6",
+    "viewport": "1440x900",
+    "failedAsserts": [],
+    "consoleErrors": [
+      "HTTP 500 /api/sessions/ses_d9951cd45ffeZPE17ByeTPr9VS/messages",
+      "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+    ],
+    "data": {
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "vertical": false,
+      "scroll": {
+        "left": 0,
+        "scrollWidth": 1015,
+        "clientWidth": 1015,
+        "documentScrollWidth": 1425
+      },
+      "track": {
+        "left": 337,
+        "right": 1352,
+        "top": 205.8,
+        "bottom": 308.3,
+        "width": 1015,
+        "height": 102.5,
+        "gap": "4px",
+        "overflowX": "auto"
+      },
+      "items": [
+        {
+          "index": 0,
+          "status": "completed",
+          "classes": [
+            "out-completed"
+          ],
+          "itemWidth": 165.16,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": false,
+            "left": 0,
+            "right": 339,
+            "top": 225.8,
+            "bottom": 227.8,
+            "width": 0,
+            "height": 2,
+            "animation": "none",
+            "background": "rgb(35, 42, 52)"
+          },
+          "after": {
+            "visible": false,
+            "left": 339,
+            "top": 211.8,
+            "bottom": 211.8,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 1,
+          "status": "completed",
+          "classes": [
+            "seg-completed",
+            "out-completed"
+          ],
+          "itemWidth": 165.17,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 436.58,
+            "right": 575.75,
+            "top": 225.8,
+            "bottom": 227.8,
+            "width": 139.17,
+            "height": 2,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          },
+          "after": {
+            "visible": false,
+            "left": 508.16,
+            "top": 211.8,
+            "bottom": 211.8,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 2,
+          "status": "completed",
+          "classes": [
+            "seg-completed",
+            "out-completed"
+          ],
+          "itemWidth": 165.16,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 605.75,
+            "right": 744.91,
+            "top": 225.8,
+            "bottom": 227.8,
+            "width": 139.16,
+            "height": 2,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          },
+          "after": {
+            "visible": false,
+            "left": 677.33,
+            "top": 211.8,
+            "bottom": 211.8,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 3,
+          "status": "completed",
+          "classes": [
+            "seg-completed",
+            "out-completed"
+          ],
+          "itemWidth": 165.17,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 774.9,
+            "right": 914.07,
+            "top": 225.8,
+            "bottom": 227.8,
+            "width": 139.17,
+            "height": 2,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          },
+          "after": {
+            "visible": false,
+            "left": 846.48,
+            "top": 211.8,
+            "bottom": 211.8,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 4,
+          "status": "completed",
+          "classes": [
+            "seg-completed",
+            "out-completed"
+          ],
+          "itemWidth": 165.17,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 944.08,
+            "right": 1083.25,
+            "top": 225.8,
+            "bottom": 227.8,
+            "width": 139.17,
+            "height": 2,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          },
+          "after": {
+            "visible": false,
+            "left": 1015.66,
+            "top": 211.8,
+            "bottom": 211.8,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 5,
+          "status": "completed",
+          "classes": [
+            "seg-completed"
+          ],
+          "itemWidth": 165.17,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 1113.25,
+            "right": 1252.42,
+            "top": 225.8,
+            "bottom": 227.8,
+            "width": 139.17,
+            "height": 2,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          },
+          "after": {
+            "visible": false,
+            "left": 1184.83,
+            "top": 211.8,
+            "bottom": 211.8,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        }
+      ],
+      "geometryChecks": [
+        {
+          "check": "tramo 0->1: llega al borde del dot actual",
+          "endVsDotLeft": 0.02,
+          "startVsPrevDotRight": 0,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 1->2: llega al borde del dot actual",
+          "endVsDotLeft": 0,
+          "startVsPrevDotRight": 0.02,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 2->3: llega al borde del dot actual",
+          "endVsDotLeft": 0.01,
+          "startVsPrevDotRight": -0.01,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 3->4: llega al borde del dot actual",
+          "endVsDotLeft": 0.02,
+          "startVsPrevDotRight": 0.02,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 4->5: llega al borde del dot actual",
+          "endVsDotLeft": 0.01,
+          "startVsPrevDotRight": 0.02,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        }
+      ],
+      "asserts": {
+        "legacyRailAbsent": true,
+        "equalItemWidths": true,
+        "titlesFit": true,
+        "dotsOpaque": true,
+        "noRailInsideDots": true,
+        "allSegmentsReach": true,
+        "animationsOnlyRunning": true,
+        "noPageOverflow": true
+      }
+    }
+  },
+  {
+    "case": "mock-failed",
+    "viewport": "1440x900",
+    "failedAsserts": [],
+    "consoleErrors": [],
+    "data": {
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "vertical": false,
+      "scroll": {
+        "left": 0,
+        "scrollWidth": 1015,
+        "clientWidth": 1015,
+        "documentScrollWidth": 1425
+      },
+      "track": {
+        "left": 337,
+        "right": 1352,
+        "top": 172.8,
+        "bottom": 275.3,
+        "width": 1015,
+        "height": 102.5,
+        "gap": "4px",
+        "overflowX": "auto"
+      },
+      "items": [
+        {
+          "index": 0,
+          "status": "completed",
+          "classes": [
+            "out-completed"
+          ],
+          "itemWidth": 249.75,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": false,
+            "left": 0,
+            "right": 339,
+            "top": 192.8,
+            "bottom": 194.8,
+            "width": 0,
+            "height": 2,
+            "animation": "none",
+            "background": "rgb(35, 42, 52)"
+          },
+          "after": {
+            "visible": false,
+            "left": 339,
+            "top": 178.8,
+            "bottom": 178.8,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 1,
+          "status": "completed",
+          "classes": [
+            "seg-completed",
+            "out-failed"
+          ],
+          "itemWidth": 249.75,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 478.88,
+            "right": 702.63,
+            "top": 192.8,
+            "bottom": 194.8,
+            "width": 223.75,
+            "height": 2,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          },
+          "after": {
+            "visible": false,
+            "left": 592.75,
+            "top": 178.8,
+            "bottom": 178.8,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 2,
+          "status": "failed",
+          "classes": [
+            "seg-failed",
+            "out-pending"
+          ],
+          "itemWidth": 249.75,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 732.63,
+            "right": 956.38,
+            "top": 192.8,
+            "bottom": 194.8,
+            "width": 223.75,
+            "height": 2,
+            "animation": "none",
+            "background": "rgb(255, 110, 110)"
+          },
+          "after": {
+            "visible": false,
+            "left": 846.5,
+            "top": 178.8,
+            "bottom": 178.8,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 3,
+          "status": "pending",
+          "classes": [
+            "seg-pending"
+          ],
+          "itemWidth": 249.75,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 986.38,
+            "right": 1210.13,
+            "top": 192.8,
+            "bottom": 194.8,
+            "width": 223.75,
+            "height": 2,
+            "animation": "none",
+            "background": "repeating-linear-gradient(90deg, rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3p"
+          },
+          "after": {
+            "visible": false,
+            "left": 1100.25,
+            "top": 178.8,
+            "bottom": 178.8,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        }
+      ],
+      "geometryChecks": [
+        {
+          "check": "tramo 0->1: llega al borde del dot actual",
+          "endVsDotLeft": 0,
+          "startVsPrevDotRight": 0,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 1->2: llega al borde del dot actual",
+          "endVsDotLeft": 0,
+          "startVsPrevDotRight": 0,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 2->3: llega al borde del dot actual",
+          "endVsDotLeft": 0,
+          "startVsPrevDotRight": 0,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        }
+      ],
+      "asserts": {
+        "legacyRailAbsent": true,
+        "equalItemWidths": true,
+        "titlesFit": true,
+        "dotsOpaque": true,
+        "noRailInsideDots": true,
+        "allSegmentsReach": true,
+        "animationsOnlyRunning": true,
+        "noPageOverflow": true
+      }
+    }
+  },
+  {
+    "case": "mock-waiting-approval",
+    "viewport": "1440x900",
+    "failedAsserts": [],
+    "consoleErrors": [],
+    "data": {
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "vertical": false,
+      "scroll": {
+        "left": 0,
+        "scrollWidth": 1015,
+        "clientWidth": 1015,
+        "documentScrollWidth": 1425
+      },
+      "track": {
+        "left": 337,
+        "right": 1352,
+        "top": 172.8,
+        "bottom": 275.3,
+        "width": 1015,
+        "height": 102.5,
+        "gap": "4px",
+        "overflowX": "auto"
+      },
+      "items": [
+        {
+          "index": 0,
+          "status": "completed",
+          "classes": [
+            "out-waiting_approval"
+          ],
+          "itemWidth": 249.75,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": false,
+            "left": 0,
+            "right": 339,
+            "top": 192.8,
+            "bottom": 194.8,
+            "width": 0,
+            "height": 2,
+            "animation": "none",
+            "background": "rgb(35, 42, 52)"
+          },
+          "after": {
+            "visible": false,
+            "left": 339,
+            "top": 178.8,
+            "bottom": 178.8,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 1,
+          "status": "waiting_approval",
+          "classes": [
+            "seg-waiting_approval",
+            "out-pending"
+          ],
+          "itemWidth": 249.75,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 478.88,
+            "right": 702.63,
+            "top": 192.8,
+            "bottom": 194.8,
+            "width": 223.75,
+            "height": 2,
+            "animation": "none",
+            "background": "rgb(255, 200, 87)"
+          },
+          "after": {
+            "visible": false,
+            "left": 592.75,
+            "top": 178.8,
+            "bottom": 178.8,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 2,
+          "status": "pending",
+          "classes": [
+            "seg-pending",
+            "out-pending"
+          ],
+          "itemWidth": 249.75,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 732.63,
+            "right": 956.38,
+            "top": 192.8,
+            "bottom": 194.8,
+            "width": 223.75,
+            "height": 2,
+            "animation": "none",
+            "background": "repeating-linear-gradient(90deg, rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3p"
+          },
+          "after": {
+            "visible": false,
+            "left": 846.5,
+            "top": 178.8,
+            "bottom": 178.8,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 3,
+          "status": "pending",
+          "classes": [
+            "seg-pending"
+          ],
+          "itemWidth": 249.75,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 986.38,
+            "right": 1210.13,
+            "top": 192.8,
+            "bottom": 194.8,
+            "width": 223.75,
+            "height": 2,
+            "animation": "none",
+            "background": "repeating-linear-gradient(90deg, rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3p"
+          },
+          "after": {
+            "visible": false,
+            "left": 1100.25,
+            "top": 178.8,
+            "bottom": 178.8,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        }
+      ],
+      "geometryChecks": [
+        {
+          "check": "tramo 0->1: llega al borde del dot actual",
+          "endVsDotLeft": 0,
+          "startVsPrevDotRight": 0,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 1->2: llega al borde del dot actual",
+          "endVsDotLeft": 0,
+          "startVsPrevDotRight": 0,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 2->3: llega al borde del dot actual",
+          "endVsDotLeft": 0,
+          "startVsPrevDotRight": 0,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        }
+      ],
+      "asserts": {
+        "legacyRailAbsent": true,
+        "equalItemWidths": true,
+        "titlesFit": true,
+        "dotsOpaque": true,
+        "noRailInsideDots": true,
+        "allSegmentsReach": true,
+        "animationsOnlyRunning": true,
+        "noPageOverflow": true
+      }
+    }
+  },
+  {
+    "case": "mock-running-first",
+    "viewport": "1440x900",
+    "failedAsserts": [],
+    "consoleErrors": [
+      "HTTP 500 /api/sessions/ses_d9906bc9bffemjeaLWu26PCfFO/messages",
+      "Failed to load resource: the server responded with a status of 500 (Internal Server Error)",
+      "HTTP 500 /api/sessions/ses_d9906bc9bffemjeaLWu26PCfFO/messages",
+      "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+    ],
+    "data": {
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "vertical": false,
+      "scroll": {
+        "left": 0,
+        "scrollWidth": 1015,
+        "clientWidth": 1015,
+        "documentScrollWidth": 1425
+      },
+      "track": {
+        "left": 337,
+        "right": 1352,
+        "top": 172.8,
+        "bottom": 275.3,
+        "width": 1015,
+        "height": 102.5,
+        "gap": "4px",
+        "overflowX": "auto"
+      },
+      "items": [
+        {
+          "index": 0,
+          "status": "running",
+          "classes": [
+            "out-advancing"
+          ],
+          "itemWidth": 249.75,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": false,
+            "left": 0,
+            "right": 339,
+            "top": 192.8,
+            "bottom": 194.8,
+            "width": 0,
+            "height": 2,
+            "animation": "none",
+            "background": "rgb(35, 42, 52)"
+          },
+          "after": {
+            "visible": false,
+            "left": 339,
+            "top": 178.8,
+            "bottom": 178.8,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 1,
+          "status": "pending",
+          "classes": [
+            "seg-advancing",
+            "out-pending"
+          ],
+          "itemWidth": 249.75,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "flow",
+          "before": {
+            "visible": true,
+            "left": 478.88,
+            "right": 702.63,
+            "top": 192.8,
+            "bottom": 194.8,
+            "width": 223.75,
+            "height": 2,
+            "animation": "flow",
+            "background": "linear-gradient(90deg, rgba(198, 243, 107, 0.25), rgb(198, 243, 107), rgba(198, 243, 107, 0.25))"
+          },
+          "after": {
+            "visible": false,
+            "left": 592.75,
+            "top": 178.8,
+            "bottom": 178.8,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 2,
+          "status": "pending",
+          "classes": [
+            "seg-pending",
+            "out-pending"
+          ],
+          "itemWidth": 249.75,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 732.63,
+            "right": 956.38,
+            "top": 192.8,
+            "bottom": 194.8,
+            "width": 223.75,
+            "height": 2,
+            "animation": "none",
+            "background": "repeating-linear-gradient(90deg, rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3p"
+          },
+          "after": {
+            "visible": false,
+            "left": 846.5,
+            "top": 178.8,
+            "bottom": 178.8,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 3,
+          "status": "pending",
+          "classes": [
+            "seg-pending"
+          ],
+          "itemWidth": 249.75,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 986.38,
+            "right": 1210.13,
+            "top": 192.8,
+            "bottom": 194.8,
+            "width": 223.75,
+            "height": 2,
+            "animation": "none",
+            "background": "repeating-linear-gradient(90deg, rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3p"
+          },
+          "after": {
+            "visible": false,
+            "left": 1100.25,
+            "top": 178.8,
+            "bottom": 178.8,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        }
+      ],
+      "geometryChecks": [
+        {
+          "check": "tramo 0->1: llega al borde del dot actual",
+          "endVsDotLeft": 0,
+          "startVsPrevDotRight": 0,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 1->2: llega al borde del dot actual",
+          "endVsDotLeft": 0,
+          "startVsPrevDotRight": 0,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 2->3: llega al borde del dot actual",
+          "endVsDotLeft": 0,
+          "startVsPrevDotRight": 0,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        }
+      ],
+      "asserts": {
+        "legacyRailAbsent": true,
+        "equalItemWidths": true,
+        "titlesFit": true,
+        "dotsOpaque": true,
+        "noRailInsideDots": true,
+        "allSegmentsReach": true,
+        "animationsOnlyRunning": true,
+        "noPageOverflow": true
+      }
+    }
+  },
+  {
+    "case": "mock-all-5-states",
+    "viewport": "1440x900",
+    "failedAsserts": [],
+    "consoleErrors": [
+      "HTTP 500 /api/sessions/ses_d994d4abcffeOEmkdaVwwAcG5g/messages",
+      "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+    ],
+    "data": {
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "vertical": false,
+      "scroll": {
+        "left": 0,
+        "scrollWidth": 1015,
+        "clientWidth": 1015,
+        "documentScrollWidth": 1425
+      },
+      "track": {
+        "left": 337,
+        "right": 1352,
+        "top": 247.59,
+        "bottom": 350.09,
+        "width": 1015,
+        "height": 102.5,
+        "gap": "4px",
+        "overflowX": "auto"
+      },
+      "items": [
+        {
+          "index": 0,
+          "status": "completed",
+          "classes": [
+            "out-running"
+          ],
+          "itemWidth": 199,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": false,
+            "left": 0,
+            "right": 339,
+            "top": 267.59,
+            "bottom": 269.59,
+            "width": 0,
+            "height": 2,
+            "animation": "none",
+            "background": "rgb(35, 42, 52)"
+          },
+          "after": {
+            "visible": false,
+            "left": 339,
+            "top": 253.59,
+            "bottom": 253.59,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 1,
+          "status": "running",
+          "classes": [
+            "seg-running",
+            "out-waiting_approval"
+          ],
+          "itemWidth": 199,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "flow",
+          "before": {
+            "visible": true,
+            "left": 453.5,
+            "right": 626.5,
+            "top": 267.59,
+            "bottom": 269.59,
+            "width": 173,
+            "height": 2,
+            "animation": "flow",
+            "background": "linear-gradient(90deg, rgb(104, 211, 145), rgb(198, 243, 107), rgb(104, 211, 145))"
+          },
+          "after": {
+            "visible": false,
+            "left": 542,
+            "top": 253.59,
+            "bottom": 253.59,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 2,
+          "status": "waiting_approval",
+          "classes": [
+            "seg-waiting_approval",
+            "out-failed"
+          ],
+          "itemWidth": 199,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 656.5,
+            "right": 829.5,
+            "top": 267.59,
+            "bottom": 269.59,
+            "width": 173,
+            "height": 2,
+            "animation": "none",
+            "background": "rgb(255, 200, 87)"
+          },
+          "after": {
+            "visible": false,
+            "left": 745,
+            "top": 253.59,
+            "bottom": 253.59,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 3,
+          "status": "failed",
+          "classes": [
+            "seg-failed",
+            "out-pending"
+          ],
+          "itemWidth": 199,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 859.5,
+            "right": 1032.5,
+            "top": 267.59,
+            "bottom": 269.59,
+            "width": 173,
+            "height": 2,
+            "animation": "none",
+            "background": "rgb(255, 110, 110)"
+          },
+          "after": {
+            "visible": false,
+            "left": 948,
+            "top": 253.59,
+            "bottom": 253.59,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 4,
+          "status": "pending",
+          "classes": [
+            "seg-pending"
+          ],
+          "itemWidth": 199,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 1062.5,
+            "right": 1235.5,
+            "top": 267.59,
+            "bottom": 269.59,
+            "width": 173,
+            "height": 2,
+            "animation": "none",
+            "background": "repeating-linear-gradient(90deg, rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3p"
+          },
+          "after": {
+            "visible": false,
+            "left": 1151,
+            "top": 253.59,
+            "bottom": 253.59,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        }
+      ],
+      "geometryChecks": [
+        {
+          "check": "tramo 0->1: llega al borde del dot actual",
+          "endVsDotLeft": 0,
+          "startVsPrevDotRight": 0,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 1->2: llega al borde del dot actual",
+          "endVsDotLeft": 0,
+          "startVsPrevDotRight": 0,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 2->3: llega al borde del dot actual",
+          "endVsDotLeft": 0,
+          "startVsPrevDotRight": 0,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 3->4: llega al borde del dot actual",
+          "endVsDotLeft": 0,
+          "startVsPrevDotRight": 0,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        }
+      ],
+      "asserts": {
+        "legacyRailAbsent": true,
+        "equalItemWidths": true,
+        "titlesFit": true,
+        "dotsOpaque": true,
+        "noRailInsideDots": true,
+        "allSegmentsReach": true,
+        "animationsOnlyRunning": true,
+        "noPageOverflow": true
+      }
+    }
+  },
+  {
+    "case": "mock-long-8-steps",
+    "viewport": "1440x900",
+    "failedAsserts": [],
+    "consoleErrors": [
+      "HTTP 500 /api/sessions/ses_d9925bdcbffezWetehM3Yle0fr/messages",
+      "Failed to load resource: the server responded with a status of 500 (Internal Server Error)",
+      "HTTP 500 /api/sessions/ses_d9925bdcbffezWetehM3Yle0fr/messages",
+      "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+    ],
+    "data": {
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "vertical": false,
+      "scroll": {
+        "left": 0,
+        "scrollWidth": 1015,
+        "clientWidth": 1015,
+        "documentScrollWidth": 1425
+      },
+      "track": {
+        "left": 337,
+        "right": 1352,
+        "top": 247.59,
+        "bottom": 350.09,
+        "width": 1015,
+        "height": 102.5,
+        "gap": "4px",
+        "overflowX": "auto"
+      },
+      "items": [
+        {
+          "index": 0,
+          "status": "completed",
+          "classes": [
+            "out-completed"
+          ],
+          "itemWidth": 122.88,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": false,
+            "left": 0,
+            "right": 339,
+            "top": 267.59,
+            "bottom": 269.59,
+            "width": 0,
+            "height": 2,
+            "animation": "none",
+            "background": "rgb(35, 42, 52)"
+          },
+          "after": {
+            "visible": false,
+            "left": 339,
+            "top": 253.59,
+            "bottom": 253.59,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 1,
+          "status": "completed",
+          "classes": [
+            "seg-completed",
+            "out-completed"
+          ],
+          "itemWidth": 122.88,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 415.44,
+            "right": 512.32,
+            "top": 267.59,
+            "bottom": 269.59,
+            "width": 96.88,
+            "height": 2,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          },
+          "after": {
+            "visible": false,
+            "left": 465.88,
+            "top": 253.59,
+            "bottom": 253.59,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 2,
+          "status": "completed",
+          "classes": [
+            "seg-completed",
+            "out-completed"
+          ],
+          "itemWidth": 122.88,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 542.31,
+            "right": 639.19,
+            "top": 267.59,
+            "bottom": 269.59,
+            "width": 96.88,
+            "height": 2,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          },
+          "after": {
+            "visible": false,
+            "left": 592.75,
+            "top": 253.59,
+            "bottom": 253.59,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 3,
+          "status": "completed",
+          "classes": [
+            "seg-completed",
+            "out-running"
+          ],
+          "itemWidth": 122.88,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 669.19,
+            "right": 766.07,
+            "top": 267.59,
+            "bottom": 269.59,
+            "width": 96.88,
+            "height": 2,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          },
+          "after": {
+            "visible": false,
+            "left": 719.63,
+            "top": 253.59,
+            "bottom": 253.59,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 4,
+          "status": "running",
+          "classes": [
+            "seg-running",
+            "out-advancing"
+          ],
+          "itemWidth": 122.88,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "flow",
+          "before": {
+            "visible": true,
+            "left": 796.06,
+            "right": 892.94,
+            "top": 267.59,
+            "bottom": 269.59,
+            "width": 96.88,
+            "height": 2,
+            "animation": "flow",
+            "background": "linear-gradient(90deg, rgb(104, 211, 145), rgb(198, 243, 107), rgb(104, 211, 145))"
+          },
+          "after": {
+            "visible": false,
+            "left": 846.5,
+            "top": 253.59,
+            "bottom": 253.59,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 5,
+          "status": "pending",
+          "classes": [
+            "seg-advancing",
+            "out-pending"
+          ],
+          "itemWidth": 122.88,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "flow",
+          "before": {
+            "visible": true,
+            "left": 922.94,
+            "right": 1019.82,
+            "top": 267.59,
+            "bottom": 269.59,
+            "width": 96.88,
+            "height": 2,
+            "animation": "flow",
+            "background": "linear-gradient(90deg, rgba(198, 243, 107, 0.25), rgb(198, 243, 107), rgba(198, 243, 107, 0.25))"
+          },
+          "after": {
+            "visible": false,
+            "left": 973.38,
+            "top": 253.59,
+            "bottom": 253.59,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 6,
+          "status": "pending",
+          "classes": [
+            "seg-pending",
+            "out-pending"
+          ],
+          "itemWidth": 122.88,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 1049.81,
+            "right": 1146.69,
+            "top": 267.59,
+            "bottom": 269.59,
+            "width": 96.88,
+            "height": 2,
+            "animation": "none",
+            "background": "repeating-linear-gradient(90deg, rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3p"
+          },
+          "after": {
+            "visible": false,
+            "left": 1100.25,
+            "top": 253.59,
+            "bottom": 253.59,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 7,
+          "status": "pending",
+          "classes": [
+            "seg-pending"
+          ],
+          "itemWidth": 122.88,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 1176.69,
+            "right": 1273.57,
+            "top": 267.59,
+            "bottom": 269.59,
+            "width": 96.88,
+            "height": 2,
+            "animation": "none",
+            "background": "repeating-linear-gradient(90deg, rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3p"
+          },
+          "after": {
+            "visible": false,
+            "left": 1227.13,
+            "top": 253.59,
+            "bottom": 253.59,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        }
+      ],
+      "geometryChecks": [
+        {
+          "check": "tramo 0->1: llega al borde del dot actual",
+          "endVsDotLeft": 0.01,
+          "startVsPrevDotRight": 0,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 1->2: llega al borde del dot actual",
+          "endVsDotLeft": 0,
+          "startVsPrevDotRight": 0,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 2->3: llega al borde del dot actual",
+          "endVsDotLeft": 0.01,
+          "startVsPrevDotRight": 0,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 3->4: llega al borde del dot actual",
+          "endVsDotLeft": 0,
+          "startVsPrevDotRight": 0,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 4->5: llega al borde del dot actual",
+          "endVsDotLeft": 0.01,
+          "startVsPrevDotRight": 0,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 5->6: llega al borde del dot actual",
+          "endVsDotLeft": 0,
+          "startVsPrevDotRight": 0,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 6->7: llega al borde del dot actual",
+          "endVsDotLeft": 0.01,
+          "startVsPrevDotRight": 0,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        }
+      ],
+      "asserts": {
+        "legacyRailAbsent": true,
+        "equalItemWidths": true,
+        "titlesFit": true,
+        "dotsOpaque": true,
+        "noRailInsideDots": true,
+        "allSegmentsReach": true,
+        "animationsOnlyRunning": true,
+        "noPageOverflow": true
+      }
+    }
+  },
+  {
+    "case": "mock-12-steps",
+    "viewport": "1440x900",
+    "failedAsserts": [],
+    "consoleErrors": [
+      "HTTP 500 /api/sessions/ses_d992097e6ffekslchfsb3tfzTI/messages",
+      "Failed to load resource: the server responded with a status of 500 (Internal Server Error)",
+      "HTTP 500 /api/sessions/ses_d992097e6ffekslchfsb3tfzTI/messages",
+      "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+    ],
+    "data": {
+      "viewport": {
+        "w": 1440,
+        "h": 900
+      },
+      "vertical": false,
+      "scroll": {
+        "left": 0,
+        "scrollWidth": 1015,
+        "clientWidth": 1015,
+        "documentScrollWidth": 1425
+      },
+      "track": {
+        "left": 337,
+        "right": 1352,
+        "top": 247.59,
+        "bottom": 350.09,
+        "width": 1015,
+        "height": 102.5,
+        "gap": "4px",
+        "overflowX": "auto"
+      },
+      "items": [
+        {
+          "index": 0,
+          "status": "completed",
+          "classes": [
+            "out-completed"
+          ],
+          "itemWidth": 80.59,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": false,
+            "left": 0,
+            "right": 339,
+            "top": 267.59,
+            "bottom": 269.59,
+            "width": 0,
+            "height": 2,
+            "animation": "none",
+            "background": "rgb(35, 42, 52)"
+          },
+          "after": {
+            "visible": false,
+            "left": 339,
+            "top": 253.59,
+            "bottom": 253.59,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 1,
+          "status": "completed",
+          "classes": [
+            "seg-completed",
+            "out-completed"
+          ],
+          "itemWidth": 80.58,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 394.31,
+            "right": 448.89,
+            "top": 267.59,
+            "bottom": 269.59,
+            "width": 54.58,
+            "height": 2,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          },
+          "after": {
+            "visible": false,
+            "left": 423.59,
+            "top": 253.59,
+            "bottom": 253.59,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 2,
+          "status": "completed",
+          "classes": [
+            "seg-completed",
+            "out-completed"
+          ],
+          "itemWidth": 80.59,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 478.87,
+            "right": 533.46,
+            "top": 267.59,
+            "bottom": 269.59,
+            "width": 54.59,
+            "height": 2,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          },
+          "after": {
+            "visible": false,
+            "left": 508.17,
+            "top": 253.59,
+            "bottom": 253.59,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 3,
+          "status": "completed",
+          "classes": [
+            "seg-completed",
+            "out-completed"
+          ],
+          "itemWidth": 80.58,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 563.49,
+            "right": 618.07,
+            "top": 267.59,
+            "bottom": 269.59,
+            "width": 54.58,
+            "height": 2,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          },
+          "after": {
+            "visible": false,
+            "left": 592.77,
+            "top": 253.59,
+            "bottom": 253.59,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 4,
+          "status": "completed",
+          "classes": [
+            "seg-completed",
+            "out-running"
+          ],
+          "itemWidth": 80.59,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 648.04,
+            "right": 702.63,
+            "top": 267.59,
+            "bottom": 269.59,
+            "width": 54.59,
+            "height": 2,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          },
+          "after": {
+            "visible": false,
+            "left": 677.34,
+            "top": 253.59,
+            "bottom": 253.59,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 5,
+          "status": "running",
+          "classes": [
+            "seg-running",
+            "out-advancing"
+          ],
+          "itemWidth": 80.58,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "flow",
+          "before": {
+            "visible": true,
+            "left": 732.66,
+            "right": 787.24,
+            "top": 267.59,
+            "bottom": 269.59,
+            "width": 54.58,
+            "height": 2,
+            "animation": "flow",
+            "background": "linear-gradient(90deg, rgb(104, 211, 145), rgb(198, 243, 107), rgb(104, 211, 145))"
+          },
+          "after": {
+            "visible": false,
+            "left": 761.94,
+            "top": 253.59,
+            "bottom": 253.59,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 6,
+          "status": "pending",
+          "classes": [
+            "seg-advancing",
+            "out-pending"
+          ],
+          "itemWidth": 80.59,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "flow",
+          "before": {
+            "visible": true,
+            "left": 817.22,
+            "right": 871.81,
+            "top": 267.59,
+            "bottom": 269.59,
+            "width": 54.59,
+            "height": 2,
+            "animation": "flow",
+            "background": "linear-gradient(90deg, rgba(198, 243, 107, 0.25), rgb(198, 243, 107), rgba(198, 243, 107, 0.25))"
+          },
+          "after": {
+            "visible": false,
+            "left": 846.52,
+            "top": 253.59,
+            "bottom": 253.59,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 7,
+          "status": "pending",
+          "classes": [
+            "seg-pending",
+            "out-pending"
+          ],
+          "itemWidth": 80.58,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 901.83,
+            "right": 956.41,
+            "top": 267.59,
+            "bottom": 269.59,
+            "width": 54.58,
+            "height": 2,
+            "animation": "none",
+            "background": "repeating-linear-gradient(90deg, rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3p"
+          },
+          "after": {
+            "visible": false,
+            "left": 931.11,
+            "top": 253.59,
+            "bottom": 253.59,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 8,
+          "status": "pending",
+          "classes": [
+            "seg-pending",
+            "out-pending"
+          ],
+          "itemWidth": 80.58,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 986.41,
+            "right": 1040.99,
+            "top": 267.59,
+            "bottom": 269.59,
+            "width": 54.58,
+            "height": 2,
+            "animation": "none",
+            "background": "repeating-linear-gradient(90deg, rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3p"
+          },
+          "after": {
+            "visible": false,
+            "left": 1015.69,
+            "top": 253.59,
+            "bottom": 253.59,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 9,
+          "status": "pending",
+          "classes": [
+            "seg-pending",
+            "out-pending"
+          ],
+          "itemWidth": 80.58,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 1070.99,
+            "right": 1125.57,
+            "top": 267.59,
+            "bottom": 269.59,
+            "width": 54.58,
+            "height": 2,
+            "animation": "none",
+            "background": "repeating-linear-gradient(90deg, rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3p"
+          },
+          "after": {
+            "visible": false,
+            "left": 1100.27,
+            "top": 253.59,
+            "bottom": 253.59,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 10,
+          "status": "pending",
+          "classes": [
+            "seg-pending",
+            "out-pending"
+          ],
+          "itemWidth": 80.58,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 1155.56,
+            "right": 1210.14,
+            "top": 267.59,
+            "bottom": 269.59,
+            "width": 54.58,
+            "height": 2,
+            "animation": "none",
+            "background": "repeating-linear-gradient(90deg, rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3p"
+          },
+          "after": {
+            "visible": false,
+            "left": 1184.84,
+            "top": 253.59,
+            "bottom": 253.59,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        },
+        {
+          "index": 11,
+          "status": "pending",
+          "classes": [
+            "seg-pending"
+          ],
+          "itemWidth": 80.58,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 1240.14,
+            "right": 1294.72,
+            "top": 267.59,
+            "bottom": 269.59,
+            "width": 54.58,
+            "height": 2,
+            "animation": "none",
+            "background": "repeating-linear-gradient(90deg, rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3p"
+          },
+          "after": {
+            "visible": false,
+            "left": 1269.42,
+            "top": 253.59,
+            "bottom": 253.59,
+            "width": 0,
+            "height": 0,
+            "animation": "none",
+            "background": "rgba(0, 0, 0, 0)"
+          }
+        }
+      ],
+      "geometryChecks": [
+        {
+          "check": "tramo 0->1: llega al borde del dot actual",
+          "endVsDotLeft": 0.01,
+          "startVsPrevDotRight": 0.01,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 1->2: llega al borde del dot actual",
+          "endVsDotLeft": -0.01,
+          "startVsPrevDotRight": -0.01,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 2->3: llega al borde del dot actual",
+          "endVsDotLeft": 0.02,
+          "startVsPrevDotRight": 0.02,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 3->4: llega al borde del dot actual",
+          "endVsDotLeft": -0.01,
+          "startVsPrevDotRight": -0.01,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 4->5: llega al borde del dot actual",
+          "endVsDotLeft": 0.02,
+          "startVsPrevDotRight": 0.02,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 5->6: llega al borde del dot actual",
+          "endVsDotLeft": 0,
+          "startVsPrevDotRight": 0,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 6->7: llega al borde del dot actual",
+          "endVsDotLeft": 0.02,
+          "startVsPrevDotRight": 0.02,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 7->8: llega al borde del dot actual",
+          "endVsDotLeft": 0.02,
+          "startVsPrevDotRight": 0.02,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 8->9: llega al borde del dot actual",
+          "endVsDotLeft": 0.02,
+          "startVsPrevDotRight": 0.02,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 9->10: llega al borde del dot actual",
+          "endVsDotLeft": 0.01,
+          "startVsPrevDotRight": 0.01,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 10->11: llega al borde del dot actual",
+          "endVsDotLeft": 0.02,
+          "startVsPrevDotRight": 0.01,
+          "overlapsPreviousDotInterior": 0,
+          "overlapsCurrentDotInterior": 0,
+          "topVsDotCenterY": 0,
+          "visible": true
+        }
+      ],
+      "asserts": {
+        "legacyRailAbsent": true,
+        "equalItemWidths": true,
+        "titlesFit": true,
+        "dotsOpaque": true,
+        "noRailInsideDots": true,
+        "allSegmentsReach": true,
+        "animationsOnlyRunning": true,
+        "noPageOverflow": true
+      }
+    }
+  },
+  {
+    "case": "real-running-3",
+    "viewport": "375x812",
+    "failedAsserts": [],
+    "consoleErrors": [],
+    "data": {
+      "viewport": {
+        "w": 375,
+        "h": 812
+      },
+      "vertical": true,
+      "scroll": {
+        "left": 0,
+        "scrollWidth": 312,
+        "clientWidth": 306,
+        "documentScrollWidth": 360
+      },
+      "track": {
+        "left": 27,
+        "right": 333,
+        "top": 510.78,
+        "bottom": 714.28,
+        "width": 306,
+        "height": 203.5,
+        "gap": "0px",
+        "overflowX": "visible"
+      },
+      "items": [
+        {
+          "index": 0,
+          "status": "completed",
+          "classes": [
+            "out-failed"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": false,
+            "left": 43,
+            "right": 45,
+            "top": 516.78,
+            "bottom": 525.78,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "rgb(35, 42, 52)"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 555.78,
+            "bottom": 579.28,
+            "width": 2,
+            "height": 23.5,
+            "animation": "none",
+            "background": "rgb(255, 110, 110)"
+          }
+        },
+        {
+          "index": 1,
+          "status": "failed",
+          "classes": [
+            "seg-failed",
+            "out-failed"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 579.28,
+            "bottom": 588.28,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "rgb(255, 110, 110)"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 618.28,
+            "bottom": 641.78,
+            "width": 2,
+            "height": 23.5,
+            "animation": "none",
+            "background": "rgb(255, 110, 110)"
+          }
+        },
+        {
+          "index": 2,
+          "status": "failed",
+          "classes": [
+            "seg-failed"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 641.78,
+            "bottom": 650.78,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "rgb(255, 110, 110)"
+          },
+          "after": {
+            "visible": false,
+            "left": 43,
+            "top": 680.78,
+            "bottom": 680.78,
+            "width": 2,
+            "height": 0,
+            "animation": "none",
+            "background": "rgb(35, 42, 52)"
+          }
+        }
+      ],
+      "geometryChecks": [
+        {
+          "check": "tramo 0->1 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 0->1 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 1->2 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 1->2 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        }
+      ],
+      "asserts": {
+        "legacyRailAbsent": true,
+        "equalItemWidths": true,
+        "titlesFit": true,
+        "dotsOpaque": true,
+        "noRailInsideDots": true,
+        "allSegmentsReach": true,
+        "animationsOnlyRunning": true,
+        "noPageOverflow": true
+      }
+    }
+  },
+  {
+    "case": "real-completed-6",
+    "viewport": "375x812",
+    "failedAsserts": [],
+    "consoleErrors": [
+      "HTTP 500 /api/sessions/ses_d9951cd45ffeZPE17ByeTPr9VS/messages",
+      "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+    ],
+    "data": {
+      "viewport": {
+        "w": 375,
+        "h": 812
+      },
+      "vertical": true,
+      "scroll": {
+        "left": 0,
+        "scrollWidth": 312,
+        "clientWidth": 306,
+        "documentScrollWidth": 360
+      },
+      "track": {
+        "left": 27,
+        "right": 333,
+        "top": 510.78,
+        "bottom": 937.78,
+        "width": 306,
+        "height": 427,
+        "gap": "0px",
+        "overflowX": "visible"
+      },
+      "items": [
+        {
+          "index": 0,
+          "status": "completed",
+          "classes": [
+            "out-completed"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": false,
+            "left": 43,
+            "right": 45,
+            "top": 516.78,
+            "bottom": 525.78,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "rgb(35, 42, 52)"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 555.78,
+            "bottom": 579.28,
+            "width": 2,
+            "height": 23.5,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          }
+        },
+        {
+          "index": 1,
+          "status": "completed",
+          "classes": [
+            "seg-completed",
+            "out-completed"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 579.28,
+            "bottom": 588.28,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 618.28,
+            "bottom": 659.78,
+            "width": 2,
+            "height": 41.5,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          }
+        },
+        {
+          "index": 2,
+          "status": "completed",
+          "classes": [
+            "seg-completed",
+            "out-completed"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 659.78,
+            "bottom": 668.78,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 698.78,
+            "bottom": 740.28,
+            "width": 2,
+            "height": 41.5,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          }
+        },
+        {
+          "index": 3,
+          "status": "completed",
+          "classes": [
+            "seg-completed",
+            "out-completed"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 740.28,
+            "bottom": 749.28,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 779.28,
+            "bottom": 802.78,
+            "width": 2,
+            "height": 23.5,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          }
+        },
+        {
+          "index": 4,
+          "status": "completed",
+          "classes": [
+            "seg-completed",
+            "out-completed"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 802.78,
+            "bottom": 811.78,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 841.78,
+            "bottom": 865.28,
+            "width": 2,
+            "height": 23.5,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          }
+        },
+        {
+          "index": 5,
+          "status": "completed",
+          "classes": [
+            "seg-completed"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 865.28,
+            "bottom": 874.28,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          },
+          "after": {
+            "visible": false,
+            "left": 43,
+            "top": 904.28,
+            "bottom": 904.28,
+            "width": 2,
+            "height": 0,
+            "animation": "none",
+            "background": "rgb(35, 42, 52)"
+          }
+        }
+      ],
+      "geometryChecks": [
+        {
+          "check": "tramo 0->1 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 0->1 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 1->2 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 1->2 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 2->3 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 2->3 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 3->4 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 3->4 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 4->5 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 4->5 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        }
+      ],
+      "asserts": {
+        "legacyRailAbsent": true,
+        "equalItemWidths": true,
+        "titlesFit": true,
+        "dotsOpaque": true,
+        "noRailInsideDots": true,
+        "allSegmentsReach": true,
+        "animationsOnlyRunning": true,
+        "noPageOverflow": true
+      }
+    }
+  },
+  {
+    "case": "mock-failed",
+    "viewport": "375x812",
+    "failedAsserts": [],
+    "consoleErrors": [],
+    "data": {
+      "viewport": {
+        "w": 375,
+        "h": 812
+      },
+      "vertical": true,
+      "scroll": {
+        "left": 0,
+        "scrollWidth": 312,
+        "clientWidth": 306,
+        "documentScrollWidth": 360
+      },
+      "track": {
+        "left": 27,
+        "right": 333,
+        "top": 420.59,
+        "bottom": 686.59,
+        "width": 306,
+        "height": 266,
+        "gap": "0px",
+        "overflowX": "visible"
+      },
+      "items": [
+        {
+          "index": 0,
+          "status": "completed",
+          "classes": [
+            "out-completed"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": false,
+            "left": 43,
+            "right": 45,
+            "top": 426.59,
+            "bottom": 435.59,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "rgb(35, 42, 52)"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 465.59,
+            "bottom": 489.09,
+            "width": 2,
+            "height": 23.5,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          }
+        },
+        {
+          "index": 1,
+          "status": "completed",
+          "classes": [
+            "seg-completed",
+            "out-failed"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 489.09,
+            "bottom": 498.09,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 528.09,
+            "bottom": 551.59,
+            "width": 2,
+            "height": 23.5,
+            "animation": "none",
+            "background": "rgb(255, 110, 110)"
+          }
+        },
+        {
+          "index": 2,
+          "status": "failed",
+          "classes": [
+            "seg-failed",
+            "out-pending"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 551.59,
+            "bottom": 560.59,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "rgb(255, 110, 110)"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 590.59,
+            "bottom": 614.09,
+            "width": 2,
+            "height": 23.5,
+            "animation": "none",
+            "background": "repeating-linear-gradient(rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3px, rgba"
+          }
+        },
+        {
+          "index": 3,
+          "status": "pending",
+          "classes": [
+            "seg-pending"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 614.09,
+            "bottom": 623.09,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "repeating-linear-gradient(90deg, rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3p"
+          },
+          "after": {
+            "visible": false,
+            "left": 43,
+            "top": 653.09,
+            "bottom": 653.09,
+            "width": 2,
+            "height": 0,
+            "animation": "none",
+            "background": "rgb(35, 42, 52)"
+          }
+        }
+      ],
+      "geometryChecks": [
+        {
+          "check": "tramo 0->1 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 0->1 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 1->2 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 1->2 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 2->3 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 2->3 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        }
+      ],
+      "asserts": {
+        "legacyRailAbsent": true,
+        "equalItemWidths": true,
+        "titlesFit": true,
+        "dotsOpaque": true,
+        "noRailInsideDots": true,
+        "allSegmentsReach": true,
+        "animationsOnlyRunning": true,
+        "noPageOverflow": true
+      }
+    }
+  },
+  {
+    "case": "mock-waiting-approval",
+    "viewport": "375x812",
+    "failedAsserts": [],
+    "consoleErrors": [],
+    "data": {
+      "viewport": {
+        "w": 375,
+        "h": 812
+      },
+      "vertical": true,
+      "scroll": {
+        "left": 0,
+        "scrollWidth": 312,
+        "clientWidth": 306,
+        "documentScrollWidth": 360
+      },
+      "track": {
+        "left": 27,
+        "right": 333,
+        "top": 453.59,
+        "bottom": 719.59,
+        "width": 306,
+        "height": 266,
+        "gap": "0px",
+        "overflowX": "visible"
+      },
+      "items": [
+        {
+          "index": 0,
+          "status": "completed",
+          "classes": [
+            "out-waiting_approval"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": false,
+            "left": 43,
+            "right": 45,
+            "top": 459.59,
+            "bottom": 468.59,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "rgb(35, 42, 52)"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 498.59,
+            "bottom": 522.09,
+            "width": 2,
+            "height": 23.5,
+            "animation": "none",
+            "background": "rgb(255, 200, 87)"
+          }
+        },
+        {
+          "index": 1,
+          "status": "waiting_approval",
+          "classes": [
+            "seg-waiting_approval",
+            "out-pending"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 522.09,
+            "bottom": 531.09,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "rgb(255, 200, 87)"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 561.09,
+            "bottom": 584.59,
+            "width": 2,
+            "height": 23.5,
+            "animation": "none",
+            "background": "repeating-linear-gradient(rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3px, rgba"
+          }
+        },
+        {
+          "index": 2,
+          "status": "pending",
+          "classes": [
+            "seg-pending",
+            "out-pending"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 584.59,
+            "bottom": 593.59,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "repeating-linear-gradient(90deg, rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3p"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 623.59,
+            "bottom": 647.09,
+            "width": 2,
+            "height": 23.5,
+            "animation": "none",
+            "background": "repeating-linear-gradient(rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3px, rgba"
+          }
+        },
+        {
+          "index": 3,
+          "status": "pending",
+          "classes": [
+            "seg-pending"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 647.09,
+            "bottom": 656.09,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "repeating-linear-gradient(90deg, rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3p"
+          },
+          "after": {
+            "visible": false,
+            "left": 43,
+            "top": 686.09,
+            "bottom": 686.09,
+            "width": 2,
+            "height": 0,
+            "animation": "none",
+            "background": "rgb(35, 42, 52)"
+          }
+        }
+      ],
+      "geometryChecks": [
+        {
+          "check": "tramo 0->1 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 0->1 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 1->2 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 1->2 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 2->3 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 2->3 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        }
+      ],
+      "asserts": {
+        "legacyRailAbsent": true,
+        "equalItemWidths": true,
+        "titlesFit": true,
+        "dotsOpaque": true,
+        "noRailInsideDots": true,
+        "allSegmentsReach": true,
+        "animationsOnlyRunning": true,
+        "noPageOverflow": true
+      }
+    }
+  },
+  {
+    "case": "mock-running-first",
+    "viewport": "375x812",
+    "failedAsserts": [],
+    "consoleErrors": [
+      "HTTP 500 /api/sessions/ses_d9906bc9bffemjeaLWu26PCfFO/messages",
+      "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+    ],
+    "data": {
+      "viewport": {
+        "w": 375,
+        "h": 812
+      },
+      "vertical": true,
+      "scroll": {
+        "left": 0,
+        "scrollWidth": 312,
+        "clientWidth": 306,
+        "documentScrollWidth": 360
+      },
+      "track": {
+        "left": 27,
+        "right": 333,
+        "top": 420.59,
+        "bottom": 686.59,
+        "width": 306,
+        "height": 266,
+        "gap": "0px",
+        "overflowX": "visible"
+      },
+      "items": [
+        {
+          "index": 0,
+          "status": "running",
+          "classes": [
+            "out-advancing"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": false,
+            "left": 43,
+            "right": 45,
+            "top": 426.59,
+            "bottom": 435.59,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "rgb(35, 42, 52)"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 465.59,
+            "bottom": 489.09,
+            "width": 2,
+            "height": 23.5,
+            "animation": "flow",
+            "background": "linear-gradient(rgba(198, 243, 107, 0.25), rgb(198, 243, 107), rgba(198, 243, 107, 0.25))"
+          }
+        },
+        {
+          "index": 1,
+          "status": "pending",
+          "classes": [
+            "seg-advancing",
+            "out-pending"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "flow",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 489.09,
+            "bottom": 498.09,
+            "width": 2,
+            "height": 9,
+            "animation": "flow",
+            "background": "linear-gradient(90deg, rgba(198, 243, 107, 0.25), rgb(198, 243, 107), rgba(198, 243, 107, 0.25))"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 528.09,
+            "bottom": 551.59,
+            "width": 2,
+            "height": 23.5,
+            "animation": "none",
+            "background": "repeating-linear-gradient(rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3px, rgba"
+          }
+        },
+        {
+          "index": 2,
+          "status": "pending",
+          "classes": [
+            "seg-pending",
+            "out-pending"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 551.59,
+            "bottom": 560.59,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "repeating-linear-gradient(90deg, rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3p"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 590.59,
+            "bottom": 614.09,
+            "width": 2,
+            "height": 23.5,
+            "animation": "none",
+            "background": "repeating-linear-gradient(rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3px, rgba"
+          }
+        },
+        {
+          "index": 3,
+          "status": "pending",
+          "classes": [
+            "seg-pending"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 614.09,
+            "bottom": 623.09,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "repeating-linear-gradient(90deg, rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3p"
+          },
+          "after": {
+            "visible": false,
+            "left": 43,
+            "top": 653.09,
+            "bottom": 653.09,
+            "width": 2,
+            "height": 0,
+            "animation": "none",
+            "background": "rgb(35, 42, 52)"
+          }
+        }
+      ],
+      "geometryChecks": [
+        {
+          "check": "tramo 0->1 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 0->1 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 1->2 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 1->2 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 2->3 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 2->3 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        }
+      ],
+      "asserts": {
+        "legacyRailAbsent": true,
+        "equalItemWidths": true,
+        "titlesFit": true,
+        "dotsOpaque": true,
+        "noRailInsideDots": true,
+        "allSegmentsReach": true,
+        "animationsOnlyRunning": true,
+        "noPageOverflow": true
+      }
+    }
+  },
+  {
+    "case": "mock-all-5-states",
+    "viewport": "375x812",
+    "failedAsserts": [],
+    "consoleErrors": [
+      "HTTP 500 /api/sessions/ses_d994d4abcffeOEmkdaVwwAcG5g/messages",
+      "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+    ],
+    "data": {
+      "viewport": {
+        "w": 375,
+        "h": 812
+      },
+      "vertical": true,
+      "scroll": {
+        "left": 0,
+        "scrollWidth": 312,
+        "clientWidth": 306,
+        "documentScrollWidth": 360
+      },
+      "track": {
+        "left": 27,
+        "right": 333,
+        "top": 510.78,
+        "bottom": 839.28,
+        "width": 306,
+        "height": 328.5,
+        "gap": "0px",
+        "overflowX": "visible"
+      },
+      "items": [
+        {
+          "index": 0,
+          "status": "completed",
+          "classes": [
+            "out-running"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": false,
+            "left": 43,
+            "right": 45,
+            "top": 516.78,
+            "bottom": 525.78,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "rgb(35, 42, 52)"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 555.78,
+            "bottom": 579.28,
+            "width": 2,
+            "height": 23.5,
+            "animation": "flow",
+            "background": "linear-gradient(rgb(104, 211, 145), rgb(198, 243, 107), rgb(104, 211, 145))"
+          }
+        },
+        {
+          "index": 1,
+          "status": "running",
+          "classes": [
+            "seg-running",
+            "out-waiting_approval"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "flow",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 579.28,
+            "bottom": 588.28,
+            "width": 2,
+            "height": 9,
+            "animation": "flow",
+            "background": "linear-gradient(90deg, rgb(104, 211, 145), rgb(198, 243, 107), rgb(104, 211, 145))"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 618.28,
+            "bottom": 641.78,
+            "width": 2,
+            "height": 23.5,
+            "animation": "none",
+            "background": "rgb(255, 200, 87)"
+          }
+        },
+        {
+          "index": 2,
+          "status": "waiting_approval",
+          "classes": [
+            "seg-waiting_approval",
+            "out-failed"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 641.78,
+            "bottom": 650.78,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "rgb(255, 200, 87)"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 680.78,
+            "bottom": 704.28,
+            "width": 2,
+            "height": 23.5,
+            "animation": "none",
+            "background": "rgb(255, 110, 110)"
+          }
+        },
+        {
+          "index": 3,
+          "status": "failed",
+          "classes": [
+            "seg-failed",
+            "out-pending"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 704.28,
+            "bottom": 713.28,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "rgb(255, 110, 110)"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 743.28,
+            "bottom": 766.78,
+            "width": 2,
+            "height": 23.5,
+            "animation": "none",
+            "background": "repeating-linear-gradient(rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3px, rgba"
+          }
+        },
+        {
+          "index": 4,
+          "status": "pending",
+          "classes": [
+            "seg-pending"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 766.78,
+            "bottom": 775.78,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "repeating-linear-gradient(90deg, rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3p"
+          },
+          "after": {
+            "visible": false,
+            "left": 43,
+            "top": 805.78,
+            "bottom": 805.78,
+            "width": 2,
+            "height": 0,
+            "animation": "none",
+            "background": "rgb(35, 42, 52)"
+          }
+        }
+      ],
+      "geometryChecks": [
+        {
+          "check": "tramo 0->1 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 0->1 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 1->2 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 1->2 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 2->3 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 2->3 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 3->4 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 3->4 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        }
+      ],
+      "asserts": {
+        "legacyRailAbsent": true,
+        "equalItemWidths": true,
+        "titlesFit": true,
+        "dotsOpaque": true,
+        "noRailInsideDots": true,
+        "allSegmentsReach": true,
+        "animationsOnlyRunning": true,
+        "noPageOverflow": true
+      }
+    }
+  },
+  {
+    "case": "mock-long-8-steps",
+    "viewport": "375x812",
+    "failedAsserts": [],
+    "consoleErrors": [
+      "HTTP 500 /api/sessions/ses_d9925bdcbffezWetehM3Yle0fr/messages",
+      "Failed to load resource: the server responded with a status of 500 (Internal Server Error)",
+      "HTTP 500 /api/sessions/ses_d9925bdcbffezWetehM3Yle0fr/messages",
+      "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+    ],
+    "data": {
+      "viewport": {
+        "w": 375,
+        "h": 812
+      },
+      "vertical": true,
+      "scroll": {
+        "left": 0,
+        "scrollWidth": 312,
+        "clientWidth": 306,
+        "documentScrollWidth": 360
+      },
+      "track": {
+        "left": 27,
+        "right": 333,
+        "top": 510.78,
+        "bottom": 1026.78,
+        "width": 306,
+        "height": 516,
+        "gap": "0px",
+        "overflowX": "visible"
+      },
+      "items": [
+        {
+          "index": 0,
+          "status": "completed",
+          "classes": [
+            "out-completed"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": false,
+            "left": 43,
+            "right": 45,
+            "top": 516.78,
+            "bottom": 525.78,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "rgb(35, 42, 52)"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 555.78,
+            "bottom": 579.28,
+            "width": 2,
+            "height": 23.5,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          }
+        },
+        {
+          "index": 1,
+          "status": "completed",
+          "classes": [
+            "seg-completed",
+            "out-completed"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 579.28,
+            "bottom": 588.28,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 618.28,
+            "bottom": 641.78,
+            "width": 2,
+            "height": 23.5,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          }
+        },
+        {
+          "index": 2,
+          "status": "completed",
+          "classes": [
+            "seg-completed",
+            "out-completed"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 641.78,
+            "bottom": 650.78,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 680.78,
+            "bottom": 704.28,
+            "width": 2,
+            "height": 23.5,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          }
+        },
+        {
+          "index": 3,
+          "status": "completed",
+          "classes": [
+            "seg-completed",
+            "out-running"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 704.28,
+            "bottom": 713.28,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 743.28,
+            "bottom": 766.78,
+            "width": 2,
+            "height": 23.5,
+            "animation": "flow",
+            "background": "linear-gradient(rgb(104, 211, 145), rgb(198, 243, 107), rgb(104, 211, 145))"
+          }
+        },
+        {
+          "index": 4,
+          "status": "running",
+          "classes": [
+            "seg-running",
+            "out-advancing"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "flow",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 766.78,
+            "bottom": 775.78,
+            "width": 2,
+            "height": 9,
+            "animation": "flow",
+            "background": "linear-gradient(90deg, rgb(104, 211, 145), rgb(198, 243, 107), rgb(104, 211, 145))"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 805.78,
+            "bottom": 829.28,
+            "width": 2,
+            "height": 23.5,
+            "animation": "flow",
+            "background": "linear-gradient(rgba(198, 243, 107, 0.25), rgb(198, 243, 107), rgba(198, 243, 107, 0.25))"
+          }
+        },
+        {
+          "index": 5,
+          "status": "pending",
+          "classes": [
+            "seg-advancing",
+            "out-pending"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "flow",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 829.28,
+            "bottom": 838.28,
+            "width": 2,
+            "height": 9,
+            "animation": "flow",
+            "background": "linear-gradient(90deg, rgba(198, 243, 107, 0.25), rgb(198, 243, 107), rgba(198, 243, 107, 0.25))"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 868.28,
+            "bottom": 891.78,
+            "width": 2,
+            "height": 23.5,
+            "animation": "none",
+            "background": "repeating-linear-gradient(rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3px, rgba"
+          }
+        },
+        {
+          "index": 6,
+          "status": "pending",
+          "classes": [
+            "seg-pending",
+            "out-pending"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 891.78,
+            "bottom": 900.78,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "repeating-linear-gradient(90deg, rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3p"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 930.78,
+            "bottom": 954.28,
+            "width": 2,
+            "height": 23.5,
+            "animation": "none",
+            "background": "repeating-linear-gradient(rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3px, rgba"
+          }
+        },
+        {
+          "index": 7,
+          "status": "pending",
+          "classes": [
+            "seg-pending"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 954.28,
+            "bottom": 963.28,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "repeating-linear-gradient(90deg, rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3p"
+          },
+          "after": {
+            "visible": false,
+            "left": 43,
+            "top": 993.28,
+            "bottom": 993.28,
+            "width": 2,
+            "height": 0,
+            "animation": "none",
+            "background": "rgb(35, 42, 52)"
+          }
+        }
+      ],
+      "geometryChecks": [
+        {
+          "check": "tramo 0->1 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 0->1 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 1->2 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 1->2 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 2->3 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 2->3 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 3->4 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 3->4 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 4->5 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 4->5 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 5->6 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 5->6 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 6->7 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 6->7 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        }
+      ],
+      "asserts": {
+        "legacyRailAbsent": true,
+        "equalItemWidths": true,
+        "titlesFit": true,
+        "dotsOpaque": true,
+        "noRailInsideDots": true,
+        "allSegmentsReach": true,
+        "animationsOnlyRunning": true,
+        "noPageOverflow": true
+      }
+    }
+  },
+  {
+    "case": "mock-12-steps",
+    "viewport": "375x812",
+    "failedAsserts": [],
+    "consoleErrors": [
+      "HTTP 500 /api/sessions/ses_d992097e6ffekslchfsb3tfzTI/messages",
+      "Failed to load resource: the server responded with a status of 500 (Internal Server Error)",
+      "HTTP 500 /api/sessions/ses_d992097e6ffekslchfsb3tfzTI/messages",
+      "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+    ],
+    "data": {
+      "viewport": {
+        "w": 375,
+        "h": 812
+      },
+      "vertical": true,
+      "scroll": {
+        "left": 0,
+        "scrollWidth": 312,
+        "clientWidth": 306,
+        "documentScrollWidth": 360
+      },
+      "track": {
+        "left": 27,
+        "right": 333,
+        "top": 510.78,
+        "bottom": 1276.78,
+        "width": 306,
+        "height": 766,
+        "gap": "0px",
+        "overflowX": "visible"
+      },
+      "items": [
+        {
+          "index": 0,
+          "status": "completed",
+          "classes": [
+            "out-completed"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": false,
+            "left": 43,
+            "right": 45,
+            "top": 516.78,
+            "bottom": 525.78,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "rgb(35, 42, 52)"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 555.78,
+            "bottom": 579.28,
+            "width": 2,
+            "height": 23.5,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          }
+        },
+        {
+          "index": 1,
+          "status": "completed",
+          "classes": [
+            "seg-completed",
+            "out-completed"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 579.28,
+            "bottom": 588.28,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 618.28,
+            "bottom": 641.78,
+            "width": 2,
+            "height": 23.5,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          }
+        },
+        {
+          "index": 2,
+          "status": "completed",
+          "classes": [
+            "seg-completed",
+            "out-completed"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 641.78,
+            "bottom": 650.78,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 680.78,
+            "bottom": 704.28,
+            "width": 2,
+            "height": 23.5,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          }
+        },
+        {
+          "index": 3,
+          "status": "completed",
+          "classes": [
+            "seg-completed",
+            "out-completed"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 704.28,
+            "bottom": 713.28,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 743.28,
+            "bottom": 766.78,
+            "width": 2,
+            "height": 23.5,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          }
+        },
+        {
+          "index": 4,
+          "status": "completed",
+          "classes": [
+            "seg-completed",
+            "out-running"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 766.78,
+            "bottom": 775.78,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "rgb(104, 211, 145)"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 805.78,
+            "bottom": 829.28,
+            "width": 2,
+            "height": 23.5,
+            "animation": "flow",
+            "background": "linear-gradient(rgb(104, 211, 145), rgb(198, 243, 107), rgb(104, 211, 145))"
+          }
+        },
+        {
+          "index": 5,
+          "status": "running",
+          "classes": [
+            "seg-running",
+            "out-advancing"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "flow",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 829.28,
+            "bottom": 838.28,
+            "width": 2,
+            "height": 9,
+            "animation": "flow",
+            "background": "linear-gradient(90deg, rgb(104, 211, 145), rgb(198, 243, 107), rgb(104, 211, 145))"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 868.28,
+            "bottom": 891.78,
+            "width": 2,
+            "height": 23.5,
+            "animation": "flow",
+            "background": "linear-gradient(rgba(198, 243, 107, 0.25), rgb(198, 243, 107), rgba(198, 243, 107, 0.25))"
+          }
+        },
+        {
+          "index": 6,
+          "status": "pending",
+          "classes": [
+            "seg-advancing",
+            "out-pending"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "flow",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 891.78,
+            "bottom": 900.78,
+            "width": 2,
+            "height": 9,
+            "animation": "flow",
+            "background": "linear-gradient(90deg, rgba(198, 243, 107, 0.25), rgb(198, 243, 107), rgba(198, 243, 107, 0.25))"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 930.78,
+            "bottom": 954.28,
+            "width": 2,
+            "height": 23.5,
+            "animation": "none",
+            "background": "repeating-linear-gradient(rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3px, rgba"
+          }
+        },
+        {
+          "index": 7,
+          "status": "pending",
+          "classes": [
+            "seg-pending",
+            "out-pending"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 954.28,
+            "bottom": 963.28,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "repeating-linear-gradient(90deg, rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3p"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 993.28,
+            "bottom": 1016.78,
+            "width": 2,
+            "height": 23.5,
+            "animation": "none",
+            "background": "repeating-linear-gradient(rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3px, rgba"
+          }
+        },
+        {
+          "index": 8,
+          "status": "pending",
+          "classes": [
+            "seg-pending",
+            "out-pending"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 1016.78,
+            "bottom": 1025.78,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "repeating-linear-gradient(90deg, rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3p"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 1055.78,
+            "bottom": 1079.28,
+            "width": 2,
+            "height": 23.5,
+            "animation": "none",
+            "background": "repeating-linear-gradient(rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3px, rgba"
+          }
+        },
+        {
+          "index": 9,
+          "status": "pending",
+          "classes": [
+            "seg-pending",
+            "out-pending"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 1079.28,
+            "bottom": 1088.28,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "repeating-linear-gradient(90deg, rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3p"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 1118.28,
+            "bottom": 1141.78,
+            "width": 2,
+            "height": 23.5,
+            "animation": "none",
+            "background": "repeating-linear-gradient(rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3px, rgba"
+          }
+        },
+        {
+          "index": 10,
+          "status": "pending",
+          "classes": [
+            "seg-pending",
+            "out-pending"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 1141.78,
+            "bottom": 1150.78,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "repeating-linear-gradient(90deg, rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3p"
+          },
+          "after": {
+            "visible": true,
+            "left": 43,
+            "top": 1180.78,
+            "bottom": 1204.28,
+            "width": 2,
+            "height": 23.5,
+            "animation": "none",
+            "background": "repeating-linear-gradient(rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3px, rgba"
+          }
+        },
+        {
+          "index": 11,
+          "status": "pending",
+          "classes": [
+            "seg-pending"
+          ],
+          "itemWidth": 302,
+          "titleFits": true,
+          "dotOpaque": true,
+          "dotBackground": "rgb(17, 21, 27)",
+          "animation": "none",
+          "before": {
+            "visible": true,
+            "left": 43,
+            "right": 45,
+            "top": 1204.28,
+            "bottom": 1213.28,
+            "width": 2,
+            "height": 9,
+            "animation": "none",
+            "background": "repeating-linear-gradient(90deg, rgb(126, 138, 154) 0px, rgb(126, 138, 154) 3px, rgba(0, 0, 0, 0) 3p"
+          },
+          "after": {
+            "visible": false,
+            "left": 43,
+            "top": 1243.28,
+            "bottom": 1243.28,
+            "width": 2,
+            "height": 0,
+            "animation": "none",
+            "background": "rgb(35, 42, 52)"
+          }
+        }
+      ],
+      "geometryChecks": [
+        {
+          "check": "tramo 0->1 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 0->1 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 1->2 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 1->2 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 2->3 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 2->3 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 3->4 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 3->4 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 4->5 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 4->5 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 5->6 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 5->6 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 6->7 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 6->7 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 7->8 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 7->8 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 8->9 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 8->9 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 9->10 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 9->10 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        },
+        {
+          "check": "tramo 10->11 vertical: continuo desde la salida del paso previo hasta el borde del dot actual",
+          "continuityVsPrevOut": 0,
+          "endVsDotTop": 0,
+          "sameColumn": 0,
+          "visible": true
+        },
+        {
+          "check": "salida 10->11 vertical: del dot previo al borde inferior de su fila",
+          "startVsPrevDotBottom": 0,
+          "endVsPrevItemBottom": 0,
+          "visible": true
+        }
+      ],
+      "asserts": {
+        "legacyRailAbsent": true,
+        "equalItemWidths": true,
+        "titlesFit": true,
+        "dotsOpaque": true,
+        "noRailInsideDots": true,
+        "allSegmentsReach": true,
+        "animationsOnlyRunning": true,
+        "noPageOverflow": true
+      }
+    }
+  }
+]

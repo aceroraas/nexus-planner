@@ -1,0 +1,677 @@
+{
+  "case": "real-completed-6",
+  "viewport": "375x812",
+  "url": "/runs/a61f5c6d-45cc-4a66-85fe-709fc13e0577",
+  "data": {
+    "viewport": {
+      "w": 375,
+      "h": 812
+    },
+    "scrollLeft": 0,
+    "track": {
+      "left": 27,
+      "width": 306,
+      "padding": "6px 2px 10px",
+      "gap": "0px",
+      "overflowX": "visible",
+      "scrollWidth": 312,
+      "clientWidth": 306,
+      "hasHorizontalScroll": true,
+      "scrollRange": 6,
+      "background": "rgba(0, 0, 0, 0)",
+      "flexDirection": "column"
+    },
+    "rail": {
+      "left": 0,
+      "right": 0,
+      "top": 0,
+      "bottom": 0,
+      "height": 0,
+      "width": 0,
+      "relLeft": -27,
+      "relRight": -27,
+      "cssLeft": "8.33333%",
+      "cssRight": "8.33333%",
+      "cssTop": "21px",
+      "cssHeight": "2px",
+      "display": "none",
+      "opacity": "1",
+      "zIndex": "auto",
+      "background": "rgb(35, 42, 52)",
+      "position": "absolute",
+      "visible": false
+    },
+    "fill": {
+      "left": 0,
+      "right": 0,
+      "top": 0,
+      "bottom": 0,
+      "height": 0,
+      "width": 0,
+      "relLeft": -27,
+      "relRight": -27,
+      "cssLeft": "8.33333%",
+      "cssWidth": "83.3333%",
+      "cssTop": "21px",
+      "opacity": "1",
+      "zIndex": "auto",
+      "backgroundImage": "linear-gradient(90deg, rgb(104, 211, 145), rgb(198, 243, 107), rgb(104, 211, 145))",
+      "boxShadow": "rgba(198, 243, 107, 0.25) 0px 0px 12px 0px",
+      "animation": "none",
+      "visible": false
+    },
+    "dots": [
+      {
+        "index": 0,
+        "status": "completed",
+        "title": "Intake: brief a spec verificable",
+        "item": {
+          "width": 302,
+          "left": 29
+        },
+        "dot": {
+          "left": 29,
+          "right": 59,
+          "top": 525.78,
+          "bottom": 555.78,
+          "width": 30,
+          "height": 30,
+          "centerX": 44,
+          "centerY": 540.78
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": -8.5,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 0,
+          "area": 0
+        }
+      },
+      {
+        "index": 1,
+        "status": "completed",
+        "title": "Reconocimiento del repo y punto de insercion",
+        "item": {
+          "width": 302,
+          "left": 29
+        },
+        "dot": {
+          "left": 29,
+          "right": 59,
+          "top": 588.28,
+          "bottom": 618.28,
+          "width": 30,
+          "height": 30,
+          "centerX": 44,
+          "centerY": 603.28
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": -59.5,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 0,
+          "area": 0
+        }
+      },
+      {
+        "index": 2,
+        "status": "completed",
+        "title": "Diseno tecnico con gate de aprobacion",
+        "item": {
+          "width": 302,
+          "left": 29
+        },
+        "dot": {
+          "left": 29,
+          "right": 59,
+          "top": 668.78,
+          "bottom": 698.78,
+          "width": 30,
+          "height": 30,
+          "centerX": 44,
+          "centerY": 683.78
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": -110.5,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 0,
+          "area": 0
+        }
+      },
+      {
+        "index": 3,
+        "status": "completed",
+        "title": "Backend: implementacion con tests",
+        "item": {
+          "width": 302,
+          "left": 29
+        },
+        "dot": {
+          "left": 29,
+          "right": 59,
+          "top": 749.28,
+          "bottom": 779.28,
+          "width": 30,
+          "height": 30,
+          "centerX": 44,
+          "centerY": 764.28
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": -161.5,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 0,
+          "area": 0
+        }
+      },
+      {
+        "index": 4,
+        "status": "completed",
+        "title": "UI: pantalla, estados y build embebido",
+        "item": {
+          "width": 302,
+          "left": 29
+        },
+        "dot": {
+          "left": 29,
+          "right": 59,
+          "top": 811.78,
+          "bottom": 841.78,
+          "width": 30,
+          "height": 30,
+          "centerX": 44,
+          "centerY": 826.78
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": -212.5,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 0,
+          "area": 0
+        }
+      },
+      {
+        "index": 5,
+        "status": "completed",
+        "title": "Verificacion con trazabilidad y cierre",
+        "item": {
+          "width": 302,
+          "left": 29
+        },
+        "dot": {
+          "left": 29,
+          "right": 59,
+          "top": 874.28,
+          "bottom": 904.28,
+          "width": 30,
+          "height": 30,
+          "centerX": 44,
+          "centerY": 889.28
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": -263.5,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 0,
+          "area": 0
+        }
+      }
+    ],
+    "geometry": {
+      "railStartVsFirstDotCenter": -44,
+      "railEndVsLastDotCenter": -44,
+      "railEndVsLastDotRightEdge": -59,
+      "railEndVsTrackRight": -333,
+      "fillEndVsLastDotCenter": -44,
+      "fillEndVsLastDotLeftEdge": -29,
+      "fillEndVsFirstDotCenter": -44,
+      "railTopVsDotCenterY": -540.78,
+      "maxDotDriftPx": 263.5
+    },
+    "queries": {
+      "dotsCrossedByRail": 0,
+      "dotsWithIconInkCrossed": 0
+    }
+  },
+  "scrolledToEnd": {
+    "viewport": {
+      "w": 375,
+      "h": 812
+    },
+    "scrollLeft": 0,
+    "track": {
+      "left": 27,
+      "width": 306,
+      "padding": "6px 2px 10px",
+      "gap": "0px",
+      "overflowX": "visible",
+      "scrollWidth": 312,
+      "clientWidth": 306,
+      "hasHorizontalScroll": true,
+      "scrollRange": 6,
+      "background": "rgba(0, 0, 0, 0)",
+      "flexDirection": "column"
+    },
+    "rail": {
+      "left": 0,
+      "right": 0,
+      "top": 0,
+      "bottom": 0,
+      "height": 0,
+      "width": 0,
+      "relLeft": -27,
+      "relRight": -27,
+      "cssLeft": "8.33333%",
+      "cssRight": "8.33333%",
+      "cssTop": "21px",
+      "cssHeight": "2px",
+      "display": "none",
+      "opacity": "1",
+      "zIndex": "auto",
+      "background": "rgb(35, 42, 52)",
+      "position": "absolute",
+      "visible": false
+    },
+    "fill": {
+      "left": 0,
+      "right": 0,
+      "top": 0,
+      "bottom": 0,
+      "height": 0,
+      "width": 0,
+      "relLeft": -27,
+      "relRight": -27,
+      "cssLeft": "8.33333%",
+      "cssWidth": "83.3333%",
+      "cssTop": "21px",
+      "opacity": "1",
+      "zIndex": "auto",
+      "backgroundImage": "linear-gradient(90deg, rgb(104, 211, 145), rgb(198, 243, 107), rgb(104, 211, 145))",
+      "boxShadow": "rgba(198, 243, 107, 0.25) 0px 0px 12px 0px",
+      "animation": "none",
+      "visible": false
+    },
+    "dots": [
+      {
+        "index": 0,
+        "status": "completed",
+        "title": "Intake: brief a spec verificable",
+        "item": {
+          "width": 302,
+          "left": 29
+        },
+        "dot": {
+          "left": 29,
+          "right": 59,
+          "top": 525.78,
+          "bottom": 555.78,
+          "width": 30,
+          "height": 30,
+          "centerX": 44,
+          "centerY": 540.78
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": -8.5,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 0,
+          "area": 0
+        }
+      },
+      {
+        "index": 1,
+        "status": "completed",
+        "title": "Reconocimiento del repo y punto de insercion",
+        "item": {
+          "width": 302,
+          "left": 29
+        },
+        "dot": {
+          "left": 29,
+          "right": 59,
+          "top": 588.28,
+          "bottom": 618.28,
+          "width": 30,
+          "height": 30,
+          "centerX": 44,
+          "centerY": 603.28
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": -59.5,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 0,
+          "area": 0
+        }
+      },
+      {
+        "index": 2,
+        "status": "completed",
+        "title": "Diseno tecnico con gate de aprobacion",
+        "item": {
+          "width": 302,
+          "left": 29
+        },
+        "dot": {
+          "left": 29,
+          "right": 59,
+          "top": 668.78,
+          "bottom": 698.78,
+          "width": 30,
+          "height": 30,
+          "centerX": 44,
+          "centerY": 683.78
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": -110.5,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 0,
+          "area": 0
+        }
+      },
+      {
+        "index": 3,
+        "status": "completed",
+        "title": "Backend: implementacion con tests",
+        "item": {
+          "width": 302,
+          "left": 29
+        },
+        "dot": {
+          "left": 29,
+          "right": 59,
+          "top": 749.28,
+          "bottom": 779.28,
+          "width": 30,
+          "height": 30,
+          "centerX": 44,
+          "centerY": 764.28
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": -161.5,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 0,
+          "area": 0
+        }
+      },
+      {
+        "index": 4,
+        "status": "completed",
+        "title": "UI: pantalla, estados y build embebido",
+        "item": {
+          "width": 302,
+          "left": 29
+        },
+        "dot": {
+          "left": 29,
+          "right": 59,
+          "top": 811.78,
+          "bottom": 841.78,
+          "width": 30,
+          "height": 30,
+          "centerX": 44,
+          "centerY": 826.78
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": -212.5,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 0,
+          "area": 0
+        }
+      },
+      {
+        "index": 5,
+        "status": "completed",
+        "title": "Verificacion con trazabilidad y cierre",
+        "item": {
+          "width": 302,
+          "left": 29
+        },
+        "dot": {
+          "left": 29,
+          "right": 59,
+          "top": 874.28,
+          "bottom": 904.28,
+          "width": 30,
+          "height": 30,
+          "centerX": 44,
+          "centerY": 889.28
+        },
+        "dotBackground": "rgba(104, 211, 145, 0.08)",
+        "dotBgAlpha": 0.08,
+        "dotBorder": "rgb(104, 211, 145)",
+        "dotBorderStyle": "solid",
+        "dotBorderWidth": "2px",
+        "itemZIndex": "1",
+        "dotZIndex": "auto",
+        "railOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "fillOverlapInsideDot": {
+          "x": 0,
+          "y": 0
+        },
+        "railVisibleThroughDot": false,
+        "compositeThroughDot": "rgb(40.5, 55.5, 59.4)",
+        "compositeContrastVsPanel": 1.49,
+        "centerDriftPx": -263.5,
+        "iconInkOverlap": {
+          "x": 0,
+          "y": 0,
+          "area": 0
+        }
+      }
+    ],
+    "geometry": {
+      "railStartVsFirstDotCenter": -44,
+      "railEndVsLastDotCenter": -44,
+      "railEndVsLastDotRightEdge": -59,
+      "railEndVsTrackRight": -333,
+      "fillEndVsLastDotCenter": -44,
+      "fillEndVsLastDotLeftEdge": -29,
+      "fillEndVsFirstDotCenter": -44,
+      "railTopVsDotCenterY": -540.78,
+      "maxDotDriftPx": 263.5
+    },
+    "queries": {
+      "dotsCrossedByRail": 0,
+      "dotsWithIconInkCrossed": 0
+    }
+  },
+  "consoleErrors": [
+    "HTTP 500 /api/sessions/ses_d9951cd45ffeZPE17ByeTPr9VS/messages",
+    "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+  ]
+}
