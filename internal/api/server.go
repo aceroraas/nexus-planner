@@ -21,6 +21,7 @@ import (
 
 	"nexus/internal/analyzer"
 	"nexus/internal/assistant"
+	"nexus/internal/mcpconfig"
 	"nexus/internal/opencode"
 	"nexus/internal/planner"
 	"nexus/internal/presence"
@@ -40,6 +41,7 @@ type Server struct {
 	assistant *assistant.Service
 	vault     *vault.Vault
 	oc        *opencode.Manager
+	mcp       *mcpconfig.Store
 	presence  *presence.Tracker
 	resolver  DecisionResolver
 	webDir    string
@@ -53,6 +55,7 @@ type Deps struct {
 	Store     *planner.Store
 	Presence  *presence.Tracker
 	Resolver  DecisionResolver
+	MCP       *mcpconfig.Store
 	Runner    *runner.Runner
 	Assistant *assistant.Service
 	Vault     *vault.Vault
@@ -68,12 +71,15 @@ func New(d Deps) *Server {
 	if d.Logger == nil {
 		d.Logger = slog.Default()
 	}
-	s := &Server{store: d.Store, runner: d.Runner, assistant: d.Assistant, vault: d.Vault, oc: d.OC, presence: d.Presence, resolver: d.Resolver, webDir: d.WebDir, authUser: d.AuthUser, authPass: d.AuthPass, logger: d.Logger}
+	s := &Server{store: d.Store, runner: d.Runner, assistant: d.Assistant, vault: d.Vault, oc: d.OC, mcp: d.MCP, presence: d.Presence, resolver: d.Resolver, webDir: d.WebDir, authUser: d.AuthUser, authPass: d.AuthPass, logger: d.Logger}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/opencode/status", s.opencodeStatus)
 	mux.HandleFunc("GET /api/opencode/projects", s.opencodeProjects)
 	mux.HandleFunc("GET /api/opencode/mcps", s.opencodeMCPs)
+	mux.HandleFunc("GET /api/opencode/mcp-config", s.listMCPConfigs)
+	mux.HandleFunc("PUT /api/opencode/mcp-config/{name}", s.saveMCPConfig)
+	mux.HandleFunc("DELETE /api/opencode/mcp-config/{name}", s.deleteMCPConfig)
 	mux.HandleFunc("GET /api/projects/{id}/telegram", s.getProjectTelegram)
 	mux.HandleFunc("PUT /api/projects/{id}/telegram", s.setProjectTelegram)
 	mux.HandleFunc("GET /api/projects/{id}/triggers", s.listTriggers)
@@ -433,6 +439,62 @@ func (s *Server) automationAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "action": action})
+}
+
+func (s *Server) listMCPConfigs(w http.ResponseWriter, r *http.Request) {
+	if s.mcp == nil {
+		writeError(w, http.StatusServiceUnavailable, "config MCP no disponible", "")
+		return
+	}
+	items, err := s.mcp.ListGlobal()
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	out := make([]mcpconfig.Config, 0, len(items))
+	for _, cfg := range items {
+		out = append(out, mcpconfig.Mask(cfg))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": out})
+}
+
+func (s *Server) saveMCPConfig(w http.ResponseWriter, r *http.Request) {
+	if s.mcp == nil {
+		writeError(w, http.StatusServiceUnavailable, "config MCP no disponible", "")
+		return
+	}
+	var in mcpconfig.Config
+	if !decode(w, r, &in) {
+		return
+	}
+	name := r.PathValue("name")
+	in.Name = name
+	existing, ok, err := s.mcp.GetGlobal(name)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if ok {
+		in = mcpconfig.MergeMasked(existing, in)
+	}
+	if err := s.mcp.UpsertGlobal(in); err != nil {
+		writeError(w, http.StatusBadRequest, "config MCP inválida", err.Error())
+		return
+	}
+	saved, _, _ := s.mcp.GetGlobal(name)
+	writeJSON(w, http.StatusOK, mcpconfig.Mask(saved))
+}
+
+func (s *Server) deleteMCPConfig(w http.ResponseWriter, r *http.Request) {
+	if s.mcp == nil {
+		writeError(w, http.StatusServiceUnavailable, "config MCP no disponible", "")
+		return
+	}
+	if err := s.mcp.RemoveGlobal(r.PathValue("name")); err != nil {
+		writeError(w, http.StatusBadRequest, "no se pudo quitar el MCP", err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) opencodeMCPs(w http.ResponseWriter, r *http.Request) {

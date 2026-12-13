@@ -476,10 +476,21 @@ Alertas por proyecto:
 
 ### MCP
 
-Página global **MCP**. Muestra lo que opencode tiene configurado: ClickUp,
-Engram, GitLab, etc. Engram aparece como **Engram detectado**.
+Página global **MCP**. Muestra el estado real y permite **agregar, editar y
+quitar** servidores en la config global de opencode: ClickUp, Engram, GitLab,
+etc.
 
-Nexus no configura MCP: esa configuración vive en opencode.
+- Tipo local (`command`, `environment`) o remoto (`url`, `headers`).
+- Activo/pausado.
+- Los valores sensibles de environment/headers se muestran como `••••`. Si
+  dejás ese valor, se conserva; si borrás la línea, se elimina.
+- Nexus escribe `~/.config/opencode/opencode.json` de forma atómica, con backup
+  `.nexus.bak` y permisos `0600`.
+- opencode recarga la config sin reiniciar; el estado se actualiza en la página.
+
+El asistente también puede administrarlos con las acciones `mcp_upsert` y
+`mcp_remove`, que editan la config global de opencode. No muestra tokens ni
+valores sensibles.
 
 ### Automations de opencode
 

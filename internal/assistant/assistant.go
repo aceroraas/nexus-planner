@@ -17,9 +17,16 @@ import (
 	"sync/atomic"
 	"time"
 
+	"nexus/internal/mcpconfig"
 	"nexus/internal/opencode"
 	"nexus/internal/planner"
 )
+
+type MCPManager interface {
+	ListGlobal() ([]mcpconfig.Config, error)
+	UpsertGlobal(mcpconfig.Config) error
+	RemoveGlobal(string) error
+}
 
 type Runner interface {
 	Start(ctx context.Context, runID string)
@@ -75,6 +82,7 @@ type Service struct {
 	jobMu    sync.Mutex
 	job      *GlobalJob
 	notifier Notifier
+	mcp      MCPManager
 }
 
 func New(store *planner.Store, client *opencode.Client, runner Runner, logger *slog.Logger) *Service {
@@ -84,7 +92,8 @@ func New(store *planner.Store, client *opencode.Client, runner Runner, logger *s
 	return &Service{store: store, client: client, runner: runner, logger: logger}
 }
 
-func (s *Service) SetNotifier(n Notifier) { s.notifier = n }
+func (s *Service) SetNotifier(n Notifier)     { s.notifier = n }
+func (s *Service) SetMCPManager(m MCPManager) { s.mcp = m }
 
 // GlobalJobStatus returns a copy of the current or last global turn.
 func (s *Service) GlobalJobStatus() GlobalJob {
@@ -148,21 +157,27 @@ func (s *Service) notify(text string) {
 }
 
 type action struct {
-	Action       string         `json:"action"`
-	ProjectID    string         `json:"project_id"`
-	Title        string         `json:"title"`
-	Description  string         `json:"description"`
-	Status       string         `json:"status"`
-	Priority     int            `json:"priority"`
-	PlanID       string         `json:"plan_id"`
-	TaskID       string         `json:"task_id"`
-	RunID        string         `json:"run_id"`
-	StepID       string         `json:"step_id"`
-	Name         string         `json:"name"`
-	Model        string         `json:"model"`
-	Effort       string         `json:"effort"`
-	Instructions string         `json:"instructions"`
-	Steps        []planner.Step `json:"steps"`
+	Action       string            `json:"action"`
+	ProjectID    string            `json:"project_id"`
+	Title        string            `json:"title"`
+	Description  string            `json:"description"`
+	Status       string            `json:"status"`
+	Priority     int               `json:"priority"`
+	PlanID       string            `json:"plan_id"`
+	TaskID       string            `json:"task_id"`
+	RunID        string            `json:"run_id"`
+	StepID       string            `json:"step_id"`
+	MCPType      string            `json:"mcp_type"`
+	URL          string            `json:"url"`
+	Command      []string          `json:"command"`
+	Environment  map[string]string `json:"environment"`
+	Headers      map[string]string `json:"headers"`
+	Enabled      *bool             `json:"enabled"`
+	Name         string            `json:"name"`
+	Model        string            `json:"model"`
+	Effort       string            `json:"effort"`
+	Instructions string            `json:"instructions"`
+	Steps        []planner.Step    `json:"steps"`
 }
 
 type ActionResult struct {
@@ -283,6 +298,9 @@ func (s *Service) prompt(ctx context.Context, project planner.Project, text stri
 	b.WriteString(`<nexus-action>{"action":"reject_step","project_id":"...","run_id":"...","step_id":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"update_project","project_id":"...","name":"...","description":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"update_task","project_id":"...","task_id":"...","status":"done","priority":0,"title":"...","description":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"mcp_upsert","name":"...","mcp_type":"local","command":["..."],"environment":{"KEY":"VALUE"},"enabled":true}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"mcp_upsert","name":"...","mcp_type":"remote","url":"https://...","headers":{"Authorization":"Bearer ..."},"enabled":true}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"mcp_remove","name":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"create_skill","name":"...","description":"...","instructions":"..."}</nexus-action>` + "\n\n")
 	b.WriteString("Reglas: create_plan usa el proyecto actual. Los pasos deben ser instrucciones concretas. ")
 	b.WriteString("Si un paso es un gate de aprobación humana, poné \"approval\": true. ")
@@ -313,7 +331,38 @@ func (s *Service) runActions(ctx context.Context, project planner.Project, raw s
 	return out
 }
 
+func (s *Service) executeMCP(ctx context.Context, a action) ActionResult {
+	if s.mcp == nil {
+		return ActionResult{Type: a.Action, OK: false, Detail: "gestor de MCP no disponible"}
+	}
+	name := strings.TrimSpace(a.Name)
+	if name == "" {
+		return ActionResult{Type: a.Action, OK: false, Detail: "falta name"}
+	}
+	if a.Action == "mcp_remove" {
+		if err := s.mcp.RemoveGlobal(name); err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		return ActionResult{Type: a.Action, OK: true, Detail: "MCP global quitado: " + name}
+	}
+	enabled := true
+	if a.Enabled != nil {
+		enabled = *a.Enabled
+	}
+	cfg := mcpconfig.Config{
+		Name: name, Type: strings.TrimSpace(a.MCPType), Command: a.Command,
+		Environment: a.Environment, URL: strings.TrimSpace(a.URL), Headers: a.Headers, Enabled: enabled,
+	}
+	if err := s.mcp.UpsertGlobal(cfg); err != nil {
+		return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+	}
+	return ActionResult{Type: a.Action, OK: true, Detail: "MCP global actualizado: " + name}
+}
+
 func (s *Service) execute(ctx context.Context, project planner.Project, a action) ActionResult {
+	if a.Action == "mcp_upsert" || a.Action == "mcp_remove" {
+		return s.executeMCP(ctx, a)
+	}
 	switch a.Action {
 	case "create_task":
 		title := strings.TrimSpace(a.Title)
@@ -632,6 +681,24 @@ func (s *Service) systemContext(ctx context.Context) string {
 			}
 		}
 	}
+	if s.mcp != nil {
+		if list, err := s.mcp.ListGlobal(); err == nil {
+			var configured []string
+			for i, m := range list {
+				if i >= 20 {
+					break
+				}
+				state := "on"
+				if !m.Enabled {
+					state = "off"
+				}
+				configured = append(configured, m.Name+"("+m.Type+","+state+")")
+			}
+			if len(configured) > 0 {
+				mcps += " · config: " + strings.Join(configured, ", ")
+			}
+		}
+	}
 	if rel, err := opencode.LatestRelease(ctx); err == nil && rel.Tag != "" {
 		latest = rel.Tag
 		if rel.Name != "" {
@@ -664,7 +731,8 @@ func (s *Service) systemContext(ctx context.Context) string {
 	return fmt.Sprintf(`Contexto de Nexus y de la máquina:
 - Nexus Planner v%s: proyectos, tareas, planes por etapas/pasos, runs, modelos/efforts de opencode, skills, secretos cifrados, tareas recurrentes/directas, aprobaciones, análisis por run y Telegram.
 - Identidad: sos Nexus + opencode a la vez. Nexus ordena, guarda y aprueba; opencode ejecuta con tools. Podés usar ambos en el mismo turno.
-- Acciones que podés emitir: update_project, update_task, create_task, run_task, create_plan, update_plan, run_plan, retry_run, cancel_run, approve_step, reject_step, create_skill. Usá <nexus-action> JSON.
+- Acciones que podés emitir: update_project, update_task, create_task, run_task, create_plan, update_plan, run_plan, retry_run, cancel_run, approve_step, reject_step, create_skill, mcp_upsert, mcp_remove.
+- Los MCP son globales: mcp_upsert/mcp_remove editan la config global de opencode. No muestres tokens, headers ni valores de environment. Usá <nexus-action> JSON.
 - Para reactivar un run fallido usá retry_run con run_id y step_id del contexto; no crees un run nuevo desde el paso 1.
 - Si el plan no tiene modelo, actualizalo con update_plan usando el modelo del asistente antes de run_plan o retry_run.
 - opencode: %s · %s · %d proyectos conocidos · %s. Última versión publicada: %s. Documentación y capacidades: https://opencode.ai/docs/.
@@ -1070,6 +1138,9 @@ func globalPromptText(system, global string, page *PageContext, text string) str
 	b.WriteString(`<nexus-action>{"action":"reject_step","project_id":"...","run_id":"...","step_id":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"update_project","project_id":"...","name":"...","description":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"update_task","project_id":"...","task_id":"...","status":"done","priority":0,"title":"...","description":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"mcp_upsert","name":"...","mcp_type":"local","command":["..."],"environment":{"KEY":"VALUE"},"enabled":true}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"mcp_upsert","name":"...","mcp_type":"remote","url":"https://...","headers":{"Authorization":"Bearer ..."},"enabled":true}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"mcp_remove","name":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"create_skill","project_id":"...","name":"...","description":"...","instructions":"..."}</nexus-action>` + "\n")
 	b.WriteString("Si un paso es un gate de aprobación humana, poné \"approval\": true.\n")
 	b.WriteString("\nMensaje de la persona:\n" + text)
@@ -1255,6 +1326,10 @@ func (s *Service) runGlobalActions(ctx context.Context, raw string) []ActionResu
 		var a action
 		if err := json.Unmarshal([]byte(match[1]), &a); err != nil {
 			out = append(out, ActionResult{Type: "invalid", OK: false, Detail: err.Error()})
+			continue
+		}
+		if a.Action == "mcp_upsert" || a.Action == "mcp_remove" {
+			out = append(out, s.executeMCP(ctx, a))
 			continue
 		}
 		projectID := strings.TrimSpace(a.ProjectID)

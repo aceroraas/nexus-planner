@@ -33,7 +33,8 @@ muestra.
 - Bot de Telegram global, uno o varios, contra el mismo asistente.
 - Análisis por run bajo demanda + chat con el asistente para mejorar el plan.
 - Panel de opencode con versión, última release, changelog, actualización, UI, CLI y pairing.
-- MCP de opencode en una página global, con estado y Engram detectado.
+- MCP de opencode en una página global, con estado, edición de la config
+  global y acciones del asistente (`mcp_upsert` / `mcp_remove`).
 - Alertas Telegram por proyecto: activar/desactivar, chat propio o chat global, éxito/fallo/aprobación.
 - Automatizaciones de opencode visibles/controlables cuando la versión las expone.
 - Disparadores Nexus: intervalo y webhook por plan o tarea directa.

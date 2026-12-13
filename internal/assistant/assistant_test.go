@@ -8,6 +8,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"nexus/internal/mcpconfig"
 	"nexus/internal/planner"
 )
 
@@ -291,5 +292,47 @@ func TestUpdateProjectAction(t *testing.T) {
 	})
 	if tooLong.OK {
 		t.Fatal("esperaba error para una descripción demasiado larga")
+	}
+}
+
+type fakeMCP struct {
+	upserted mcpconfig.Config
+	removed  string
+}
+
+func (f *fakeMCP) ListGlobal() ([]mcpconfig.Config, error) { return nil, nil }
+func (f *fakeMCP) UpsertGlobal(cfg mcpconfig.Config) error {
+	f.upserted = cfg
+	return nil
+}
+func (f *fakeMCP) RemoveGlobal(name string) error {
+	f.removed = name
+	return nil
+}
+
+func TestMCPActionsAreGlobal(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer store.Close()
+	svc := New(store, nil, &fakeRunner{}, nil)
+	fake := &fakeMCP{}
+	svc.SetMCPManager(fake)
+	enabled := true
+	result := svc.executeMCP(ctx, action{
+		Action: "mcp_upsert", Name: "gitlab", MCPType: "remote",
+		URL: "https://example.com/mcp", Headers: map[string]string{"Authorization": "Bearer x"}, Enabled: &enabled,
+	})
+	if !result.OK || fake.upserted.Name != "gitlab" || fake.upserted.URL == "" {
+		t.Fatalf("result=%+v cfg=%+v", result, fake.upserted)
+	}
+
+	// The global action path must not demand a project_id for MCP actions.
+	raw := `<nexus-action>{"action":"mcp_remove","name":"gitlab"}</nexus-action>`
+	results := svc.runGlobalActions(ctx, raw)
+	if len(results) != 1 || !results[0].OK || fake.removed != "gitlab" {
+		t.Fatalf("results=%+v removed=%q", results, fake.removed)
 	}
 }

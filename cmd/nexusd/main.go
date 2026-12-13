@@ -17,6 +17,7 @@ import (
 	"nexus/internal/api"
 	"nexus/internal/assistant"
 	"nexus/internal/config"
+	"nexus/internal/mcpconfig"
 	"nexus/internal/opencode"
 	"nexus/internal/permissions"
 	"nexus/internal/planner"
@@ -81,7 +82,9 @@ func main() {
 		}
 	}()
 	presenceTracker := presence.New()
+	mcpStore := mcpconfig.NewGlobal()
 	assistantSvc := assistant.New(store, oc.Client(), run, logger)
+	assistantSvc.SetMCPManager(mcpStore)
 	telegramBot := telegram.New(store, assistantSvc, run, logger)
 	telegramBot.SetPresence(presenceTracker)
 	telegramBot.SetPermissioner(permissions.New(store, oc.Client()))
@@ -100,6 +103,7 @@ func main() {
 		Store:     store,
 		Presence:  presenceTracker,
 		Resolver:  telegramBot,
+		MCP:       mcpStore,
 		Runner:    run,
 		Assistant: assistantSvc,
 		Vault:     secVault,
