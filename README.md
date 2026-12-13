@@ -10,6 +10,8 @@ muestra.
 
 - Proyectos por carpeta, con edición de nombre, ruta y brief desde la UI
   (máximo 2.000 caracteres; se envía como contexto acotado en cada paso).
+- Al crear un proyecto, análisis local de la carpeta para autocompletar el
+  brief (stack, subproyectos y comandos; sin modelo ni secretos).
 - Planner con estado, prioridad, vencimiento y plan asociado.
 - Planes con etapas y pasos.
 - Modelo y esfuerzo (variants de opencode) por plan y por paso, elegidos del

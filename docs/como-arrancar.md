@@ -274,6 +274,19 @@ remoto, ZeroTier o una VPN es preferible a abrir el router.
 2. Elegí una carpeta que opencode ya conozca o escribí una ruta existente.
 3. Guardar.
 
+### Analizar carpeta al crear un proyecto
+
+En **Nuevo proyecto**, después de elegir o escribir la carpeta:
+
+- **Analizar carpeta** lee solo archivos conocidos (`README`, `AGENTS.md`,
+  `go.mod`, `package.json`, `composer.json`, `pubspec.yaml`, `Makefile`,
+  `Dockerfile`, etc.), detecta stack, estructura, subproyectos y comandos.
+- Si elegís una carpeta de la lista de opencode, el análisis corre solo.
+- No usa el modelo ni gasta tokens, y no toca `.env`, secretos ni archivos
+  arbitrarios.
+- Devuelve un brief de hasta 2.000 caracteres que podés editar antes de crear
+  el proyecto.
+
 ### Editar proyecto
 
 En la cabecera del proyecto, **Editar** abre un formulario para cambiar nombre,

@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"nexus/internal/analyzer"
 	"nexus/internal/assistant"
 	"nexus/internal/opencode"
 	"nexus/internal/planner"
@@ -113,6 +114,7 @@ func New(d Deps) *Server {
 	mux.HandleFunc("GET /api/assistant/settings", s.assistantSettings)
 	mux.HandleFunc("PUT /api/assistant/settings", s.updateAssistantSettings)
 	mux.HandleFunc("GET /api/projects", s.listProjects)
+	mux.HandleFunc("POST /api/projects/analyze", s.analyzeProjectPath)
 	mux.HandleFunc("POST /api/projects", s.createProject)
 	mux.HandleFunc("GET /api/projects/{id}", s.getProject)
 	mux.HandleFunc("PATCH /api/projects/{id}", s.updateProject)
@@ -653,6 +655,21 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
 		items = []planner.Project{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": items})
+}
+
+func (s *Server) analyzeProjectPath(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Path string `json:"path"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	brief, err := analyzer.Analyze(in.Path)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "no se pudo analizar la carpeta", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, brief)
 }
 
 func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
