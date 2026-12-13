@@ -176,6 +176,13 @@ CREATE TABLE IF NOT EXISTS triggers (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_triggers_project ON triggers(project_id, enabled);
+CREATE TABLE IF NOT EXISTS tool_policies (
+  project_id TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL,
+  effect TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(project_id, action)
+);
 CREATE TABLE IF NOT EXISTS project_telegram (
   project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
   enabled INTEGER NOT NULL DEFAULT 1,
@@ -391,6 +398,7 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM tool_policies WHERE project_id=?`, id)
 	return nil
 }
 
@@ -1814,6 +1822,46 @@ func (s *Store) DeleteTelegramChannel(ctx context.Context, id string) error {
 }
 
 // ---- project Telegram alerts ----
+
+func (s *Store) SetToolPolicy(ctx context.Context, projectID, action, effect string) error {
+	action = strings.TrimSpace(action)
+	effect = strings.TrimSpace(effect)
+	if action == "" || (effect != "allow" && effect != "deny") {
+		return fmt.Errorf("política de tool inválida")
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO tool_policies(project_id,action,effect,updated_at) VALUES(?,?,?,?)
+		ON CONFLICT(project_id,action) DO UPDATE SET effect=excluded.effect, updated_at=excluded.updated_at`,
+		projectID, action, effect, stamp(now()))
+	return err
+}
+
+func (s *Store) ToolPolicies(ctx context.Context, projectID string) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT action,effect FROM tool_policies WHERE project_id=?`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var action, effect string
+		if err := rows.Scan(&action, &effect); err != nil {
+			return nil, err
+		}
+		out[action] = effect
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DeleteToolPolicy(ctx context.Context, projectID, action string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM tool_policies WHERE project_id=? AND action=?`, projectID, strings.TrimSpace(action))
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
 
 func (s *Store) ProjectTelegram(ctx context.Context, projectID string) (ProjectTelegram, error) {
 	settings := ProjectTelegram{

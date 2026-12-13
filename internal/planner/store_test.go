@@ -227,3 +227,39 @@ func TestCreateRunUsesTaskTitle(t *testing.T) {
 		t.Fatalf("title = %q", run.Title)
 	}
 }
+
+func TestToolPolicies(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer store.Close()
+	if err := store.SetToolPolicy(ctx, "project-1", "shell", "allow"); err != nil {
+		t.Fatalf("set: %v", err)
+	}
+	if err := store.SetToolPolicy(ctx, "project-1", "edit", "allow"); err != nil {
+		t.Fatalf("set: %v", err)
+	}
+	policies, err := store.ToolPolicies(ctx, "project-1")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if policies["shell"] != "allow" || policies["edit"] != "allow" {
+		t.Fatalf("policies = %+v", policies)
+	}
+	if err := store.SetToolPolicy(ctx, "project-1", "edit", "deny"); err != nil {
+		t.Fatalf("set deny: %v", err)
+	}
+	policies, _ = store.ToolPolicies(ctx, "project-1")
+	if policies["edit"] != "deny" {
+		t.Fatalf("edit policy = %q", policies["edit"])
+	}
+	if err := store.DeleteToolPolicy(ctx, "project-1", "edit"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	policies, _ = store.ToolPolicies(ctx, "project-1")
+	if _, ok := policies["edit"]; ok {
+		t.Fatal("edit policy no se borró")
+	}
+}

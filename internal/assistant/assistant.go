@@ -157,27 +157,29 @@ func (s *Service) notify(text string) {
 }
 
 type action struct {
-	Action       string            `json:"action"`
-	ProjectID    string            `json:"project_id"`
-	Title        string            `json:"title"`
-	Description  string            `json:"description"`
-	Status       string            `json:"status"`
-	Priority     int               `json:"priority"`
-	PlanID       string            `json:"plan_id"`
-	TaskID       string            `json:"task_id"`
-	RunID        string            `json:"run_id"`
-	StepID       string            `json:"step_id"`
-	MCPType      string            `json:"mcp_type"`
-	URL          string            `json:"url"`
-	Command      []string          `json:"command"`
-	Environment  map[string]string `json:"environment"`
-	Headers      map[string]string `json:"headers"`
-	Enabled      *bool             `json:"enabled"`
-	Name         string            `json:"name"`
-	Model        string            `json:"model"`
-	Effort       string            `json:"effort"`
-	Instructions string            `json:"instructions"`
-	Steps        []planner.Step    `json:"steps"`
+	Action          string            `json:"action"`
+	ProjectID       string            `json:"project_id"`
+	Title           string            `json:"title"`
+	Description     string            `json:"description"`
+	Status          string            `json:"status"`
+	Priority        int               `json:"priority"`
+	PlanID          string            `json:"plan_id"`
+	TaskID          string            `json:"task_id"`
+	RunID           string            `json:"run_id"`
+	StepID          string            `json:"step_id"`
+	MCPType         string            `json:"mcp_type"`
+	URL             string            `json:"url"`
+	Command         []string          `json:"command"`
+	Environment     map[string]string `json:"environment"`
+	Headers         map[string]string `json:"headers"`
+	Enabled         *bool             `json:"enabled"`
+	Name            string            `json:"name"`
+	PlanName        string            `json:"plan_name"`
+	PlanDescription string            `json:"plan_description"`
+	Model           string            `json:"model"`
+	Effort          string            `json:"effort"`
+	Instructions    string            `json:"instructions"`
+	Steps           []planner.Step    `json:"steps"`
 }
 
 type ActionResult struct {
@@ -258,7 +260,8 @@ func (s *Service) ensureSession(ctx context.Context, project planner.Project) (s
 		}
 	}
 	model, effort := s.assistantModel(ctx)
-	session, err := s.client.CreateSession(ctx, "Nexus + opencode · "+project.Name, project.Path, model, effort)
+	policies, _ := s.store.ToolPolicies(ctx, project.ID)
+	session, err := s.client.CreateSession(ctx, "Nexus + opencode · "+project.Name, project.Path, model, effort, policies)
 	if err != nil {
 		return "", err
 	}
@@ -294,7 +297,8 @@ func (s *Service) prompt(ctx context.Context, project planner.Project, text stri
 	b.WriteString("\n\nAcciones disponibles. Para ejecutar una, incluí un bloque EXACTO:\n")
 	b.WriteString(`<nexus-action>{"action":"create_task","title":"...","description":"...","status":"todo","priority":1,"plan_id":""}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"run_task","task_id":"..."}</nexus-action>` + "\n")
-	b.WriteString(`<nexus-action>{"action":"create_plan","name":"...","description":"...","model":"provider/model","effort":"high","steps":[{"stage":"...","title":"...","prompt":"...","model":"","effort":"","skills":[],"approval":false}]}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"create_objective","title":"objetivo","description":"detalle/criterios","priority":1,"plan_name":"enfoque","plan_description":"estrategia/criterios","steps":[{"stage":"...","title":"...","prompt":"...","model":"","effort":"","skills":[],"approval":false}]}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"create_plan","name":"...","description":"estrategia/criterios","task_id":"","model":"provider/model","effort":"high","steps":[{"stage":"...","title":"...","prompt":"...","model":"","effort":"","skills":[],"approval":false}]}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"update_plan","plan_id":"...","name":"...","description":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"run_plan","plan_id":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"retry_run","project_id":"...","run_id":"...","step_id":""}</nexus-action>` + "\n")
@@ -308,7 +312,8 @@ func (s *Service) prompt(ctx context.Context, project planner.Project, text stri
 	b.WriteString(`<nexus-action>{"action":"mcp_remove","name":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"create_skill","name":"...","description":"...","instructions":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"update_skill","name":"...","description":"...","instructions":"..."}</nexus-action>` + "\n\n")
-	b.WriteString("Reglas: create_plan usa el proyecto actual. Los pasos deben ser instrucciones concretas. ")
+	b.WriteString("Reglas: tarea = objetivo; plan = cómo lograrlo con pasos concretos. create_objective crea ambos y los vincula. create_plan usa el proyecto actual; si recibe task_id, vincula esa tarea. ")
+	b.WriteString("Los pasos deben ser instrucciones concretas. ")
 	b.WriteString("Si un paso es un gate de aprobación humana, poné \"approval\": true. ")
 	b.WriteString("Si el usuario pide algo que no podés hacer con esas acciones, explicá qué falta. ")
 	b.WriteString("Después de las acciones, agregá una respuesta breve para la persona.\n\n")
@@ -505,6 +510,46 @@ func (s *Service) execute(ctx context.Context, project planner.Project, a action
 		}
 		return ActionResult{Type: a.Action, OK: true, Detail: label, RunID: strings.TrimSpace(a.RunID)}
 
+	case "create_objective":
+		title := strings.TrimSpace(a.Title)
+		if title == "" {
+			return ActionResult{Type: a.Action, OK: false, Detail: "falta title (el objetivo)"}
+		}
+		steps := cleanSteps(a.Steps)
+		if len(steps) == 0 {
+			task, err := s.store.CreateTask(ctx, planner.Task{
+				ProjectID: project.ID, Title: title, Description: strings.TrimSpace(a.Description),
+				Status: planner.TaskTodo, Priority: a.Priority,
+			})
+			if err != nil {
+				return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+			}
+			return ActionResult{Type: a.Action, OK: true, Detail: "Tarea creada (sin plan): " + task.Title, TaskID: task.ID}
+		}
+		if err := validateDirs(project.Path, steps); err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		planName := strings.TrimSpace(a.PlanName)
+		if planName == "" {
+			planName = "Plan · " + title
+		}
+		plan, err := s.store.CreatePlan(ctx, planner.Plan{
+			ProjectID: project.ID, Name: planName, Description: strings.TrimSpace(a.PlanDescription),
+			Model: strings.TrimSpace(a.Model), Effort: strings.TrimSpace(a.Effort), Enabled: true, Steps: steps,
+		})
+		if err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		task, err := s.store.CreateTask(ctx, planner.Task{
+			ProjectID: project.ID, Title: title, Description: strings.TrimSpace(a.Description),
+			Status: planner.TaskTodo, Priority: a.Priority, PlanID: &plan.ID, Mode: planner.TaskModePlan,
+		})
+		if err != nil {
+			_ = s.store.DeletePlan(ctx, plan.ID)
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		return ActionResult{Type: a.Action, OK: true, Detail: fmt.Sprintf("Objetivo creado: %s · plan: %s", task.Title, plan.Name), TaskID: task.ID, PlanID: plan.ID}
+
 	case "create_plan":
 		name := strings.TrimSpace(a.Name)
 		if name == "" {
@@ -522,7 +567,17 @@ func (s *Service) execute(ctx context.Context, project planner.Project, a action
 		if err != nil {
 			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
 		}
-		return ActionResult{Type: a.Action, OK: true, Detail: fmt.Sprintf("Plan creado: %s (%d pasos)", plan.Name, len(plan.Steps)), PlanID: plan.ID}
+		taskID := strings.TrimSpace(a.TaskID)
+		if taskID != "" {
+			task, terr := s.store.GetTask(ctx, taskID)
+			if terr != nil || task.ProjectID != project.ID {
+				return ActionResult{Type: a.Action, OK: false, Detail: "plan creado, pero la tarea no pertenece a este proyecto; vinculala desde la UI"}
+			}
+			task.PlanID = &plan.ID
+			task.Mode = planner.TaskModePlan
+			_, _ = s.store.UpdateTask(ctx, task)
+		}
+		return ActionResult{Type: a.Action, OK: true, Detail: fmt.Sprintf("Plan creado: %s (%d pasos)", plan.Name, len(plan.Steps)), PlanID: plan.ID, TaskID: taskID}
 
 	case "update_plan":
 		plan, err := s.store.GetPlan(ctx, a.PlanID)
@@ -774,7 +829,9 @@ func (s *Service) systemContext(ctx context.Context) string {
 	return fmt.Sprintf(`Contexto de Nexus y de la máquina:
 - Nexus Planner v%s: proyectos, tareas, planes por etapas/pasos, runs, modelos/efforts de opencode, skills, secretos cifrados, tareas recurrentes/directas, aprobaciones, análisis por run y Telegram.
 - Identidad: sos Nexus + opencode a la vez. Nexus ordena, guarda y aprueba; opencode ejecuta con tools. Podés usar ambos en el mismo turno.
-- Acciones que podés emitir: update_project, update_task, create_task, run_task, create_plan, update_plan, run_plan, retry_run, cancel_run, approve_step, reject_step, create_skill, update_skill, mcp_upsert, mcp_remove.
+- Modelo mental: **Tarea = objetivo** (qué hay que lograr y criterios de aceptación). **Plan = guía** (cómo lograrlo, con pasos concretos). No pongas el objetivo como descripción del plan ni el cómo como descripción de la tarea.
+- Si piden un resultado, creá/actualizá una tarea. Si piden una secuencia, creá un plan. Si piden ambos, usá create_objective (crea tarea + plan vinculados). Para vincular un plan a una tarea existente, usá create_plan con task_id.
+- Acciones que podés emitir: update_project, update_task, create_task, create_objective, run_task, create_plan, update_plan, run_plan, retry_run, cancel_run, approve_step, reject_step, create_skill, update_skill, mcp_upsert, mcp_remove.
 - Antes de create_skill, buscá el catálogo global y del proyecto, y usá la skill find-skills si está disponible. Si ya existe, no la dupliques: usá update_skill.
 - Los MCP son globales: mcp_upsert/mcp_remove editan la config global de opencode. No muestres tokens, headers ni valores de environment.
 - Flujo MCP: si piden agregar/editar un MCP, preguntá nombre, si es local o remoto, command o URL, environment/headers y si queda activo. Revisá la config actual para no duplicar. Después usá mcp_upsert.
@@ -947,7 +1004,8 @@ func (s *Service) ensureRunSession(ctx context.Context, run planner.Run, project
 		}
 	}
 	model, effort := s.assistantModel(ctx)
-	session, err := s.client.CreateSession(ctx, "Análisis · "+run.Title, project.Path, model, effort)
+	policies, _ := s.store.ToolPolicies(ctx, project.ID)
+	session, err := s.client.CreateSession(ctx, "Análisis · "+run.Title, project.Path, model, effort, policies)
 	if err != nil {
 		return "", err
 	}
@@ -1143,7 +1201,8 @@ func (s *Service) ensureGlobalSession(ctx context.Context) (string, error) {
 		home, _ = os.Getwd()
 	}
 	model, effort := s.assistantModel(ctx)
-	session, err := s.client.CreateSession(ctx, "Nexus + opencode", home, model, effort)
+	policies, _ := s.store.ToolPolicies(ctx, "")
+	session, err := s.client.CreateSession(ctx, "Nexus + opencode", home, model, effort, policies)
 	if err != nil {
 		return "", err
 	}
@@ -1176,7 +1235,8 @@ func globalPromptText(system, global string, page *PageContext, text string) str
 	b.WriteString("\n\nAcciones (siempre con project_id cuando corresponda):\n")
 	b.WriteString(`<nexus-action>{"action":"create_task","project_id":"...","title":"...","description":"...","status":"todo","priority":1,"plan_id":""}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"run_task","project_id":"...","task_id":"..."}</nexus-action>` + "\n")
-	b.WriteString(`<nexus-action>{"action":"create_plan","project_id":"...","name":"...","description":"...","model":"provider/model","effort":"high","steps":[{"stage":"...","title":"...","prompt":"...","model":"","effort":"","skills":[],"approval":false}]}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"create_objective","project_id":"...","title":"objetivo","description":"detalle/criterios","priority":1,"plan_name":"enfoque","plan_description":"estrategia/criterios","steps":[{"stage":"...","title":"...","prompt":"...","model":"","effort":"","skills":[],"approval":false}]}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"create_plan","project_id":"...","name":"...","description":"estrategia/criterios","task_id":"","model":"provider/model","effort":"high","steps":[{"stage":"...","title":"...","prompt":"...","model":"","effort":"","skills":[],"approval":false}]}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"update_plan","project_id":"...","plan_id":"...","name":"...","description":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"run_plan","project_id":"...","plan_id":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"retry_run","project_id":"...","run_id":"...","step_id":""}</nexus-action>` + "\n")
@@ -1190,6 +1250,7 @@ func globalPromptText(system, global string, page *PageContext, text string) str
 	b.WriteString(`<nexus-action>{"action":"mcp_remove","name":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"create_skill","project_id":"...","name":"...","description":"...","instructions":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"update_skill","project_id":"...","name":"...","description":"...","instructions":"..."}</nexus-action>` + "\n")
+	b.WriteString("Tarea = objetivo; plan = guía de pasos. Si piden ambos, usá create_objective; si ya existe la tarea, create_plan con task_id.\n")
 	b.WriteString("Si un paso es un gate de aprobación humana, poné \"approval\": true.\n")
 	b.WriteString("\nMensaje de la persona:\n" + text)
 	return b.String()

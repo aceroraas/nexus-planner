@@ -20,7 +20,7 @@ type fakeOC struct {
 	last     map[string]string
 }
 
-func (f *fakeOC) CreateSession(_ context.Context, title, directory, model, effort string) (opencode.Session, error) {
+func (f *fakeOC) CreateSession(_ context.Context, title, directory, model, effort string, _ map[string]string) (opencode.Session, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.seq++
@@ -125,7 +125,7 @@ func TestValidateSecretName(t *testing.T) {
 }
 
 func TestComposePromptIncludesTaskDetail(t *testing.T) {
-	plan := planner.Plan{Name: "Fix bugs UI"}
+	plan := planner.Plan{Name: "Fix bugs UI", Description: "revisar cada pantalla y corregir"}
 	project := planner.Project{Name: "nexus", Path: "/tmp/nexus", Description: "ERP con variantes por cliente"}
 	step := planner.RunStep{Title: "Paso", Prompt: "arreglar la UI"}
 	task := &planner.Task{
@@ -136,10 +136,12 @@ func TestComposePromptIncludesTaskDetail(t *testing.T) {
 	for _, want := range []string{
 		"Contexto del proyecto",
 		"ERP con variantes por cliente",
-		"Tarea solicitada: Conector de progreso",
-		"Detalle de la tarea (manda sobre el plan genérico)",
+		"Plan (guía de pasos): Fix bugs UI",
+		"Estrategia del plan (el cómo; no es el objetivo): revisar cada pantalla",
+		"Objetivo de la tarea: Conector de progreso",
+		"Detalle y criterios de aceptación del objetivo (mandan sobre la guía genérica)",
 		"la línea entre pasos tacha el icono",
-		"priorizá el detalle de la tarea",
+		"priorizá el objetivo",
 		"Alcance: ejecutá solo este paso",
 	} {
 		if !strings.Contains(got, want) {

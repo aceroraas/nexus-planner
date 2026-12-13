@@ -52,6 +52,9 @@ func (s *Service) ReplyPermission(ctx context.Context, runID, requestID, decisio
 	}
 	for _, item := range items {
 		if item.ID == requestID && sessions[item.SessionID] {
+			if decision == "always" {
+				_ = s.store.SetToolPolicy(ctx, project.ID, item.Action, "allow")
+			}
 			return s.oc.ReplyPermission(ctx, item.SessionID, item.ID, decision, "")
 		}
 	}

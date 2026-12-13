@@ -471,20 +471,28 @@ type Permission struct {
 	Effect   string `json:"effect"`
 }
 
-func (c *Client) CreateSession(ctx context.Context, title, directory, model, effort string) (Session, error) {
+func (c *Client) CreateSession(ctx context.Context, title, directory, model, effort string, policies map[string]string) (Session, error) {
+	permissions := []Permission{}
+	known := map[string]bool{}
+	for _, action := range []string{"bash", "shell", "edit", "write", "webfetch"} {
+		effect := "ask"
+		if policies[action] == "allow" {
+			effect = "allow"
+		}
+		permissions = append(permissions, Permission{Action: action, Resource: "*", Effect: effect})
+		known[action] = true
+	}
+	for action, effect := range policies {
+		if known[action] || effect != "allow" {
+			continue
+		}
+		permissions = append(permissions, Permission{Action: action, Resource: "*", Effect: "allow"})
+	}
 	body := createSession{
 		Title:    title,
 		Location: &Location{Directory: directory},
-		// Dangerous tools ask the human; Nexus bridges the request. Reads and
-		// planning stay frictionless. Opencode still applies its own agent rules
-		// on top of this.
-		Permissions: []Permission{
-			{Action: "bash", Resource: "*", Effect: "ask"},
-			{Action: "shell", Resource: "*", Effect: "ask"},
-			{Action: "edit", Resource: "*", Effect: "ask"},
-			{Action: "write", Resource: "*", Effect: "ask"},
-			{Action: "webfetch", Resource: "*", Effect: "ask"},
-		},
+		// Dangerous tools ask the human; a saved project policy can allow them.
+		Permissions: permissions,
 	}
 	if strings.TrimSpace(model) != "" {
 		provider, id, ok := strings.Cut(strings.TrimSpace(model), "/")

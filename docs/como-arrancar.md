@@ -306,7 +306,7 @@ El asistente también puede actualizarlo con la acción `update_project`.
 ### Crear un plan
 
 1. Abrí el proyecto → **Planes** → **Plan**.
-2. Poné nombre y objetivo.
+2. Poné el nombre y la estrategia/criterios del plan. El objetivo va en la tarea.
 3. Agregá pasos.
 4. En cada paso:
    - etapa
@@ -331,6 +331,11 @@ En el run aparece **Permisos de opencode**:
 - Permitir una vez
 - Permitir siempre
 - Rechazar
+
+**Permitir siempre** guarda una política del proyecto para esa tool. Se aplica
+a los pasos siguientes, a runs nuevos y a las sesiones del asistente del
+proyecto, así no volvés a responder lo mismo en cada paso. En
+**Proyecto → Permisos** podés ver las políticas guardadas y revocarlas.
 
 El run queda esperando hasta que decidas. Si el proyecto tiene alertas de
 Telegram activas, también llega un mensaje con **botones**:
@@ -537,6 +542,17 @@ Implementado:
 
 Pendiente: cron, polling, llamada API y eventos.
 
+### Tarea = objetivo; plan = guía
+
+- **Tarea**: el objetivo. Qué hay que lograr y cuáles son los criterios de
+  aceptación.
+- **Plan**: la guía. Cómo lograrlo, con pasos concretos y verificables.
+
+No cargues el objetivo como descripción del plan ni el procedimiento como
+descripción de la tarea. Si pedís ambos al asistente, usa `create_objective` y
+los vincula. Si la tarea ya existe, `create_plan` con `task_id` crea la guía y
+la asocia.
+
 ### Tareas con plan y detalle
 
 Cuando una tarea tiene plan, el run usa los pasos del plan como procedimiento,
@@ -549,9 +565,9 @@ Cadena de contexto que recibe cada paso:
 
 - **Proyecto**: nombre, ruta y brief (máximo 2.000 caracteres). Se incluye
   siempre, con la orden de no explorar todo el proyecto.
-- **Plan**: nombre y objetivo. Se incluye siempre.
-- **Tarea**: título y detalle. Se incluye cuando el run nace de esa tarea; el
-  detalle manda sobre el plan genérico.
+- **Plan**: nombre y estrategia/criterios (el cómo). Se incluye siempre.
+- **Tarea**: objetivo, título y detalle. Se incluye cuando el run nace de esa
+  tarea; el detalle manda sobre el plan genérico.
 - **Run directo del plan**: no hay tarea, así que solo recibe proyecto y plan.
 
 El asistente ve proyectos, planes, tareas y runs con sus descripciones. Una

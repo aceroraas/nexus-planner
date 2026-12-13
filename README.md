@@ -13,7 +13,7 @@ muestra.
 - Al crear un proyecto, análisis local de la carpeta para autocompletar el
   brief (stack, subproyectos y comandos; sin modelo ni secretos).
 - Planner con estado, prioridad, vencimiento y plan asociado.
-- Planes con etapas y pasos.
+- Planes con etapas y pasos: la tarea es el objetivo; el plan es la guía.
 - Modelo y esfuerzo (variants de opencode) por plan y por paso, elegidos del
   catálogo real del servidor de opencode.
 - Skills de opencode por paso, con buscador sobre el catálogo.
@@ -197,9 +197,11 @@ siguen como respaldo).
 Cada proyecto tiene **Alertas**: activa/desactiva avisos, elige un chat/grupo
 propio o el chat global, y qué eventos avisar (éxito, fallo, aprobación, avance
 de cada paso). Los permisos tool-level de opencode se responden con
-botones **Permitir una vez**, **Permitir siempre** y **Rechazar**. Los comandos
-`/permitir ...` quedan como respaldo. Si decidís desde la UI, el mensaje de
-Telegram se edita y muestra la decisión, sin botones.
+botones **Permitir una vez**, **Permitir siempre** y **Rechazar**. **Permitir
+siempre** queda guardado por proyecto y se aplica a los próximos pasos, runs y
+sesiones del asistente; se ve y se revoca en **Proyecto → Permisos**. Los
+comandos `/permitir ...` quedan como respaldo. Si decidís desde la UI, el
+mensaje de Telegram se edita y muestra la decisión, sin botones.
 
 Los tokens se guardan en la SQLite local. Es un daemon de confianza; no expongas
 la base ni el puerto a Internet sin auth.
@@ -207,7 +209,8 @@ la base ni el puerto a Internet sin auth.
 ## Seguridad
 
 - Basic Auth protege todo el daemon cuando `NEXUS_AUTH_PASSWORD` está definido.
-- Las sesiones piden permiso para `shell`, `edit`, `write` y `webfetch`.
+- Las sesiones piden permiso para `shell`, `edit`, `write` y `webfetch`, salvo
+  que el proyecto tenga una política de **Permitir siempre** para esa tool.
 - `opencode` queda en loopback.
 - Los secretos se cifran con AES-256-GCM.
 - Los nombres se validan como `NEXUS_GLOBAL_X` o `NEXUS_X` (solo A-Z, 0-9 y

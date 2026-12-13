@@ -62,11 +62,15 @@ func TestReplyPermissionMatchesRunSession(t *testing.T) {
 	defer srv.Close()
 
 	svc := New(store, opencode.NewClient(srv.URL, ""))
-	if err := svc.ReplyPermission(ctx, run.ID, "req-1", "once"); err != nil {
+	if err := svc.ReplyPermission(ctx, run.ID, "req-1", "always"); err != nil {
 		t.Fatalf("reply: %v", err)
 	}
 	if !replied {
 		t.Fatal("no se envió la respuesta de permiso a opencode")
+	}
+	policies, err := store.ToolPolicies(ctx, project.ID)
+	if err != nil || policies["shell"] != "allow" {
+		t.Fatalf("tool policy no persistida: %v %+v", err, policies)
 	}
 }
 

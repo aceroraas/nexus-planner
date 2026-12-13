@@ -389,3 +389,53 @@ vieja
 		t.Fatalf("skill no actualizada: %v %s", err, data)
 	}
 }
+
+func TestCreateObjectiveCreatesTaskAndLinkedPlan(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer store.Close()
+	project, _ := store.CreateProject(ctx, planner.Project{Name: "Demo", Path: t.TempDir()})
+	svc := New(store, nil, &fakeRunner{}, nil)
+	res := svc.execute(ctx, project, action{
+		Action: "create_objective", Title: "Conector de progreso", Description: "la línea tacha el icono",
+		PlanName: "Plan conector", PlanDescription: "cómo arreglar el conector", Priority: 2,
+		Steps: []planner.Step{{Title: "Paso uno", Prompt: "arreglar"}},
+	})
+	if !res.OK || res.TaskID == "" || res.PlanID == "" {
+		t.Fatalf("result = %+v", res)
+	}
+	task, err := store.GetTask(ctx, res.TaskID)
+	if err != nil || task.PlanID == nil || *task.PlanID != res.PlanID {
+		t.Fatalf("task = %+v err=%v", task, err)
+	}
+	plan, err := store.GetPlan(ctx, res.PlanID)
+	if err != nil || plan.Name != "Plan conector" || plan.Description != "cómo arreglar el conector" {
+		t.Fatalf("plan = %+v err=%v", plan, err)
+	}
+}
+
+func TestCreatePlanLinksExistingTask(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer store.Close()
+	project, _ := store.CreateProject(ctx, planner.Project{Name: "Demo", Path: t.TempDir()})
+	task, _ := store.CreateTask(ctx, planner.Task{ProjectID: project.ID, Title: "Objetivo", Status: planner.TaskTodo})
+	svc := New(store, nil, &fakeRunner{}, nil)
+	res := svc.execute(ctx, project, action{
+		Action: "create_plan", Name: "Cómo", Description: "guía", TaskID: task.ID,
+		Steps: []planner.Step{{Title: "Paso", Prompt: "hacer"}},
+	})
+	if !res.OK || res.PlanID == "" {
+		t.Fatalf("result = %+v", res)
+	}
+	linked, _ := store.GetTask(ctx, task.ID)
+	if linked.PlanID == nil || *linked.PlanID != res.PlanID {
+		t.Fatalf("task no vinculada: %+v", linked)
+	}
+}

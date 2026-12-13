@@ -80,6 +80,8 @@ func New(d Deps) *Server {
 	mux.HandleFunc("GET /api/opencode/mcp-config", s.listMCPConfigs)
 	mux.HandleFunc("PUT /api/opencode/mcp-config/{name}", s.saveMCPConfig)
 	mux.HandleFunc("DELETE /api/opencode/mcp-config/{name}", s.deleteMCPConfig)
+	mux.HandleFunc("GET /api/projects/{id}/tool-policies", s.listToolPolicies)
+	mux.HandleFunc("DELETE /api/projects/{id}/tool-policies/{action}", s.deleteToolPolicy)
 	mux.HandleFunc("GET /api/projects/{id}/telegram", s.getProjectTelegram)
 	mux.HandleFunc("PUT /api/projects/{id}/telegram", s.setProjectTelegram)
 	mux.HandleFunc("GET /api/projects/{id}/triggers", s.listTriggers)
@@ -196,6 +198,23 @@ func (s *Server) opencodePair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"url": s.oc.URL() + "/auth/connect/" + code})
+}
+
+func (s *Server) listToolPolicies(w http.ResponseWriter, r *http.Request) {
+	policies, err := s.store.ToolPolicies(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, policies)
+}
+
+func (s *Server) deleteToolPolicy(w http.ResponseWriter, r *http.Request) {
+	if err := s.store.DeleteToolPolicy(r.Context(), r.PathValue("id"), r.PathValue("action")); err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) getProjectTelegram(w http.ResponseWriter, r *http.Request) {
@@ -1859,6 +1878,9 @@ func (s *Server) replyRunPermission(w http.ResponseWriter, r *http.Request) {
 			if err := s.oc.Client().ReplyPermission(r.Context(), item.SessionID, item.ID, in.Decision, in.Message); err != nil {
 				s.fail(w, err)
 				return
+			}
+			if in.Decision == "always" {
+				_ = s.store.SetToolPolicy(r.Context(), project.ID, item.Action, "allow")
 			}
 			if s.resolver != nil {
 				go s.resolver.ResolvePermission(context.Background(), r.PathValue("id"), item.ID, in.Decision)

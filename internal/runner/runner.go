@@ -20,7 +20,7 @@ import (
 )
 
 type OpenCode interface {
-	CreateSession(ctx context.Context, title, directory, model, effort string) (opencode.Session, error)
+	CreateSession(ctx context.Context, title, directory, model, effort string, policies map[string]string) (opencode.Session, error)
 	Prompt(ctx context.Context, sessionID, text string, skills []string, files []opencode.PromptFile) error
 	Wait(ctx context.Context, sessionID string) error
 	Session(ctx context.Context, sessionID string) (opencode.Session, error)
@@ -289,8 +289,10 @@ func (r *Runner) execute(ctx context.Context, runID string) {
 		}
 
 		title := fmt.Sprintf("%s · %s", plan.Name, rs.Title)
+		// Reload per step: "permitir siempre" en un paso aplica a los siguientes.
+		policies, _ := r.store.ToolPolicies(ctx, plan.ProjectID)
 		callCtx, callCancel := context.WithTimeout(ctx, 2*time.Minute)
-		session, serr := r.oc.CreateSession(callCtx, title, dir, model, effort)
+		session, serr := r.oc.CreateSession(callCtx, title, dir, model, effort, policies)
 		callCancel()
 		if serr != nil {
 			r.failStep(rs, fmt.Errorf("crear sesión opencode: %w", serr))
@@ -562,18 +564,18 @@ func composePrompt(plan planner.Plan, project planner.Project, step planner.RunS
 		b.WriteString(truncateRunes(strings.TrimSpace(project.Description), planner.MaxProjectDescription))
 		b.WriteString("\n")
 	}
-	b.WriteString(fmt.Sprintf("Plan: %s\n", plan.Name))
+	b.WriteString(fmt.Sprintf("Plan (guía de pasos): %s\n", plan.Name))
 	if strings.TrimSpace(plan.Description) != "" {
-		b.WriteString("Objetivo del plan: " + plan.Description + "\n")
+		b.WriteString("Estrategia del plan (el cómo; no es el objetivo): " + plan.Description + "\n")
 	}
 	if task != nil {
-		b.WriteString("Tarea solicitada: " + task.Title + "\n")
+		b.WriteString("Objetivo de la tarea: " + task.Title + "\n")
 		if strings.TrimSpace(task.Description) != "" {
-			b.WriteString("Detalle de la tarea (manda sobre el plan genérico):\n")
+			b.WriteString("Detalle y criterios de aceptación del objetivo (mandan sobre la guía genérica):\n")
 			b.WriteString(truncate(strings.TrimSpace(task.Description), 8000))
 			b.WriteString("\n")
 		}
-		b.WriteString("Si el detalle de la tarea y el plan difieren, priorizá el detalle de la tarea y usá el plan como procedimiento.\n")
+		b.WriteString("Si el detalle del objetivo y el plan difieren, priorizá el objetivo y usá el plan como procedimiento.\n")
 	}
 	b.WriteString(fmt.Sprintf("Paso %d de %d", index+1, total))
 	if step.Stage != "" {
