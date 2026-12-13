@@ -97,13 +97,13 @@ Nunca debe haber dos `nexusd` sobre la misma base SQLite.
 El cliente no importa `internal/planner` ni `internal/runner`.
 
 ```text
-cmd/nexus-desktop/
+desktop/
   main.go                 arranque Mygo
-  app/                    estado y navegación
-  api/                    cliente HTTP tipado
-  views/                  pantallas nativas
-  components/             botones, tablas, pickers, estados
-  platform/               bandeja, notificaciones, diálogos, deep links
+  internal/app/           estado y primera pantalla
+  internal/nexusapi/      cliente HTTP tipado
+  views/                  pantallas nativas (siguiente paso)
+  components/             botones, tablas, pickers, estados (siguiente paso)
+  platform/               bandeja, notificaciones, diálogos, deep links (siguiente paso)
 ```
 
 ### Cliente HTTP
