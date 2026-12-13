@@ -274,6 +274,14 @@ remoto, ZeroTier o una VPN es preferible a abrir el router.
 2. Elegí una carpeta que opencode ya conozca o escribí una ruta existente.
 3. Guardar.
 
+### Editar proyecto
+
+En la cabecera del proyecto, **Editar** abre un formulario para cambiar nombre,
+carpeta y detalle. El detalle se muestra en la cabecera (con **Ver más** si es
+largo) y el asistente lo usa como contexto.
+
+El asistente también puede actualizarlo con la acción `update_project`.
+
 ### Crear un plan
 
 1. Abrí el proyecto → **Planes** → **Plan**.

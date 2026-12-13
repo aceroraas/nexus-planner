@@ -166,12 +166,13 @@ type action struct {
 }
 
 type ActionResult struct {
-	Type   string `json:"type"`
-	OK     bool   `json:"ok"`
-	Detail string `json:"detail"`
-	PlanID string `json:"plan_id,omitempty"`
-	RunID  string `json:"run_id,omitempty"`
-	TaskID string `json:"task_id,omitempty"`
+	Type      string `json:"type"`
+	OK        bool   `json:"ok"`
+	Detail    string `json:"detail"`
+	ProjectID string `json:"project_id,omitempty"`
+	PlanID    string `json:"plan_id,omitempty"`
+	RunID     string `json:"run_id,omitempty"`
+	TaskID    string `json:"task_id,omitempty"`
 }
 
 var (
@@ -279,6 +280,7 @@ func (s *Service) prompt(ctx context.Context, project planner.Project, text stri
 	b.WriteString(`<nexus-action>{"action":"cancel_run","project_id":"...","run_id":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"approve_step","project_id":"...","run_id":"...","step_id":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"reject_step","project_id":"...","run_id":"...","step_id":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"update_project","project_id":"...","name":"...","description":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"update_task","project_id":"...","task_id":"...","status":"done","priority":0,"title":"...","description":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"create_skill","name":"...","description":"...","instructions":"..."}</nexus-action>` + "\n\n")
 	b.WriteString("Reglas: create_plan usa el proyecto actual. Los pasos deben ser instrucciones concretas. ")
@@ -333,6 +335,27 @@ func (s *Service) execute(ctx context.Context, project planner.Project, a action
 			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
 		}
 		return ActionResult{Type: a.Action, OK: true, Detail: "Tarea creada: " + task.Title, TaskID: task.ID}
+
+	case "update_project":
+		projectID := strings.TrimSpace(a.ProjectID)
+		if projectID == "" {
+			projectID = project.ID
+		}
+		target, err := s.store.GetProject(ctx, projectID)
+		if err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		if name := strings.TrimSpace(a.Name); name != "" {
+			target.Name = name
+		}
+		if a.Description != "" {
+			target.Description = strings.TrimSpace(a.Description)
+		}
+		out, err := s.store.UpdateProject(ctx, target)
+		if err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		return ActionResult{Type: a.Action, OK: true, Detail: "Proyecto actualizado: " + out.Name, ProjectID: out.ID}
 
 	case "update_task":
 		task, err := s.store.GetTask(ctx, a.TaskID)
@@ -635,7 +658,7 @@ func (s *Service) systemContext(ctx context.Context) string {
 	}
 	return fmt.Sprintf(`Contexto de Nexus y de la máquina:
 - Nexus Planner v%s: proyectos, tareas, planes por etapas/pasos, runs, modelos/efforts de opencode, skills, secretos cifrados, tareas recurrentes/directas, aprobaciones, análisis por run y Telegram.
-- Acciones que podés emitir: update_task, create_task, run_task, create_plan, update_plan, run_plan, retry_run, cancel_run, approve_step, reject_step, create_skill. Usá <nexus-action> JSON.
+- Acciones que podés emitir: update_project, update_task, create_task, run_task, create_plan, update_plan, run_plan, retry_run, cancel_run, approve_step, reject_step, create_skill. Usá <nexus-action> JSON.
 - Para reactivar un run fallido usá retry_run con run_id y step_id del contexto; no crees un run nuevo desde el paso 1.
 - Si el plan no tiene modelo, actualizalo con update_plan usando el modelo del asistente antes de run_plan o retry_run.
 - opencode: %s · %s · %d proyectos conocidos · %s. Última versión publicada: %s. Documentación y capacidades: https://opencode.ai/docs/.
@@ -1038,6 +1061,7 @@ func globalPromptText(system, global string, page *PageContext, text string) str
 	b.WriteString(`<nexus-action>{"action":"cancel_run","project_id":"...","run_id":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"approve_step","project_id":"...","run_id":"...","step_id":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"reject_step","project_id":"...","run_id":"...","step_id":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"update_project","project_id":"...","name":"...","description":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"update_task","project_id":"...","task_id":"...","status":"done","priority":0,"title":"...","description":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"create_skill","project_id":"...","name":"...","description":"...","instructions":"..."}</nexus-action>` + "\n")
 	b.WriteString("Si un paso es un gate de aprobación humana, poné \"approval\": true.\n")

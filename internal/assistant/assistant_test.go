@@ -258,3 +258,31 @@ func TestGlobalContextIncludesFailedRunDetails(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateProjectAction(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer store.Close()
+	project, err := store.CreateProject(ctx, planner.Project{Name: "STRIX", Path: "/tmp/strix", Description: "viejo"})
+	if err != nil {
+		t.Fatalf("project: %v", err)
+	}
+	svc := New(store, nil, &fakeRunner{}, nil)
+	result := svc.execute(ctx, project, action{
+		Action: "update_project", ProjectID: project.ID,
+		Description: "STRIX — ERP empresarial con variantes por cliente.",
+	})
+	if !result.OK {
+		t.Fatalf("result = %+v", result)
+	}
+	updated, err := store.GetProject(ctx, project.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if !strings.Contains(updated.Description, "ERP empresarial") {
+		t.Fatalf("description = %q", updated.Description)
+	}
+}

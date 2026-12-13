@@ -8,7 +8,7 @@ muestra.
 
 ## Qué hace hoy
 
-- Proyectos por carpeta.
+- Proyectos por carpeta, con edición de nombre, ruta y detalle desde la UI.
 - Planner con estado, prioridad, vencimiento y plan asociado.
 - Planes con etapas y pasos.
 - Modelo y esfuerzo (variants de opencode) por plan y por paso, elegidos del
