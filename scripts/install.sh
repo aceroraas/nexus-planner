@@ -153,7 +153,7 @@ if [[ -z "$NEXUS_BIN" ]]; then
   if [[ -n "${NEXUS_BINARY_URL:-}" ]]; then
     url="$NEXUS_BINARY_URL"
   else
-    [[ -n "$REPO" ]] || die "no se pudo detectar el repositorio. Usá NEXUS_REPO=owner/repo o NEXUS_BINARY_URL=..."
+    [[ -n "$REPO" ]] || die "no se pudo detectar el repositorio. Usá NEXUS_REPO=aceroraas/nexus-planner o NEXUS_BINARY_URL=..."
     base="${NEXUS_BASE_URL:-https://github.com/$REPO/releases}"
     if [[ "$VERSION" == "latest" ]]; then
       url="$base/latest/download/$asset"

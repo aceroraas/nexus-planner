@@ -101,7 +101,7 @@ if (-not (Test-Path $SourceExe)) {
       } catch { }
     }
     if (-not $Repo) {
-      throw "No hay binario en el paquete y faltan Go/Node. Descargá el ZIP de releases o usá -Repo owner/repo."
+      throw "No hay binario en el paquete y faltan Go/Node. Descargá el ZIP de releases o usá -Repo aceroraas/nexus-planner."
     }
     $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "x64" }
     $asset = "nexus-planner-windows-$arch.zip"

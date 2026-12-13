@@ -8,7 +8,8 @@ por Telegram.
 
 ## Qué es
 
-Un daemon web (Go + SQLite + React) que orquesta sesiones de opencode.
+Un daemon local (Go + SQLite + API HTTP) que orquesta sesiones de opencode, con
+UI web React y un cliente desktop nativo (Mygo) en progreso.
 
 ```
 Proyecto (carpeta)
@@ -17,6 +18,8 @@ Proyecto (carpeta)
     Run → sesión opencode → tokens/costo/artefactos
   Trigger
   Inbox
+
+Cliente desktop (Mygo) ── HTTP local ──> daemon ──> opencode
 ```
 
 ## Qué no es
@@ -24,10 +27,11 @@ Proyecto (carpeta)
 - Otro runtime de agentes.
 - Otro motor de prompts/evaluación.
 - Un grafo libre de nodos.
-- Una app desktop.
+- Una app desktop que reemplace al daemon: el cliente desktop es una interfaz
+  nativa local sobre el mismo núcleo.
 - Un reemplazo de ClickUp: es el planner de lo que no vive en ClickUp.
 
-## Hecho (primer slice)
+## Hecho
 
 - [x] Proyectos por carpeta.
 - [x] Planner CRUD con estado, prioridad, vencimiento y plan.
@@ -47,7 +51,10 @@ Proyecto (carpeta)
 - [x] Secretos globales `NEXUS_GLOBAL_*` y de proyecto `NEXUS_*`, con fallback.
 - [x] Buscador/autocompletado de modelos en todos los selectores.
 - [x] Puente de permisos tool-level de opencode (shell/edit/write) en UI.
-- [x] MCP de opencode en página global; Engram detectado.
+- [x] Permisos tool-level con "Permitir siempre" persistido por proyecto y revocable desde la UI.
+- [x] Aprobaciones y permisos tool-level por Telegram con botones inline; si se decide desde la UI, el mensaje original se edita.
+- [x] MCP de opencode en página global, con estado, edición de la config global y acciones del asistente (`mcp_upsert` / `mcp_remove`).
+- [x] Skills global/proyecto con buscador, `find-skills`, creación/actualización asistida y control de duplicados.
 - [x] Alertas Telegram por proyecto (chat global o propio, éxito/fallo/aprobación).
 - [x] Automatizaciones de opencode visibles/controlables si la versión las soporta.
 - [x] Triggers Nexus intervalo + webhook.
@@ -59,23 +66,37 @@ Proyecto (carpeta)
 - [x] Secretos cifrados AES-256-GCM y archivos temporales por paso.
 - [x] Recuperación de runs interrumpidos al reiniciar.
 - [x] UI responsive y estado de opencode.
+- [x] Objetivo y plan: la tarea es el objetivo; el plan es el carril con criterios de aceptación. `create_objective` crea ambos y `create_plan` puede vincular una tarea con `task_id`.
+- [x] Acciones destructivas del asistente como handoff: no borra por chat; devuelve un link a la UI para confirmar.
+- [x] Open source: licencia Apache-2.0, archivo `LICENSE`, README público y repo `aceroraas/nexus-planner`.
+- [x] Cliente desktop: documentación de diseño, mapa de pantallas y esqueleto Mygo con cliente HTTP y tests.
+
+## En progreso
+
+- [ ] Cliente desktop nativo con Mygo. Estado actual: esqueleto, cliente HTTP,
+  tests de vista/API y documentación. Faltan P0: shell, navegación, folder
+  picker, Inicio, Proyecto, Plan, Run, Asistente, ajustes e instalador; después
+  bandeja, notificaciones, deep links y watcher de carpetas.
+- [ ] Vigilancia de carpetas por proyecto (P2).
+- [ ] Command palette, mini ventana de run always-on-top y terminal/logs (P2).
 
 ## Siguiente
 
 1. **Triggers restantes** — cron, polling, llamada API y eventos.
 2. **Apps propias de Nexus** — acciones directas sin pasar por opencode
    (observadores HTTP, ping, llamadas API).
-3. **Permisos en Telegram** — hoy el puente tool-level vive en la UI; falta
-   notificar y responder desde el bot.
-4. **Audio real** — el camino ya descarga y adjunta la nota; falta probarlo con
+3. **Audio real** — el camino ya descarga y adjunta la nota; falta probarlo con
    audios reales y modelos con capacidad de audio.
-5. **Dokploy** — como app/conector cuando se retome.
-6. **Engram explícito** — resumen por run y retro con aprobación.
-7. **Gmail/WhatsApp** — conectores inbound/outbound.
+4. **Dokploy** — como app/conector cuando se retome.
+5. **Engram explícito** — resumen por run y retro con aprobación.
+6. **Gmail/WhatsApp** — conectores inbound/outbound.
 
 ## Reglas
 
-- Un paso = una instrucción clara + carpeta + modelo.
+- Un paso = una instrucción clara + carpeta + modelo + esfuerzo + skills +
+  criterio de aceptación.
+- El objetivo y el plan pesan igual: la tarea define el qué y el éxito; el plan
+  define el carril, los pasos y sus criterios.
 - Nada de pasos sin timeout, presupuesto y stop.
 - El modelo no declara “hecho”: el paso deja salida y el humano o un check
   decide.
@@ -86,9 +107,11 @@ Proyecto (carpeta)
 
 ```bash
 go test -race ./...
+(cd desktop && GOTOOLCHAIN=go1.27.3 go test ./...)
 cd web && npm run build
 ```
 
-E2E manual: crear proyecto → plan de 2 pasos → ejecutar → ver track, sesiones y
-la sesión en vivo. Verificado el 2026-12-11: dos pasos completados y `NOTE.md`
-creado por opencode.
+Cliente desktop: build y tests de vista en Linux; la ventana GTK4 todavía no se
+probó en este entorno. E2E manual del núcleo: crear proyecto → plan de 2 pasos →
+ejecutar → ver track, sesiones y la sesión en vivo. Verificado el 2026-12-11:
+dos pasos completados y `NOTE.md` creado por opencode.
