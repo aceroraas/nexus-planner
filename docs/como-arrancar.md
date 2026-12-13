@@ -492,6 +492,32 @@ El asistente también puede administrarlos con las acciones `mcp_upsert` y
 `mcp_remove`, que editan la config global de opencode. No muestra tokens ni
 valores sensibles.
 
+En **MCP** también está **Agregar con IA**: abre el asistente con un pedido
+para que te pregunte nombre, tipo, comando/URL, environment/headers y si queda
+activo, revise los MCP existentes y recién ahí ejecute `mcp_upsert`.
+
+### Skills
+
+Página global **Skills**:
+
+- Elegí **Global** o un proyecto.
+- Buscá por nombre, descripción o path.
+- **Agregar con IA** y **Buscar con IA** abren el asistente flotante con el
+  pedido armado.
+
+El asistente:
+
+- consulta el catálogo de skills globales y del proyecto;
+- usa la skill **`find-skills`** cuando está disponible para buscar y evitar
+  duplicados;
+- si la skill existe en el proyecto, propone `update_skill`;
+- si no existe, la crea con `create_skill` en el proyecto correcto;
+- si existe solo en global, no la pisa desde el proyecto: avisa que se edite
+  desde opencode o se cree una variante.
+
+Las skills globales viven en `~/.config/opencode/skills`; las de proyecto en
+`<proyecto>/.opencode/skills`.
+
 ### Automations de opencode
 
 Proyecto → **Autom.**.

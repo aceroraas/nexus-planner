@@ -3,12 +3,17 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
+	"net/http"
+	"net/http/httptest"
+
 	"nexus/internal/mcpconfig"
+	"nexus/internal/opencode"
 	"nexus/internal/planner"
 )
 
@@ -334,5 +339,53 @@ func TestMCPActionsAreGlobal(t *testing.T) {
 	results := svc.runGlobalActions(ctx, raw)
 	if len(results) != 1 || !results[0].OK || fake.removed != "gitlab" {
 		t.Fatalf("results=%+v removed=%q", results, fake.removed)
+	}
+}
+
+func TestSkillActionsAvoidDuplicatesAndUpdate(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	project := planner.Project{ID: "p1", Name: "Demo", Path: root}
+	existing := filepath.Join(root, ".opencode", "skills", "duplicada")
+	if err := os.MkdirAll(existing, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := `---
+name: duplicada
+description: vieja
+---
+
+vieja
+`
+	if err := os.WriteFile(filepath.Join(existing, "SKILL.md"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/api/skill") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{
+				"name": "Duplicada", "description": "existente", "path": "/global/duplicada/SKILL.md",
+			}}})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	svc := New(store, opencode.NewClient(srv.URL, ""), &fakeRunner{}, nil)
+	res := svc.execute(ctx, project, action{Action: "create_skill", Name: "Duplicada", Description: "nueva", Instructions: "no"})
+	if res.OK {
+		t.Fatalf("create_skill duplicada = %+v", res)
+	}
+	res = svc.execute(ctx, project, action{Action: "update_skill", Name: "Duplicada", Description: "nueva", Instructions: "actualizada"})
+	if !res.OK {
+		t.Fatalf("update_skill = %+v", res)
+	}
+	data, err := os.ReadFile(filepath.Join(existing, "SKILL.md"))
+	if err != nil || !strings.Contains(string(data), "actualizada") {
+		t.Fatalf("skill no actualizada: %v %s", err, data)
 	}
 }

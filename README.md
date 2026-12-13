@@ -35,6 +35,8 @@ muestra.
 - Panel de opencode con versión, última release, changelog, actualización, UI, CLI y pairing.
 - MCP de opencode en una página global, con estado, edición de la config
   global y acciones del asistente (`mcp_upsert` / `mcp_remove`).
+- Skills en una página global con buscador, alcance global/proyecto y creación
+  o actualización asistida, usando `find-skills` para evitar duplicados.
 - Alertas Telegram por proyecto: activar/desactivar, chat propio o chat global, éxito/fallo/aprobación.
 - Automatizaciones de opencode visibles/controlables cuando la versión las expone.
 - Disparadores Nexus: intervalo y webhook por plan o tarea directa.

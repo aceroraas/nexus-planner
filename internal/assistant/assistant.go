@@ -271,10 +271,15 @@ func (s *Service) ensureSession(ctx context.Context, project planner.Project) (s
 func (s *Service) prompt(ctx context.Context, project planner.Project, text string) string {
 	plans, _ := s.store.ListPlans(ctx, project.ID)
 	tasks, _ := s.store.ListTasks(ctx, project.ID)
+	var skills []opencode.Skill
+	if s.client != nil {
+		skills, _ = s.client.Skills(ctx, project.Path)
+	}
 	contextJSON, _ := json.Marshal(map[string]any{
 		"project": map[string]string{"id": project.ID, "name": project.Name, "path": project.Path},
 		"plans":   plans,
 		"tasks":   tasks,
+		"skills":  skills,
 	})
 	var b strings.Builder
 	b.WriteString("Sos el asistente de Nexus Planner, un plano de control sobre opencode, y a la vez una sesión real de opencode en esta carpeta.\n")
@@ -301,7 +306,8 @@ func (s *Service) prompt(ctx context.Context, project planner.Project, text stri
 	b.WriteString(`<nexus-action>{"action":"mcp_upsert","name":"...","mcp_type":"local","command":["..."],"environment":{"KEY":"VALUE"},"enabled":true}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"mcp_upsert","name":"...","mcp_type":"remote","url":"https://...","headers":{"Authorization":"Bearer ..."},"enabled":true}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"mcp_remove","name":"..."}</nexus-action>` + "\n")
-	b.WriteString(`<nexus-action>{"action":"create_skill","name":"...","description":"...","instructions":"..."}</nexus-action>` + "\n\n")
+	b.WriteString(`<nexus-action>{"action":"create_skill","name":"...","description":"...","instructions":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"update_skill","name":"...","description":"...","instructions":"..."}</nexus-action>` + "\n\n")
 	b.WriteString("Reglas: create_plan usa el proyecto actual. Los pasos deben ser instrucciones concretas. ")
 	b.WriteString("Si un paso es un gate de aprobación humana, poné \"approval\": true. ")
 	b.WriteString("Si el usuario pide algo que no podés hacer con esas acciones, explicá qué falta. ")
@@ -554,12 +560,32 @@ func (s *Service) execute(ctx context.Context, project planner.Project, a action
 		s.runner.Start(context.Background(), run.ID)
 		return ActionResult{Type: a.Action, OK: true, Detail: "Run iniciado", PlanID: a.PlanID, RunID: run.ID}
 
-	case "create_skill":
+	case "create_skill", "update_skill":
 		name := strings.TrimSpace(a.Name)
 		if name == "" {
 			return ActionResult{Type: a.Action, OK: false, Detail: "falta name"}
 		}
 		slug := slugify(name)
+		if a.Action == "update_skill" {
+			existing := filepath.Join(project.Path, ".opencode", "skills", slug, "SKILL.md")
+			if _, err := os.Stat(existing); err != nil {
+				return ActionResult{Type: a.Action, OK: false, Detail: "la skill no existe en este proyecto; si es global, editala desde opencode o creá una variante con otro nombre"}
+			}
+		}
+		if a.Action == "create_skill" && s.client != nil {
+			seen := map[string]bool{}
+			for _, dir := range []string{"", project.Path} {
+				if list, err := s.client.Skills(ctx, dir); err == nil {
+					for _, skill := range list {
+						seen[slugify(skill.Name)] = true
+						seen[slugify(skill.ID)] = true
+					}
+				}
+			}
+			if seen[slug] {
+				return ActionResult{Type: a.Action, OK: false, Detail: fmt.Sprintf("ya existe una skill %q (global o del proyecto); buscala con find-skills antes de crear; si es del proyecto, usá update_skill", name)}
+			}
+		}
 		dir := filepath.Join(project.Path, ".opencode", "skills", slug)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
@@ -568,6 +594,9 @@ func (s *Service) execute(ctx context.Context, project planner.Project, a action
 		path := filepath.Join(dir, "SKILL.md")
 		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		if a.Action == "update_skill" {
+			return ActionResult{Type: a.Action, OK: true, Detail: "Skill actualizada: " + path}
 		}
 		return ActionResult{Type: a.Action, OK: true, Detail: "Skill creada: " + path}
 
@@ -648,6 +677,7 @@ func (s *Service) systemContext(ctx context.Context) string {
 	var info opencode.Info
 	var projects int
 	var models int
+	var skillCatalog string
 	var modelList []string
 	var latest, mcps string
 	if s.client != nil {
@@ -664,6 +694,19 @@ func (s *Service) systemContext(ctx context.Context) string {
 					break
 				}
 				modelList = append(modelList, m.ProviderID+"/"+m.ID)
+			}
+		}
+		if list, err := s.client.Skills(ctx, ""); err == nil {
+			var names []string
+			for i, skill := range list {
+				if i >= 20 {
+					break
+				}
+				names = append(names, skill.Name+" — "+truncateText(skill.Description, 80))
+			}
+			skillCatalog = strings.Join(names, " · ")
+			if len(list) > 20 {
+				skillCatalog += fmt.Sprintf(" · (+%d más; buscá con find-skills)", len(list)-20)
 			}
 		}
 		if list, err := s.client.MCPs(ctx, cwd); err == nil {
@@ -731,16 +774,20 @@ func (s *Service) systemContext(ctx context.Context) string {
 	return fmt.Sprintf(`Contexto de Nexus y de la máquina:
 - Nexus Planner v%s: proyectos, tareas, planes por etapas/pasos, runs, modelos/efforts de opencode, skills, secretos cifrados, tareas recurrentes/directas, aprobaciones, análisis por run y Telegram.
 - Identidad: sos Nexus + opencode a la vez. Nexus ordena, guarda y aprueba; opencode ejecuta con tools. Podés usar ambos en el mismo turno.
-- Acciones que podés emitir: update_project, update_task, create_task, run_task, create_plan, update_plan, run_plan, retry_run, cancel_run, approve_step, reject_step, create_skill, mcp_upsert, mcp_remove.
-- Los MCP son globales: mcp_upsert/mcp_remove editan la config global de opencode. No muestres tokens, headers ni valores de environment. Usá <nexus-action> JSON.
+- Acciones que podés emitir: update_project, update_task, create_task, run_task, create_plan, update_plan, run_plan, retry_run, cancel_run, approve_step, reject_step, create_skill, update_skill, mcp_upsert, mcp_remove.
+- Antes de create_skill, buscá el catálogo global y del proyecto, y usá la skill find-skills si está disponible. Si ya existe, no la dupliques: usá update_skill.
+- Los MCP son globales: mcp_upsert/mcp_remove editan la config global de opencode. No muestres tokens, headers ni valores de environment.
+- Flujo MCP: si piden agregar/editar un MCP, preguntá nombre, si es local o remoto, command o URL, environment/headers y si queda activo. Revisá la config actual para no duplicar. Después usá mcp_upsert.
+- Flujo Skills: antes de crear una skill, buscá el catálogo global y del proyecto y usá find-skills si está disponible. Si ya existe, usá update_skill; si no, create_skill en el proyecto correcto. No dupliques. Usá <nexus-action> JSON.
 - Para reactivar un run fallido usá retry_run con run_id y step_id del contexto; no crees un run nuevo desde el paso 1.
 - Si el plan no tiene modelo, actualizalo con update_plan usando el modelo del asistente antes de run_plan o retry_run.
 - opencode: %s · %s · %d proyectos conocidos · %s. Última versión publicada: %s. Documentación y capacidades: https://opencode.ai/docs/.
+- Skills globales: %s.
 - Modelo del asistente: %s · esfuerzo %s.
 - Máquina: %s/%s · host %s · usuario/home %s · cwd %s · %d CPUs · Go %s.
 - MCP de opencode en este proyecto: %s.
 - opencode expone sesiones, tools, MCP, skills, permisos, automations, voz, mobile y API. Nexus no reimplementa eso; lo orquesta.`,
-		Version, info.Version, info.URLs, projects, modelLine, latest, model, effort,
+		Version, info.Version, info.URLs, projects, modelLine, latest, skillCatalog, model, effort,
 		runtime.GOOS, runtime.GOARCH, host, user, cwd, runtime.NumCPU(), runtime.Version(), mcps)
 }
 
@@ -1142,6 +1189,7 @@ func globalPromptText(system, global string, page *PageContext, text string) str
 	b.WriteString(`<nexus-action>{"action":"mcp_upsert","name":"...","mcp_type":"remote","url":"https://...","headers":{"Authorization":"Bearer ..."},"enabled":true}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"mcp_remove","name":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"create_skill","project_id":"...","name":"...","description":"...","instructions":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"update_skill","project_id":"...","name":"...","description":"...","instructions":"..."}</nexus-action>` + "\n")
 	b.WriteString("Si un paso es un gate de aprobación humana, poné \"approval\": true.\n")
 	b.WriteString("\nMensaje de la persona:\n" + text)
 	return b.String()
