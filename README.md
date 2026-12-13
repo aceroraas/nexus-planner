@@ -240,6 +240,8 @@ Documentación completa: [`docs/como-arrancar.md`](docs/como-arrancar.md).
   los últimos runs y el paso que falló.
 - Puede reintentar un run desde el paso fallido, cancelarlo, aprobar/rechazar
   pasos, ejecutar tareas y actualizarlas, además de crear planes y skills.
+- Al crear un plan, separa objetivo (tarea) de carril (plan), pide criterios de
+  éxito, propone pasos verificables y un cierre de aceptación.
 - Los turnos corren en segundo plano: navegar o recargar no los corta.
 - Aviso en la app al terminar y mensaje por Telegram si la ventana no está
   visible/enfocada.

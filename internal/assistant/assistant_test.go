@@ -142,6 +142,28 @@ func TestPageContextPromptTruncates(t *testing.T) {
 	}
 }
 
+func TestPlanSupportRulesKeepObjectiveAndLaneSeparated(t *testing.T) {
+	for _, want := range []string{
+		"objetivo y su criterio de éxito",
+		"plan como carril",
+		"criterios de aceptación",
+		"verificación",
+		"create_objective",
+		"task_id",
+		"preguntá",
+		"explicá",
+	} {
+		if !strings.Contains(planSupportRules, want) {
+			t.Fatalf("planSupportRules no contiene %q:\n%s", want, planSupportRules)
+		}
+	}
+	for _, bad := range []string{"manda sobre", "plan genérico", "priorizá el objetivo"} {
+		if strings.Contains(planSupportRules, bad) {
+			t.Fatalf("planSupportRules conserva una jerarquía vieja: %q", bad)
+		}
+	}
+}
+
 func TestGlobalPromptTextKeepsActionProtocol(t *testing.T) {
 	text := globalPromptText("SISTEMA", "GLOBAL", &PageContext{Route: "/plans/p1", Title: "Plan"}, "¿qué es esto?")
 	for _, want := range []string{
@@ -151,6 +173,8 @@ func TestGlobalPromptTextKeepsActionProtocol(t *testing.T) {
 		"GLOBAL",
 		"Contexto de la página actual",
 		"Acciones (siempre con project_id cuando corresponda):",
+		"Cómo ayudás con objetivos y planes",
+		"Proponé el plan como carril",
 		`<nexus-action>{"action":"create_task"`,
 		`<nexus-action>{"action":"create_plan"`,
 		"Mensaje de la persona:\n¿qué es esto?",

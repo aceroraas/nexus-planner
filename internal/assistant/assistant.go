@@ -85,6 +85,16 @@ type Service struct {
 	mcp      MCPManager
 }
 
+// planSupportRules keeps the assistant's helping behavior explicit: it must
+// separate objective from plan, propose a real lane, and explain the result.
+const planSupportRules = `- Cómo ayudás con objetivos y planes:
+  - Si te piden un plan, identificá primero el objetivo y su criterio de éxito; si falta, preguntá antes de inventarlo.
+  - Proponé el plan como carril: pasos ordenados, dependencias, criterios de aceptación por paso y un cierre de verificación cuando haga falta.
+  - Revisá que el plan cubra el objetivo y que cada paso sea ejecutable por opencode; si algo no encaja, decilo y proponé el ajuste.
+  - Si la tarea existe, vinculá el plan con task_id; si es nueva, usá create_objective. No dejes un plan suelto si hay un objetivo concreto.
+  - No te limites a emitir JSON: explicá el porqué del carril, qué se verifica y qué decide la persona. Al terminar, resumí qué quedó y el próximo paso.
+  - Si la persona mezcla objetivo con plan, corregilo con suavidad y mostrá la separación con su caso concreto.`
+
 func New(store *planner.Store, client *opencode.Client, runner Runner, logger *slog.Logger) *Service {
 	if logger == nil {
 		logger = slog.Default()
@@ -291,6 +301,8 @@ func (s *Service) prompt(ctx context.Context, project planner.Project, text stri
 	b.WriteString("Podés leer, buscar, editar y ejecutar dentro de esta carpeta según los permisos de opencode. Para cambios durables de Nexus usá los bloques <nexus-action>; no edites SQLite a mano ni inventes endpoints.\n")
 	b.WriteString("Si el MCP Engram está disponible, buscalo al empezar y guardá memoria del proyecto y de las decisiones importantes.\n\n")
 	b.WriteString(s.systemContext(ctx))
+	b.WriteString("\n")
+	b.WriteString(planSupportRules)
 	b.WriteString("\n\n")
 	b.WriteString("Contexto actual (JSON):\n")
 	b.Write(contextJSON)
@@ -1028,7 +1040,7 @@ func (s *Service) analysisPrompt(ctx context.Context, run planner.Run, plan plan
 	b.WriteString("3. Sugerencias: 3-5 cambios concretos al plan, pasos, modelo, esfuerzo o instrucciones.\n")
 	b.WriteString("4. Permisos: si faltó una credencial, token, SSH, sudo o variable de entorno, decí cuál y para qué.\n")
 	if direct {
-		b.WriteString("5. Plan reusable: proponé un plan en pasos que capture esta tarea directa para repetirla.\n")
+		b.WriteString("5. Plan reusable: proponé un plan en pasos con criterios de aceptación y verificación final que capture esta tarea directa para repetirla.\n")
 	}
 	return b.String()
 }
@@ -1036,7 +1048,8 @@ func (s *Service) analysisPrompt(ctx context.Context, run planner.Run, plan plan
 func (s *Service) runChatPrompt(ctx context.Context, run planner.Run, plan planner.Plan, project planner.Project, text string) string {
 	var b strings.Builder
 	b.WriteString("Sos el asistente de Nexus Planner. Estás revisando un run concreto con la persona.\n")
-	b.WriteString("No edites archivos. Si querés cambiar el plan, incluí un bloque <nexus-action>{\"action\":\"update_plan\",...}</nexus-action>.\n\n")
+	b.WriteString("No edites archivos. Si querés cambiar el plan, incluí un bloque <nexus-action>{\"action\":\"update_plan\",...}</nexus-action>.\n")
+	b.WriteString(planSupportRules + "\n\n")
 	b.WriteString("Contexto del run:\n")
 	b.WriteString(s.runContext(ctx, run, plan, project))
 	b.WriteString("\n\nAcciones: update_plan, create_plan, create_task, run_plan, create_skill (mismo formato que el asistente).\n")
@@ -1226,6 +1239,8 @@ func globalPromptText(system, global string, page *PageContext, text string) str
 	b.WriteString("Podés leer, buscar, ejecutar y usar MCP si opencode lo permite. Para cambios de código trabajá dentro del proyecto/ruta correcto; tu sesión global no asume una carpeta. Para cambios durables de Nexus usá <nexus-action>; no edites SQLite a mano ni inventes endpoints.\n")
 	b.WriteString("Si el MCP Engram está disponible, buscalo al empezar y guardá decisiones y patrones importantes.\n\n")
 	b.WriteString(system)
+	b.WriteString("\n")
+	b.WriteString(planSupportRules)
 	b.WriteString("\n\nProyectos y contexto:\n")
 	b.WriteString(global)
 	if block := pageContextPrompt(page); block != "" {

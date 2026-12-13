@@ -402,6 +402,8 @@ Puede:
 
 - consultar todos los proyectos
 - crear tareas, planes y skills
+- separar el objetivo (tarea) del carril (plan), pedir criterios de éxito,
+  proponer pasos verificables y revisar que el plan cubra el objetivo
 - ejecutar planes
 - explicar opencode y Nexus
 
