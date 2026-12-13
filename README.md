@@ -13,7 +13,7 @@ muestra.
 - Al crear un proyecto, análisis local de la carpeta para autocompletar el
   brief (stack, subproyectos y comandos; sin modelo ni secretos).
 - Planner con estado, prioridad, vencimiento y plan asociado.
-- Planes con etapas y pasos: la tarea es el objetivo; el plan es la guía.
+- Planes con etapas y pasos: la tarea es el objetivo; el plan es el carril con criterios de aceptación.
 - Modelo y esfuerzo (variants de opencode) por plan y por paso, elegidos del
   catálogo real del servidor de opencode.
 - Skills de opencode por paso, con buscador sobre el catálogo.

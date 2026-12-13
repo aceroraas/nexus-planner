@@ -1541,8 +1541,8 @@ function TaskModal({
             </label>
             {planId && (
               <p className="hint">
-                La tarea es el objetivo; el plan es la guía. El título y el detalle de la tarea se envían
-                como contexto a cada paso. Si el detalle pide algo que el plan no cubre, revisá o actualizá el plan.
+                La tarea es el objetivo; el plan es el carril. Ambos se envían como contexto a cada paso.
+                El plan puede incluir criterios de aceptación y verificación; si algo no encaja, revisá o actualizá el plan.
               </p>
             )}
           </>
@@ -1655,10 +1655,10 @@ function NewPlanModal({
           <input value={name} onChange={(e) => setName(e.target.value)} autoFocus placeholder="Code review semanal" />
         </label>
         <label>
-          Estrategia / criterios
-          <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={3} placeholder="Cómo se va a lograr el objetivo; no repitas el objetivo acá." />
+          Estrategia y criterios de aceptación
+          <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={3} placeholder="Carril para cumplir el objetivo: pasos, controles y cómo se verifica. No repitas el objetivo acá." />
         </label>
-        <p className="hint">La tarea es el <strong>objetivo</strong>; el plan es la <strong>guía de pasos</strong> para cumplirlo.</p>
+        <p className="hint">La tarea es el <strong>objetivo</strong>; el plan es el <strong>carril</strong> con pasos y criterios. Ambos tienen el mismo peso.</p>
         {error && <div className="error-box" role="alert">{error}</div>}
         <div className="form-actions">
           <button type="button" className="btn" onClick={onClose}>Cancelar</button>

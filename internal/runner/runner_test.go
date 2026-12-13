@@ -136,12 +136,14 @@ func TestComposePromptIncludesTaskDetail(t *testing.T) {
 	for _, want := range []string{
 		"Contexto del proyecto",
 		"ERP con variantes por cliente",
-		"Plan (guía de pasos): Fix bugs UI",
-		"Estrategia del plan (el cómo; no es el objetivo): revisar cada pantalla",
+		"Plan (carril para cumplir el objetivo): Fix bugs UI",
+		"Estrategia y criterios de aceptación del plan",
+		"revisar cada pantalla y corregir",
 		"Objetivo de la tarea: Conector de progreso",
-		"Detalle y criterios de aceptación del objetivo (mandan sobre la guía genérica)",
+		"Detalle y criterios de aceptación del objetivo",
 		"la línea entre pasos tacha el icono",
-		"priorizá el objetivo",
+		"tienen el mismo peso",
+		"resolvela de forma explícita",
 		"Alcance: ejecutá solo este paso",
 	} {
 		if !strings.Contains(got, want) {

@@ -475,8 +475,8 @@ export function PlanPage() {
                 </div>
                 <div className="plan-objective">
                   <label>
-                    Estrategia / criterios del plan
-                    <textarea rows={3} value={description} onChange={(e) => { setDescription(e.target.value); markDirty() }} placeholder="Cómo se ejecuta el objetivo; no repitas el objetivo acá." />
+                    Estrategia y criterios de aceptación
+                    <textarea rows={3} value={description} onChange={(e) => { setDescription(e.target.value); markDirty() }} placeholder="Carril para cumplir el objetivo: pasos, controles y criterios para darlo por completo. No repitas el objetivo acá." />
                   </label>
                 </div>
               </div>

@@ -564,18 +564,20 @@ func composePrompt(plan planner.Plan, project planner.Project, step planner.RunS
 		b.WriteString(truncateRunes(strings.TrimSpace(project.Description), planner.MaxProjectDescription))
 		b.WriteString("\n")
 	}
-	b.WriteString(fmt.Sprintf("Plan (guía de pasos): %s\n", plan.Name))
+	b.WriteString(fmt.Sprintf("Plan (carril para cumplir el objetivo): %s\n", plan.Name))
 	if strings.TrimSpace(plan.Description) != "" {
-		b.WriteString("Estrategia del plan (el cómo; no es el objetivo): " + plan.Description + "\n")
+		b.WriteString("Estrategia y criterios de aceptación del plan:\n")
+		b.WriteString(plan.Description)
+		b.WriteString("\n")
 	}
 	if task != nil {
 		b.WriteString("Objetivo de la tarea: " + task.Title + "\n")
 		if strings.TrimSpace(task.Description) != "" {
-			b.WriteString("Detalle y criterios de aceptación del objetivo (mandan sobre la guía genérica):\n")
+			b.WriteString("Detalle y criterios de aceptación del objetivo:\n")
 			b.WriteString(truncate(strings.TrimSpace(task.Description), 8000))
 			b.WriteString("\n")
 		}
-		b.WriteString("Si el detalle del objetivo y el plan difieren, priorizá el objetivo y usá el plan como procedimiento.\n")
+		b.WriteString("El objetivo y el plan son complementarios y tienen el mismo peso: el objetivo define qué lograr y el éxito; el plan define el carril, los pasos y sus criterios de aceptación. No descartes uno por el otro. Si hay una tensión real entre ambos, resolvela de forma explícita y dejá constancia en el resumen.\n")
 	}
 	b.WriteString(fmt.Sprintf("Paso %d de %d", index+1, total))
 	if step.Stage != "" {

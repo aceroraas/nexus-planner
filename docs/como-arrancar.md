@@ -542,32 +542,40 @@ Implementado:
 
 Pendiente: cron, polling, llamada API y eventos.
 
-### Tarea = objetivo; plan = guía
+### Tarea = objetivo; plan = carril
 
 - **Tarea**: el objetivo. Qué hay que lograr y cuáles son los criterios de
-  aceptación.
-- **Plan**: la guía. Cómo lograrlo, con pasos concretos y verificables.
+  éxito.
+- **Plan**: el carril para cumplirlo. Cómo lograrlo, con pasos concretos y
+  criterios de aceptación, incluida la verificación final cuando corresponda.
 
-No cargues el objetivo como descripción del plan ni el procedimiento como
-descripción de la tarea. Si pedís ambos al asistente, usa `create_objective` y
-los vincula. Si la tarea ya existe, `create_plan` con `task_id` crea la guía y
-la asocia.
+Ambos tienen el mismo peso y se complementan: el objetivo define el qué y el
+éxito; el plan define el recorrido y sus controles. No cargues el objetivo como
+descripción del plan ni el procedimiento como descripción de la tarea. Si pedís
+ambos al asistente, usa `create_objective` y los vincula. Si la tarea ya existe,
+`create_plan` con `task_id` crea el carril y lo asocia. Un plan sin tarea queda
+como procedimiento reutilizable; si hay un objetivo concreto, vinculalo.
+
+Si el plan necesita un cierre, agregá un paso de verificación o criterios de
+aceptación explícitos.
 
 ### Tareas con plan y detalle
 
-Cuando una tarea tiene plan, el run usa los pasos del plan como procedimiento,
-pero ahora envía también el **título y el detalle de la tarea** como contexto a
-cada paso. Si el detalle pide algo distinto o más específico que el plan, el
-agente prioriza el detalle y usa el plan como guía. El título del run pasa a ser
-el título de la tarea.
+Cuando una tarea tiene plan, el run usa los pasos del plan como carril y envía
+también el **título y el detalle de la tarea** como contexto a cada paso. El
+objetivo y el plan se complementan: el detalle define qué lograr y el plan
+define cómo, con sus propios criterios de aceptación. Si hay tensión real, el
+agente la resuelve de forma explícita y la deja en el resumen; no descarta una
+parte por la otra. El título del run pasa a ser el título de la tarea.
 
 Cadena de contexto que recibe cada paso:
 
 - **Proyecto**: nombre, ruta y brief (máximo 2.000 caracteres). Se incluye
   siempre, con la orden de no explorar todo el proyecto.
-- **Plan**: nombre y estrategia/criterios (el cómo). Se incluye siempre.
+- **Plan**: nombre, estrategia y criterios de aceptación (el carril). Se incluye
+  siempre.
 - **Tarea**: objetivo, título y detalle. Se incluye cuando el run nace de esa
-  tarea; el detalle manda sobre el plan genérico.
+  tarea. Objetivo y plan tienen el mismo peso y se complementan.
 - **Run directo del plan**: no hay tarea, así que solo recibe proyecto y plan.
 
 El asistente ve proyectos, planes, tareas y runs con sus descripciones. Una

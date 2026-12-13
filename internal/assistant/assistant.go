@@ -297,8 +297,8 @@ func (s *Service) prompt(ctx context.Context, project planner.Project, text stri
 	b.WriteString("\n\nAcciones disponibles. Para ejecutar una, incluí un bloque EXACTO:\n")
 	b.WriteString(`<nexus-action>{"action":"create_task","title":"...","description":"...","status":"todo","priority":1,"plan_id":""}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"run_task","task_id":"..."}</nexus-action>` + "\n")
-	b.WriteString(`<nexus-action>{"action":"create_objective","title":"objetivo","description":"detalle/criterios","priority":1,"plan_name":"enfoque","plan_description":"estrategia/criterios","steps":[{"stage":"...","title":"...","prompt":"...","model":"","effort":"","skills":[],"approval":false}]}</nexus-action>` + "\n")
-	b.WriteString(`<nexus-action>{"action":"create_plan","name":"...","description":"estrategia/criterios","task_id":"","model":"provider/model","effort":"high","steps":[{"stage":"...","title":"...","prompt":"...","model":"","effort":"","skills":[],"approval":false}]}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"create_objective","title":"objetivo","description":"detalle/criterios de éxito","priority":1,"plan_name":"enfoque","plan_description":"carril/criterios de aceptación","steps":[{"stage":"...","title":"...","prompt":"...","model":"","effort":"","skills":[],"approval":false}]}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"create_plan","name":"...","description":"carril/criterios de aceptación","task_id":"","model":"provider/model","effort":"high","steps":[{"stage":"...","title":"...","prompt":"...","model":"","effort":"","skills":[],"approval":false}]}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"update_plan","plan_id":"...","name":"...","description":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"run_plan","plan_id":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"retry_run","project_id":"...","run_id":"...","step_id":""}</nexus-action>` + "\n")
@@ -312,8 +312,8 @@ func (s *Service) prompt(ctx context.Context, project planner.Project, text stri
 	b.WriteString(`<nexus-action>{"action":"mcp_remove","name":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"create_skill","name":"...","description":"...","instructions":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"update_skill","name":"...","description":"...","instructions":"..."}</nexus-action>` + "\n\n")
-	b.WriteString("Reglas: tarea = objetivo; plan = cómo lograrlo con pasos concretos. create_objective crea ambos y los vincula. create_plan usa el proyecto actual; si recibe task_id, vincula esa tarea. ")
-	b.WriteString("Los pasos deben ser instrucciones concretas. ")
+	b.WriteString("Reglas: tarea = objetivo; plan = carril con pasos y criterios de aceptación. Ambos se complementan y tienen el mismo peso. create_objective crea ambos y los vincula. create_plan usa el proyecto actual; si recibe task_id, vincula esa tarea. Si hay un objetivo concreto, no dejes el plan suelto. ")
+	b.WriteString("Los pasos y el plan deben incluir criterios verificables; si el plan necesita un cierre, agregá un paso de verificación o aceptación. ")
 	b.WriteString("Si un paso es un gate de aprobación humana, poné \"approval\": true. ")
 	b.WriteString("Si el usuario pide algo que no podés hacer con esas acciones, explicá qué falta. ")
 	b.WriteString("Después de las acciones, agregá una respuesta breve para la persona.\n\n")
@@ -829,8 +829,8 @@ func (s *Service) systemContext(ctx context.Context) string {
 	return fmt.Sprintf(`Contexto de Nexus y de la máquina:
 - Nexus Planner v%s: proyectos, tareas, planes por etapas/pasos, runs, modelos/efforts de opencode, skills, secretos cifrados, tareas recurrentes/directas, aprobaciones, análisis por run y Telegram.
 - Identidad: sos Nexus + opencode a la vez. Nexus ordena, guarda y aprueba; opencode ejecuta con tools. Podés usar ambos en el mismo turno.
-- Modelo mental: **Tarea = objetivo** (qué hay que lograr y criterios de aceptación). **Plan = guía** (cómo lograrlo, con pasos concretos). No pongas el objetivo como descripción del plan ni el cómo como descripción de la tarea.
-- Si piden un resultado, creá/actualizá una tarea. Si piden una secuencia, creá un plan. Si piden ambos, usá create_objective (crea tarea + plan vinculados). Para vincular un plan a una tarea existente, usá create_plan con task_id.
+- Modelo mental: **Tarea = objetivo** (qué hay que lograr y criterios de éxito). **Plan = carril** (cómo lograrlo, con pasos concretos y criterios de aceptación/verificación). Ambos se complementan y tienen el mismo peso: el plan es el carril para cumplir el objetivo, no una guía genérica. No pongas el objetivo como descripción del plan ni el procedimiento como descripción de la tarea.
+- Si piden un resultado, creá/actualizá una tarea. Si piden cómo lograrlo, creá un plan y vinculalo a esa tarea. Si piden ambos, usá create_objective (crea tarea + plan). Si la tarea ya existe, create_plan con task_id. Un plan suelto es un procedimiento reutilizable; si hay un objetivo concreto, no lo dejes sin tarea.
 - Acciones que podés emitir: update_project, update_task, create_task, create_objective, run_task, create_plan, update_plan, run_plan, retry_run, cancel_run, approve_step, reject_step, create_skill, update_skill, mcp_upsert, mcp_remove.
 - Antes de create_skill, buscá el catálogo global y del proyecto, y usá la skill find-skills si está disponible. Si ya existe, no la dupliques: usá update_skill.
 - Los MCP son globales: mcp_upsert/mcp_remove editan la config global de opencode. No muestres tokens, headers ni valores de environment.
@@ -1235,8 +1235,8 @@ func globalPromptText(system, global string, page *PageContext, text string) str
 	b.WriteString("\n\nAcciones (siempre con project_id cuando corresponda):\n")
 	b.WriteString(`<nexus-action>{"action":"create_task","project_id":"...","title":"...","description":"...","status":"todo","priority":1,"plan_id":""}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"run_task","project_id":"...","task_id":"..."}</nexus-action>` + "\n")
-	b.WriteString(`<nexus-action>{"action":"create_objective","project_id":"...","title":"objetivo","description":"detalle/criterios","priority":1,"plan_name":"enfoque","plan_description":"estrategia/criterios","steps":[{"stage":"...","title":"...","prompt":"...","model":"","effort":"","skills":[],"approval":false}]}</nexus-action>` + "\n")
-	b.WriteString(`<nexus-action>{"action":"create_plan","project_id":"...","name":"...","description":"estrategia/criterios","task_id":"","model":"provider/model","effort":"high","steps":[{"stage":"...","title":"...","prompt":"...","model":"","effort":"","skills":[],"approval":false}]}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"create_objective","project_id":"...","title":"objetivo","description":"detalle/criterios de éxito","priority":1,"plan_name":"enfoque","plan_description":"carril/criterios de aceptación","steps":[{"stage":"...","title":"...","prompt":"...","model":"","effort":"","skills":[],"approval":false}]}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"create_plan","project_id":"...","name":"...","description":"carril/criterios de aceptación","task_id":"","model":"provider/model","effort":"high","steps":[{"stage":"...","title":"...","prompt":"...","model":"","effort":"","skills":[],"approval":false}]}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"update_plan","project_id":"...","plan_id":"...","name":"...","description":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"run_plan","project_id":"...","plan_id":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"retry_run","project_id":"...","run_id":"...","step_id":""}</nexus-action>` + "\n")
@@ -1250,7 +1250,7 @@ func globalPromptText(system, global string, page *PageContext, text string) str
 	b.WriteString(`<nexus-action>{"action":"mcp_remove","name":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"create_skill","project_id":"...","name":"...","description":"...","instructions":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"update_skill","project_id":"...","name":"...","description":"...","instructions":"..."}</nexus-action>` + "\n")
-	b.WriteString("Tarea = objetivo; plan = guía de pasos. Si piden ambos, usá create_objective; si ya existe la tarea, create_plan con task_id.\n")
+	b.WriteString("Tarea = objetivo; plan = carril con pasos y criterios de aceptación. Ambos se complementan y tienen el mismo peso. Si piden ambos, usá create_objective; si ya existe la tarea, create_plan con task_id. Si hay un objetivo concreto, no dejes el plan suelto.\n")
 	b.WriteString("Si un paso es un gate de aprobación humana, poné \"approval\": true.\n")
 	b.WriteString("\nMensaje de la persona:\n" + text)
 	return b.String()
