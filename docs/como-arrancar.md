@@ -388,6 +388,11 @@ devuelve el valor por API.
 
 Página **Asistente**. No depende de un proyecto.
 
+El asistente es **Nexus + opencode a la vez**: piensa con el contexto de Nexus
+(proyectos, planes, tareas, runs, aprobaciones, secretos, Telegram) y puede usar
+las tools de opencode (leer, buscar, shell, edit, write, MCP) bajo los permisos
+de opencode, además de las acciones de Nexus.
+
 Puede:
 
 - consultar todos los proyectos

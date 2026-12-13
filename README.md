@@ -225,6 +225,8 @@ Documentación completa: [`docs/como-arrancar.md`](docs/como-arrancar.md).
 
 ## Asistente
 
+- El asistente es **Nexus + opencode a la vez**: contexto de Nexus y tools de
+  opencode (bajo permisos), además de las acciones de Nexus.
 - Un solo modelo global para el asistente y Telegram.
 - Filtros por capacidad: audio e imagen.
 - Adjuntos desde el chat (data URL) y Markdown renderizado.

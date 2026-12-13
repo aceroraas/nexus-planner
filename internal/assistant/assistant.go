@@ -243,7 +243,7 @@ func (s *Service) ensureSession(ctx context.Context, project planner.Project) (s
 		}
 	}
 	model, effort := s.assistantModel(ctx)
-	session, err := s.client.CreateSession(ctx, "Nexus Assistant · "+project.Name, project.Path, model, effort)
+	session, err := s.client.CreateSession(ctx, "Nexus + opencode · "+project.Name, project.Path, model, effort)
 	if err != nil {
 		return "", err
 	}
@@ -262,10 +262,11 @@ func (s *Service) prompt(ctx context.Context, project planner.Project, text stri
 		"tasks":   tasks,
 	})
 	var b strings.Builder
-	b.WriteString("Sos el asistente de Nexus Planner, un plano de control sobre opencode.\n")
-	b.WriteString("Ayudás a crear, ordenar y mejorar planes, tareas y skills. Respondé breve y concreto.\n")
-	b.WriteString("No edites archivos. No ejecutes comandos. Tu salida es para una persona.\n")
-	b.WriteString("Si el MCP Engram está disponible, usalo para buscar y guardar memoria del proyecto.\n\n")
+	b.WriteString("Sos el asistente de Nexus Planner, un plano de control sobre opencode, y a la vez una sesión real de opencode en esta carpeta.\n")
+	b.WriteString("Identidad: Nexus ordena, guarda, aprueba y dispara; opencode ejecuta con tools, skills y MCP. No sos un chat externo: pensás con el contexto de Nexus y actuás con las tools de opencode y las acciones de Nexus.\n")
+	b.WriteString("Ayudás a crear, ordenar y mejorar planes, tareas y skills. Respondé breve y concreto para una persona.\n")
+	b.WriteString("Podés leer, buscar, editar y ejecutar dentro de esta carpeta según los permisos de opencode. Para cambios durables de Nexus usá los bloques <nexus-action>; no edites SQLite a mano ni inventes endpoints.\n")
+	b.WriteString("Si el MCP Engram está disponible, buscalo al empezar y guardá memoria del proyecto y de las decisiones importantes.\n\n")
 	b.WriteString(s.systemContext(ctx))
 	b.WriteString("\n\n")
 	b.WriteString("Contexto actual (JSON):\n")
@@ -662,6 +663,7 @@ func (s *Service) systemContext(ctx context.Context) string {
 	}
 	return fmt.Sprintf(`Contexto de Nexus y de la máquina:
 - Nexus Planner v%s: proyectos, tareas, planes por etapas/pasos, runs, modelos/efforts de opencode, skills, secretos cifrados, tareas recurrentes/directas, aprobaciones, análisis por run y Telegram.
+- Identidad: sos Nexus + opencode a la vez. Nexus ordena, guarda y aprueba; opencode ejecuta con tools. Podés usar ambos en el mismo turno.
 - Acciones que podés emitir: update_project, update_task, create_task, run_task, create_plan, update_plan, run_plan, retry_run, cancel_run, approve_step, reject_step, create_skill. Usá <nexus-action> JSON.
 - Para reactivar un run fallido usá retry_run con run_id y step_id del contexto; no crees un run nuevo desde el paso 1.
 - Si el plan no tiene modelo, actualizalo con update_plan usando el modelo del asistente antes de run_plan o retry_run.
@@ -1026,7 +1028,7 @@ func (s *Service) ensureGlobalSession(ctx context.Context) (string, error) {
 		home, _ = os.Getwd()
 	}
 	model, effort := s.assistantModel(ctx)
-	session, err := s.client.CreateSession(ctx, "Nexus Assistant", home, model, effort)
+	session, err := s.client.CreateSession(ctx, "Nexus + opencode", home, model, effort)
 	if err != nil {
 		return "", err
 	}
@@ -1044,10 +1046,11 @@ func (s *Service) globalPrompt(ctx context.Context, text string, page *PageConte
 // store and opencode access lets the page-context behavior be tested directly.
 func globalPromptText(system, global string, page *PageContext, text string) string {
 	var b strings.Builder
-	b.WriteString("Sos el asistente global de Nexus Planner. No pertenecés a un proyecto: ves todos y podés actuar sobre cualquiera.\n")
+	b.WriteString("Sos el asistente global de Nexus Planner y, a la vez, una sesión real de opencode. No pertenecés a un proyecto: ves todos y podés actuar sobre cualquiera.\n")
+	b.WriteString("Identidad: Nexus es el plano de control (proyectos, tareas, planes, runs, aprobaciones, secretos, Telegram, triggers); opencode es el runtime (sesión, tools, skills, MCP, modelos y permisos). No sos un chat externo: pensás con el contexto de Nexus y actuás con las tools de opencode y las acciones de Nexus.\n")
 	b.WriteString("Siempre decí de qué proyecto hablás. Si la persona no lo aclara y la acción lo necesita, preguntá antes de actuar.\n")
-	b.WriteString("No edites archivos. No ejecutes comandos. Tu salida es para una persona.\n")
-	b.WriteString("Si el MCP Engram está disponible, usalo para memoria y patrones.\n\n")
+	b.WriteString("Podés leer, buscar, ejecutar y usar MCP si opencode lo permite. Para cambios de código trabajá dentro del proyecto/ruta correcto; tu sesión global no asume una carpeta. Para cambios durables de Nexus usá <nexus-action>; no edites SQLite a mano ni inventes endpoints.\n")
+	b.WriteString("Si el MCP Engram está disponible, buscalo al empezar y guardá decisiones y patrones importantes.\n\n")
 	b.WriteString(system)
 	b.WriteString("\n\nProyectos y contexto:\n")
 	b.WriteString(global)
