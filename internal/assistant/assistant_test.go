@@ -251,7 +251,7 @@ func TestGlobalContextIncludesFailedRunDetails(t *testing.T) {
 	_ = store.FinishRun(ctx, run.ID, planner.RunFailed, "falló la UI")
 
 	svc := New(store, nil, &fakeRunner{}, nil)
-	got := svc.globalContext(ctx)
+	got := svc.globalContext(ctx, nil)
 	for _, want := range []string{run.ID, "Fix bugs UI", "run_error", "failed_step", "boom de UI"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("globalContext no contiene %q: %s", want, got)
@@ -284,5 +284,12 @@ func TestUpdateProjectAction(t *testing.T) {
 	}
 	if !strings.Contains(updated.Description, "ERP empresarial") {
 		t.Fatalf("description = %q", updated.Description)
+	}
+	tooLong := svc.execute(ctx, project, action{
+		Action: "update_project", ProjectID: project.ID,
+		Description: strings.Repeat("x", planner.MaxProjectDescription+1),
+	})
+	if tooLong.OK {
+		t.Fatal("esperaba error para una descripción demasiado larga")
 	}
 }

@@ -8,7 +8,8 @@ muestra.
 
 ## Qué hace hoy
 
-- Proyectos por carpeta, con edición de nombre, ruta y detalle desde la UI.
+- Proyectos por carpeta, con edición de nombre, ruta y brief desde la UI
+  (máximo 2.000 caracteres; se envía como contexto acotado en cada paso).
 - Planner con estado, prioridad, vencimiento y plan asociado.
 - Planes con etapas y pasos.
 - Modelo y esfuerzo (variants de opencode) por plan y por paso, elegidos del

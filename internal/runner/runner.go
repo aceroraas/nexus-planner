@@ -558,8 +558,8 @@ func composePrompt(plan planner.Plan, project planner.Project, step planner.RunS
 	b.WriteString("Eres un paso de un plan ejecutado por Nexus Planner sobre opencode.\n")
 	b.WriteString(fmt.Sprintf("Proyecto: %s (%s)\n", project.Name, project.Path))
 	if strings.TrimSpace(project.Description) != "" {
-		b.WriteString("Contexto del proyecto:\n")
-		b.WriteString(truncate(strings.TrimSpace(project.Description), 4000))
+		b.WriteString("Contexto del proyecto (breve; no lo explores entero):\n")
+		b.WriteString(truncateRunes(strings.TrimSpace(project.Description), planner.MaxProjectDescription))
 		b.WriteString("\n")
 	}
 	b.WriteString(fmt.Sprintf("Plan: %s\n", plan.Name))
@@ -601,8 +601,9 @@ func composePrompt(plan planner.Plan, project planner.Project, step planner.RunS
 			b.WriteString("- " + note + "\n")
 		}
 	}
-	b.WriteString("\nTrabaja en la carpeta actual. No pidas confirmación para tareas normales del proyecto. ")
-	b.WriteString("Al terminar, resume en pocas líneas qué hiciste, qué archivos tocaste y qué queda pendiente.\n")
+	b.WriteString("\nAlcance: ejecutá solo este paso. No hagas un relevamiento general del proyecto ni de otros repos salvo que la instrucción lo pida.\n")
+	b.WriteString("Trabajá en la carpeta actual. No pidas confirmación para tareas normales del proyecto. ")
+	b.WriteString("Al terminar, resumí en pocas líneas qué hiciste, qué archivos tocaste y qué queda pendiente.\n")
 	return b.String()
 }
 
@@ -616,6 +617,14 @@ func failedMessage(msgs []opencode.Message) bool {
 		}
 	}
 	return false
+}
+
+func truncateRunes(s string, max int) string {
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return string(runes[:max]) + "\n… (recortado)"
 }
 
 func truncate(s string, max int) string {

@@ -10,6 +10,11 @@ const (
 	TaskModeDirect = "direct"
 )
 
+// MaxProjectDescription is the compact brief budget for a project. The runner
+// sends this text with every step, so it must stay short enough to be useful
+// without repeating a full repository survey on every step.
+const MaxProjectDescription = 2000
+
 const (
 	TaskInbox    = "inbox"
 	TaskTodo     = "todo"

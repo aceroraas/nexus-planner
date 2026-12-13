@@ -134,12 +134,13 @@ func TestComposePromptIncludesTaskDetail(t *testing.T) {
 	}
 	got := composePrompt(plan, project, step, 0, 1, "", nil, task)
 	for _, want := range []string{
-		"Contexto del proyecto:",
+		"Contexto del proyecto",
 		"ERP con variantes por cliente",
 		"Tarea solicitada: Conector de progreso",
 		"Detalle de la tarea (manda sobre el plan genérico)",
 		"la línea entre pasos tacha el icono",
 		"priorizá el detalle de la tarea",
+		"Alcance: ejecutá solo este paso",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("el prompt no contiene %q:\n%s", want, got)

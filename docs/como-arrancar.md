@@ -280,6 +280,14 @@ En la cabecera del proyecto, **Editar** abre un formulario para cambiar nombre,
 carpeta y detalle. El detalle se muestra en la cabecera (con **Ver más** si es
 largo) y el asistente lo usa como contexto.
 
+El detalle tiene un límite de **2.000 caracteres**. Es un **brief**, no un
+inventario: incluí qué es, stack, repos/rutas clave, cómo correr/tests y reglas
+no obvias. No incluyas historial, tareas/planes, secretos ni cosas que el agente
+pueda descubrir leyendo el repo. Hay un botón **Usar plantilla** para arrancar.
+
+El runner envía ese brief en cada paso, junto con la instrucción de **no hacer
+un relevamiento general**: el agente debe enfocarse en el alcance del paso.
+
 El asistente también puede actualizarlo con la acción `update_project`.
 
 ### Crear un plan
@@ -484,7 +492,8 @@ el título de la tarea.
 
 Cadena de contexto que recibe cada paso:
 
-- **Proyecto**: nombre, ruta y detalle. Se incluye siempre.
+- **Proyecto**: nombre, ruta y brief (máximo 2.000 caracteres). Se incluye
+  siempre, con la orden de no explorar todo el proyecto.
 - **Plan**: nombre y objetivo. Se incluye siempre.
 - **Tarea**: título y detalle. Se incluye cuando el run nace de esa tarea; el
   detalle manda sobre el plan genérico.

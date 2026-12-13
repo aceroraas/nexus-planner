@@ -349,7 +349,11 @@ func (s *Service) execute(ctx context.Context, project planner.Project, a action
 			target.Name = name
 		}
 		if a.Description != "" {
-			target.Description = strings.TrimSpace(a.Description)
+			description := strings.TrimSpace(a.Description)
+			if len([]rune(description)) > planner.MaxProjectDescription {
+				return ActionResult{Type: a.Action, OK: false, Detail: fmt.Sprintf("la descripción supera %d caracteres; resumí el proyecto", planner.MaxProjectDescription)}
+			}
+			target.Description = description
 		}
 		out, err := s.store.UpdateProject(ctx, target)
 		if err != nil {
@@ -1033,7 +1037,7 @@ func (s *Service) ensureGlobalSession(ctx context.Context) (string, error) {
 }
 
 func (s *Service) globalPrompt(ctx context.Context, text string, page *PageContext) string {
-	return globalPromptText(s.systemContext(ctx), s.globalContext(ctx), page, text)
+	return globalPromptText(s.systemContext(ctx), s.globalContext(ctx, page), page, text)
 }
 
 // globalPromptText is the pure part of the global prompt. Keeping it free of
@@ -1114,7 +1118,12 @@ func truncateText(s string, max int) string {
 	return strings.TrimSpace(string(runes[:max]))
 }
 
-func (s *Service) globalContext(ctx context.Context) string {
+func (s *Service) globalContext(ctx context.Context, page *PageContext) string {
+	currentProject, currentPlan := "", ""
+	if page != nil {
+		currentProject = strings.TrimSpace(page.ProjectID)
+		currentPlan = strings.TrimSpace(page.PlanID)
+	}
 	projects, _ := s.store.ListProjects(ctx)
 	type planView struct {
 		ID            string `json:"id"`
@@ -1162,13 +1171,21 @@ func (s *Service) globalContext(ctx context.Context) string {
 		if i >= 30 {
 			break
 		}
-		pv := projectView{ID: p.ID, Name: p.Name, Path: p.Path, Description: p.Description}
+		projectBudget := 400
+		if p.ID == currentProject {
+			projectBudget = planner.MaxProjectDescription
+		}
+		pv := projectView{ID: p.ID, Name: p.Name, Path: p.Path, Description: truncateText(p.Description, projectBudget)}
 		if plans, err := s.store.ListPlans(ctx, p.ID); err == nil {
 			for j, plan := range plans {
 				if j >= 20 {
 					break
 				}
-				view := planView{ID: plan.ID, Name: plan.Name, Description: truncateText(plan.Description, 1000), Steps: len(plan.Steps), Status: plan.LastRunStatus, RunID: plan.LastRunID, RunStatus: plan.LastRunStatus}
+				planBudget := 400
+				if plan.ID == currentPlan {
+					planBudget = 1200
+				}
+				view := planView{ID: plan.ID, Name: plan.Name, Description: truncateText(plan.Description, planBudget), Steps: len(plan.Steps), Status: plan.LastRunStatus, RunID: plan.LastRunID, RunStatus: plan.LastRunStatus}
 				if plan.LastRunID != "" && (plan.LastRunStatus == planner.RunFailed || plan.LastRunStatus == planner.RunCanceled || plan.LastRunStatus == planner.RunRunning || plan.LastRunStatus == planner.RunWaiting) {
 					if run, err := s.store.GetRun(ctx, plan.LastRunID); err == nil {
 						view.RunStatus = run.Status
@@ -1191,7 +1208,11 @@ func (s *Service) globalContext(ctx context.Context) string {
 				if j >= 20 {
 					break
 				}
-				tv := taskView{ID: task.ID, Title: task.Title, Description: truncateText(task.Description, 2000), Status: task.Status, Mode: task.Mode, Repeat: task.RepeatSeconds}
+				taskBudget := 400
+				if p.ID == currentProject {
+					taskBudget = 800
+				}
+				tv := taskView{ID: task.ID, Title: task.Title, Description: truncateText(task.Description, taskBudget), Status: task.Status, Mode: task.Mode, Repeat: task.RepeatSeconds}
 				if task.PlanID != nil {
 					tv.PlanID = *task.PlanID
 				}

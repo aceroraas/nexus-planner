@@ -670,6 +670,10 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "name and path are required", "")
 		return
 	}
+	if len([]rune(in.Description)) > planner.MaxProjectDescription {
+		writeError(w, http.StatusBadRequest, "descripción demasiado larga", fmt.Sprintf("máximo %d caracteres; resumí el proyecto, no inventaries todo el repo", planner.MaxProjectDescription))
+		return
+	}
 	path, err := prepareDir(in.Path)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid project path", err.Error())
@@ -727,7 +731,12 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) {
 		p.Name = strings.TrimSpace(*in.Name)
 	}
 	if in.Description != nil {
-		p.Description = strings.TrimSpace(*in.Description)
+		description := strings.TrimSpace(*in.Description)
+		if len([]rune(description)) > planner.MaxProjectDescription {
+			writeError(w, http.StatusBadRequest, "descripción demasiado larga", fmt.Sprintf("máximo %d caracteres; resumí el proyecto, no inventaries todo el repo", planner.MaxProjectDescription))
+			return
+		}
+		p.Description = description
 	}
 	if in.Path != nil {
 		path, err := prepareDir(*in.Path)
