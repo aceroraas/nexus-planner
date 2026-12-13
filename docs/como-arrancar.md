@@ -401,14 +401,29 @@ de opencode, además de las acciones de Nexus.
 Puede:
 
 - consultar todos los proyectos
-- crear tareas, planes y skills
+- crear proyectos, tareas completas (con plan o directas, repetición, modelo,
+  esfuerzo, skills y secretos), planes y skills
 - separar el objetivo (tarea) del carril (plan), pedir criterios de éxito,
   proponer pasos verificables y revisar que el plan cubra el objetivo
+- crear, pausar o borrar disparadores de Nexus y consultar automatizaciones de
+  opencode
 - ejecutar planes
-- explicar opencode y Nexus
+- explicar qué hace cada botón y cómo se relacionan proyecto, tarea, plan, run,
+  paso y sesión de opencode
+- responder sobre un proyecto con su brief, planes, tareas, runs, secretos (solo
+  nombres), disparadores, permisos y alertas; para el código usa las tools de
+  opencode en la ruta del proyecto
+
+Los secretos y los tokens de Telegram no se crean ni se muestran por chat: el
+alta y el valor son humanos en la UI.
 
 Las acciones exigen `project_id`; el asistente avisa sobre qué proyecto habla y
 pregunta si falta contexto.
+
+Si un turno del asistente necesita `shell`, `edit`, `write` o `webfetch`,
+opencode pide permiso y el chat muestra una tarjeta con **Permitir una vez**,
+**Permitir siempre** y **Rechazar**. **Permitir siempre** queda guardado para el
+asistente global y se aplica a los próximos turnos.
 
 El modelo se elige en **Asistente → Modelo**. Tiene buscador y filtros:
 

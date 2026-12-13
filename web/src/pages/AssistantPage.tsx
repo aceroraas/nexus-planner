@@ -6,6 +6,7 @@ import { friendlyError } from '../errors'
 import type { AssistantMessage, ModelInfo, Project, PromptFile } from '../types'
 import { Spinner } from '../components/Ui'
 import { ChatMessage, messagesEqual } from '../components/Chat'
+import { AssistantPermissions } from '../components/AssistantPermissions'
 import { ModelPicker } from '../components/ModelPicker'
 import { openFloatingAssistant } from '../floating'
 import { resolvePageContext } from '../pageContext'
@@ -117,7 +118,7 @@ Nexus ordena el trabajo y **opencode lo ejecuta**. El camino corto es este:
 2. **Plan** — etapas y pasos; cada paso es una instrucción para opencode.
 3. **Modelo** — elegí modelo y esfuerzo; el asistente usa el mismo.
 4. **Ejecutar** — se abre una sesión real y ves tokens, costo y resultado.
-5. **Permisos** — si opencode pide shell/edit/write, decidís desde el run.
+5. **Permisos** — si opencode pide shell/edit/write, decidís desde el run o desde el chat del asistente.
 6. **Secretos** — \`NEXUS_GLOBAL_X\` global y \`NEXUS_X\` por proyecto.
 7. **Telegram** — un bot global; las alertas se configuran por proyecto.
 
@@ -366,6 +367,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
           </div>
         )}
 
+        <AssistantPermissions active={sending} />
         <div className="composer">
           <input ref={fileRef} type="file" hidden multiple onChange={(e) => void addFiles(e.target.files)} />
           <button className="icon-btn attach-btn" onClick={() => fileRef.current?.click()} title="Adjuntar archivo o foto" aria-label="Adjuntar archivo o foto">

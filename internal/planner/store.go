@@ -1567,6 +1567,15 @@ func scanTrigger(sc interface{ Scan(...any) error }) (Trigger, error) {
 	return t, nil
 }
 
+func (s *Store) GetTrigger(ctx context.Context, id string) (Trigger, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT id,project_id,name,kind,plan_id,task_id,interval_seconds,token,enabled,next_run_at,last_run_at,created_at,updated_at FROM triggers WHERE id=?`, id)
+	t, err := scanTrigger(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return t, ErrNotFound
+	}
+	return t, err
+}
+
 func (s *Store) CreateTrigger(ctx context.Context, t Trigger) (Trigger, error) {
 	if t.ID == "" {
 		t.ID = newID()

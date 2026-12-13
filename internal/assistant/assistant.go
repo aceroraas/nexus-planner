@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -95,6 +96,21 @@ const planSupportRules = `- Cómo ayudás con objetivos y planes:
   - No te limites a emitir JSON: explicá el porqué del carril, qué se verifica y qué decide la persona. Al terminar, resumí qué quedó y el próximo paso.
   - Si la persona mezcla objetivo con plan, corregilo con suavidad y mostrá la separación con su caso concreto.`
 
+const nexusEcosystemRules = `- Mapa de Nexus (qué hace cada botón):
+  - Proyecto → Tareas: objetivos. "Nueva tarea" crea objetivo y detalle; el botón de ejecutar lanza; la papelera borra.
+  - Proyecto → Planes: carriles. "Nuevo plan" crea nombre, estrategia y criterios; "Ejecutar" lanza; la papelera borra.
+  - Proyecto → Runs: historial. Abrí un run para ver pasos, sesión, permisos, tokens y errores.
+  - Proyecto → Secretos: variables cifradas del proyecto o globales; el valor nunca se muestra.
+  - Proyecto → Automatizaciones: rutinas de opencode; Nexus solo las muestra, ejecuta, pausa o activa.
+  - Proyecto → Disparadores: intervalos o webhooks de Nexus con destino plan o tarea; pausar, activar o borrar.
+  - Proyecto → Permisos: tools con "Permitir siempre" guardado; "Revocar" vuelve a preguntar. Si el asistente pide permiso, aparece una tarjeta en el chat con Permitir una vez, Permitir siempre o Rechazar.
+  - Proyecto → Alertas: Telegram del proyecto, chat y eventos.
+  - Global: Asistente (chat, modelo, flotante), Telegram (bots), Secretos globales, Skills (global/proyecto, find-skills), MCP (config global), Nuevo proyecto.
+  - Botones clave: "Analizar carpeta" arma el brief; "Agregar con IA" abre el asistente; "Buscar con IA" usa find-skills; "Permitir siempre" guarda política; "Reintentar" retoma desde el paso fallido; "Cancelar" corta el run; "Aprobar/Rechazar" son gates humanos.
+- Relaciones: Proyecto 1..n tareas, planes, runs, secretos, disparadores y alertas. Tarea 0..1 plan; plan 1..n pasos; run 1..n pasos ejecutados; cada paso abre una sesión opencode. Un run de tarea lleva objetivo y detalle; un run de plan suelto no. Skills globales o de proyecto; MCP global; secreto de proyecto pisa al global; permisos por proyecto.
+- Manos de opencode: read, grep, glob, bash, edit, write, webfetch, task, skills y tools de MCP. Si falta un permiso, pedí "Permitir siempre" o guiá a Proyecto → Permisos.
+- Fuentes para hablar de un proyecto: brief (máximo 2.000), planes, tareas, runs y sus errores. Si está abierto, también secretos (solo nombres), disparadores, alertas y permisos. Para código y archivos, usá read, grep, glob y bash de opencode en project.path; no inventes. Si falta algo, preguntá o pedí que abran la página.`
+
 func New(store *planner.Store, client *opencode.Client, runner Runner, logger *slog.Logger) *Service {
 	if logger == nil {
 		logger = slog.Default()
@@ -166,13 +182,23 @@ func (s *Service) notify(text string) {
 	s.notifier.AssistantReady(callCtx, text)
 }
 
+type telegramAction struct {
+	Enabled        *bool   `json:"enabled"`
+	ChatID         *string `json:"chat_id"`
+	UseGlobalChat  *bool   `json:"use_global_chat"`
+	NotifySuccess  *bool   `json:"notify_success"`
+	NotifyFailure  *bool   `json:"notify_failure"`
+	NotifyApproval *bool   `json:"notify_approval"`
+	NotifyProgress *bool   `json:"notify_progress"`
+}
+
 type action struct {
 	Action          string            `json:"action"`
 	ProjectID       string            `json:"project_id"`
 	Title           string            `json:"title"`
 	Description     string            `json:"description"`
 	Status          string            `json:"status"`
-	Priority        int               `json:"priority"`
+	Priority        *int              `json:"priority"`
 	PlanID          string            `json:"plan_id"`
 	TaskID          string            `json:"task_id"`
 	RunID           string            `json:"run_id"`
@@ -184,12 +210,26 @@ type action struct {
 	Headers         map[string]string `json:"headers"`
 	Enabled         *bool             `json:"enabled"`
 	Name            string            `json:"name"`
+	Path            string            `json:"path"`
 	PlanName        string            `json:"plan_name"`
 	PlanDescription string            `json:"plan_description"`
 	Model           string            `json:"model"`
 	Effort          string            `json:"effort"`
 	Instructions    string            `json:"instructions"`
 	Steps           []planner.Step    `json:"steps"`
+	DueAt           *string           `json:"due_at"`
+	RepeatSeconds   *int              `json:"repeat_seconds"`
+	Mode            string            `json:"mode"`
+	DirectPrompt    string            `json:"direct_prompt"`
+	Directory       string            `json:"directory"`
+	Skills          []string          `json:"skills"`
+	Secrets         []string          `json:"secrets"`
+	Clear           []string          `json:"clear"`
+	UnlinkPlan      bool              `json:"unlink_plan"`
+	TriggerID       string            `json:"trigger_id"`
+	Kind            string            `json:"kind"`
+	IntervalSeconds int               `json:"interval_seconds"`
+	Telegram        *telegramAction   `json:"telegram"`
 }
 
 type ActionResult struct {
@@ -288,11 +328,24 @@ func (s *Service) prompt(ctx context.Context, project planner.Project, text stri
 	if s.client != nil {
 		skills, _ = s.client.Skills(ctx, project.Path)
 	}
+	secretNames := []string{}
+	if list, err := s.store.ListSecrets(ctx, project.ID); err == nil {
+		for _, item := range list {
+			secretNames = append(secretNames, item.Name+" ("+item.Scope+")")
+		}
+	}
+	triggers, _ := s.store.ListTriggers(ctx, project.ID)
+	policies, _ := s.store.ToolPolicies(ctx, project.ID)
+	telegram, _ := s.store.ProjectTelegram(ctx, project.ID)
 	contextJSON, _ := json.Marshal(map[string]any{
-		"project": map[string]string{"id": project.ID, "name": project.Name, "path": project.Path},
-		"plans":   plans,
-		"tasks":   tasks,
-		"skills":  skills,
+		"project":       map[string]string{"id": project.ID, "name": project.Name, "path": project.Path},
+		"plans":         plans,
+		"tasks":         tasks,
+		"skills":        skills,
+		"secret_names":  secretNames,
+		"triggers":      triggers,
+		"tool_policies": policies,
+		"telegram":      telegram,
 	})
 	var b strings.Builder
 	b.WriteString("Sos el asistente de Nexus Planner, un plano de control sobre opencode, y a la vez una sesión real de opencode en esta carpeta.\n")
@@ -303,21 +356,29 @@ func (s *Service) prompt(ctx context.Context, project planner.Project, text stri
 	b.WriteString(s.systemContext(ctx))
 	b.WriteString("\n")
 	b.WriteString(planSupportRules)
+	b.WriteString("\n")
+	b.WriteString(nexusEcosystemRules)
 	b.WriteString("\n\n")
 	b.WriteString("Contexto actual (JSON):\n")
 	b.Write(contextJSON)
 	b.WriteString("\n\nAcciones disponibles. Para ejecutar una, incluí un bloque EXACTO:\n")
+	b.WriteString(`<nexus-action>{"action":"create_project","name":"...","path":"/ruta/al/proyecto","description":"brief de hasta 2000 caracteres"}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"create_task","title":"...","description":"...","status":"todo","priority":1,"plan_id":""}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"create_task","title":"...","description":"...","status":"todo","mode":"direct","direct_prompt":"...","directory":"","model":"","effort":"","skills":[],"secrets":[]}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"run_task","task_id":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"create_objective","title":"objetivo","description":"detalle/criterios de éxito","priority":1,"plan_name":"enfoque","plan_description":"carril/criterios de aceptación","steps":[{"stage":"...","title":"...","prompt":"...","model":"","effort":"","skills":[],"approval":false}]}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"create_plan","name":"...","description":"carril/criterios de aceptación","task_id":"","model":"provider/model","effort":"high","steps":[{"stage":"...","title":"...","prompt":"...","model":"","effort":"","skills":[],"approval":false}]}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"update_plan","plan_id":"...","name":"...","description":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"run_plan","plan_id":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"create_trigger","name":"...","kind":"interval","plan_id":"","task_id":"","interval_seconds":86400,"enabled":true}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"set_trigger_enabled","trigger_id":"...","enabled":false}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"delete_trigger","trigger_id":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"retry_run","project_id":"...","run_id":"...","step_id":""}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"cancel_run","project_id":"...","run_id":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"approve_step","project_id":"...","run_id":"...","step_id":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"reject_step","project_id":"...","run_id":"...","step_id":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"update_project","project_id":"...","name":"...","description":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"update_project_telegram","project_id":"...","telegram":{"enabled":true,"use_global_chat":true,"notify_success":true,"notify_failure":true,"notify_approval":true,"notify_progress":false}}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"update_task","project_id":"...","task_id":"...","status":"done","priority":0,"title":"...","description":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"mcp_upsert","name":"...","mcp_type":"local","command":["..."],"environment":{"KEY":"VALUE"},"enabled":true}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"mcp_upsert","name":"...","mcp_type":"remote","url":"https://...","headers":{"Authorization":"Bearer ..."},"enabled":true}</nexus-action>` + "\n")
@@ -325,6 +386,9 @@ func (s *Service) prompt(ctx context.Context, project planner.Project, text stri
 	b.WriteString(`<nexus-action>{"action":"create_skill","name":"...","description":"...","instructions":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"update_skill","name":"...","description":"...","instructions":"..."}</nexus-action>` + "\n\n")
 	b.WriteString("Reglas: tarea = objetivo; plan = carril con pasos y criterios de aceptación. Ambos se complementan y tienen el mismo peso. create_objective crea ambos y los vincula. create_plan usa el proyecto actual; si recibe task_id, vincula esa tarea. Si hay un objetivo concreto, no dejes el plan suelto. ")
+	b.WriteString("Campos de tarea en create_task/update_task: due_at (RFC3339 o YYYY-MM-DD; vacío borra), repeat_seconds, mode plan|direct, direct_prompt, directory, model, effort, skills, secrets, plan_id, unlink_plan y clear (lista de campos de texto a borrar). update_task conserva lo que no envías. ")
+	b.WriteString("create_trigger acepta kind interval|webhook, un solo destino plan_id o task_id, interval_seconds y enabled. delete_trigger solo si la persona lo pide explícitamente. ")
+	b.WriteString("Secretos y tokens de Telegram son alta humana en la UI: no los pidas, no los muestres y no los escribas en acciones. ")
 	b.WriteString("Los pasos y el plan deben incluir criterios verificables; si el plan necesita un cierre, agregá un paso de verificación o aceptación. ")
 	b.WriteString("Si un paso es un gate de aprobación humana, poné \"approval\": true. ")
 	b.WriteString("Si el usuario pide algo que no podés hacer con esas acciones, explicá qué falta. ")
@@ -387,6 +451,26 @@ func (s *Service) execute(ctx context.Context, project planner.Project, a action
 		return s.executeMCP(ctx, a)
 	}
 	switch a.Action {
+	case "create_project":
+		name := strings.TrimSpace(a.Name)
+		path := strings.TrimSpace(a.Path)
+		if name == "" || path == "" {
+			return ActionResult{Type: a.Action, OK: false, Detail: "faltan name y path del proyecto"}
+		}
+		description := strings.TrimSpace(a.Description)
+		if len([]rune(description)) > planner.MaxProjectDescription {
+			return ActionResult{Type: a.Action, OK: false, Detail: fmt.Sprintf("la descripción supera %d caracteres; resumí el proyecto", planner.MaxProjectDescription)}
+		}
+		resolved, err := prepareProjectDir(path)
+		if err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		created, err := s.store.CreateProject(ctx, planner.Project{Name: name, Path: resolved, Description: description})
+		if err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		return ActionResult{Type: a.Action, OK: true, Detail: "Proyecto creado: " + created.Name, ProjectID: created.ID}
+
 	case "create_task":
 		title := strings.TrimSpace(a.Title)
 		if title == "" {
@@ -396,13 +480,39 @@ func (s *Service) execute(ctx context.Context, project planner.Project, a action
 		if status == "" {
 			status = planner.TaskTodo
 		}
+		mode, err := taskMode(a.Mode)
+		if err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		due, err := parseDueAt(a.DueAt)
+		if err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		repeat := 0
+		if a.RepeatSeconds != nil {
+			repeat = *a.RepeatSeconds
+		}
+		if repeat < 0 {
+			return ActionResult{Type: a.Action, OK: false, Detail: "repeat_seconds no puede ser negativo"}
+		}
+		priority := 0
+		if a.Priority != nil {
+			priority = *a.Priority
+		}
 		var planID *string
 		if strings.TrimSpace(a.PlanID) != "" {
-			planID = &a.PlanID
+			id := strings.TrimSpace(a.PlanID)
+			plan, perr := s.store.GetPlan(ctx, id)
+			if perr != nil || plan.ProjectID != project.ID {
+				return ActionResult{Type: a.Action, OK: false, Detail: "el plan no pertenece a este proyecto"}
+			}
+			planID = &id
 		}
 		task, err := s.store.CreateTask(ctx, planner.Task{
 			ProjectID: project.ID, Title: title, Description: strings.TrimSpace(a.Description),
-			Status: status, Priority: a.Priority, PlanID: planID,
+			Status: status, Priority: priority, DueAt: due, PlanID: planID, RepeatSeconds: repeat,
+			Mode: mode, DirectPrompt: strings.TrimSpace(a.DirectPrompt), Directory: strings.TrimSpace(a.Directory),
+			Model: strings.TrimSpace(a.Model), Effort: strings.TrimSpace(a.Effort), Skills: a.Skills, Secrets: a.Secrets,
 		})
 		if err != nil {
 			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
@@ -434,27 +544,123 @@ func (s *Service) execute(ctx context.Context, project planner.Project, a action
 		}
 		return ActionResult{Type: a.Action, OK: true, Detail: "Proyecto actualizado: " + out.Name, ProjectID: out.ID}
 
+	case "update_project_telegram":
+		if a.Telegram == nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: "falta telegram"}
+		}
+		settings, err := s.store.ProjectTelegram(ctx, project.ID)
+		if err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		if a.Telegram.Enabled != nil {
+			settings.Enabled = *a.Telegram.Enabled
+		}
+		if a.Telegram.ChatID != nil {
+			settings.ChatID = strings.TrimSpace(*a.Telegram.ChatID)
+		}
+		if a.Telegram.UseGlobalChat != nil {
+			settings.UseGlobalChat = *a.Telegram.UseGlobalChat
+		}
+		if a.Telegram.NotifySuccess != nil {
+			settings.NotifySuccess = *a.Telegram.NotifySuccess
+		}
+		if a.Telegram.NotifyFailure != nil {
+			settings.NotifyFailure = *a.Telegram.NotifyFailure
+		}
+		if a.Telegram.NotifyApproval != nil {
+			settings.NotifyApproval = *a.Telegram.NotifyApproval
+		}
+		if a.Telegram.NotifyProgress != nil {
+			settings.NotifyProgress = *a.Telegram.NotifyProgress
+		}
+		if err := s.store.SetProjectTelegram(ctx, settings); err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		state := "desactivadas"
+		if settings.Enabled {
+			state = "activadas"
+		}
+		return ActionResult{Type: a.Action, OK: true, Detail: "Alertas de Telegram " + state, ProjectID: project.ID}
+
 	case "update_task":
 		task, err := s.store.GetTask(ctx, a.TaskID)
 		if err != nil {
 			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		if task.ProjectID != project.ID {
+			return ActionResult{Type: a.Action, OK: false, Detail: "la tarea no pertenece a este proyecto"}
 		}
 		if strings.TrimSpace(a.Title) != "" {
 			task.Title = strings.TrimSpace(a.Title)
 		}
 		if strings.TrimSpace(a.Description) != "" {
 			task.Description = strings.TrimSpace(a.Description)
+		} else if cleared(a.Clear, "description") {
+			task.Description = ""
 		}
 		if strings.TrimSpace(a.Status) != "" {
 			task.Status = strings.TrimSpace(a.Status)
 		}
-		if a.Priority != 0 {
-			task.Priority = a.Priority
+		if a.Priority != nil {
+			task.Priority = *a.Priority
+		}
+		if a.DueAt != nil {
+			due, derr := parseDueAt(a.DueAt)
+			if derr != nil {
+				return ActionResult{Type: a.Action, OK: false, Detail: derr.Error()}
+			}
+			task.DueAt = due
+		}
+		if a.RepeatSeconds != nil {
+			if *a.RepeatSeconds < 0 {
+				return ActionResult{Type: a.Action, OK: false, Detail: "repeat_seconds no puede ser negativo"}
+			}
+			task.RepeatSeconds = *a.RepeatSeconds
+		}
+		if a.UnlinkPlan {
+			task.PlanID = nil
 		}
 		if strings.TrimSpace(a.PlanID) != "" {
 			planID := strings.TrimSpace(a.PlanID)
+			plan, perr := s.store.GetPlan(ctx, planID)
+			if perr != nil || plan.ProjectID != project.ID {
+				return ActionResult{Type: a.Action, OK: false, Detail: "el plan no pertenece a este proyecto"}
+			}
 			task.PlanID = &planID
 			task.Mode = planner.TaskModePlan
+		}
+		if strings.TrimSpace(a.Mode) != "" {
+			mode, merr := taskMode(a.Mode)
+			if merr != nil {
+				return ActionResult{Type: a.Action, OK: false, Detail: merr.Error()}
+			}
+			task.Mode = mode
+		}
+		if strings.TrimSpace(a.DirectPrompt) != "" {
+			task.DirectPrompt = strings.TrimSpace(a.DirectPrompt)
+		} else if cleared(a.Clear, "direct_prompt") {
+			task.DirectPrompt = ""
+		}
+		if strings.TrimSpace(a.Directory) != "" {
+			task.Directory = strings.TrimSpace(a.Directory)
+		} else if cleared(a.Clear, "directory") {
+			task.Directory = ""
+		}
+		if strings.TrimSpace(a.Model) != "" {
+			task.Model = strings.TrimSpace(a.Model)
+		} else if cleared(a.Clear, "model") {
+			task.Model = ""
+		}
+		if strings.TrimSpace(a.Effort) != "" {
+			task.Effort = strings.TrimSpace(a.Effort)
+		} else if cleared(a.Clear, "effort") {
+			task.Effort = ""
+		}
+		if a.Skills != nil {
+			task.Skills = a.Skills
+		}
+		if a.Secrets != nil {
+			task.Secrets = a.Secrets
 		}
 		if _, err := s.store.UpdateTask(ctx, task); err != nil {
 			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
@@ -465,6 +671,9 @@ func (s *Service) execute(ctx context.Context, project planner.Project, a action
 		task, err := s.store.GetTask(ctx, a.TaskID)
 		if err != nil {
 			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		if task.ProjectID != project.ID {
+			return ActionResult{Type: a.Action, OK: false, Detail: "la tarea no pertenece a este proyecto"}
 		}
 		if task.PlanID != nil && strings.TrimSpace(*task.PlanID) != "" && task.Mode != planner.TaskModeDirect {
 			run, err := s.store.CreateRun(ctx, *task.PlanID, task.ID, "assistant")
@@ -531,7 +740,7 @@ func (s *Service) execute(ctx context.Context, project planner.Project, a action
 		if len(steps) == 0 {
 			task, err := s.store.CreateTask(ctx, planner.Task{
 				ProjectID: project.ID, Title: title, Description: strings.TrimSpace(a.Description),
-				Status: planner.TaskTodo, Priority: a.Priority,
+				Status: planner.TaskTodo, Priority: actionPriority(a),
 			})
 			if err != nil {
 				return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
@@ -554,7 +763,7 @@ func (s *Service) execute(ctx context.Context, project planner.Project, a action
 		}
 		task, err := s.store.CreateTask(ctx, planner.Task{
 			ProjectID: project.ID, Title: title, Description: strings.TrimSpace(a.Description),
-			Status: planner.TaskTodo, Priority: a.Priority, PlanID: &plan.ID, Mode: planner.TaskModePlan,
+			Status: planner.TaskTodo, Priority: actionPriority(a), PlanID: &plan.ID, Mode: planner.TaskModePlan,
 		})
 		if err != nil {
 			_ = s.store.DeletePlan(ctx, plan.ID)
@@ -596,6 +805,9 @@ func (s *Service) execute(ctx context.Context, project planner.Project, a action
 		if err != nil {
 			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
 		}
+		if plan.ProjectID != project.ID {
+			return ActionResult{Type: a.Action, OK: false, Detail: "el plan no pertenece a este proyecto"}
+		}
 		if strings.TrimSpace(a.Name) != "" {
 			plan.Name = strings.TrimSpace(a.Name)
 		}
@@ -620,12 +832,101 @@ func (s *Service) execute(ctx context.Context, project planner.Project, a action
 		return ActionResult{Type: a.Action, OK: true, Detail: "Plan actualizado: " + plan.Name, PlanID: plan.ID}
 
 	case "run_plan":
+		plan, err := s.store.GetPlan(ctx, a.PlanID)
+		if err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		if plan.ProjectID != project.ID {
+			return ActionResult{Type: a.Action, OK: false, Detail: "el plan no pertenece a este proyecto"}
+		}
 		run, err := s.store.CreateRun(ctx, a.PlanID, "", "assistant")
 		if err != nil {
 			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
 		}
 		s.runner.Start(context.Background(), run.ID)
 		return ActionResult{Type: a.Action, OK: true, Detail: "Run iniciado", PlanID: a.PlanID, RunID: run.ID}
+
+	case "create_trigger":
+		name := strings.TrimSpace(a.Name)
+		if name == "" {
+			return ActionResult{Type: a.Action, OK: false, Detail: "falta name"}
+		}
+		kind := strings.TrimSpace(a.Kind)
+		if kind == "" {
+			kind = "interval"
+		}
+		if kind != "interval" && kind != "webhook" {
+			return ActionResult{Type: a.Action, OK: false, Detail: "kind inválido: interval o webhook"}
+		}
+		planID := strings.TrimSpace(a.PlanID)
+		taskID := strings.TrimSpace(a.TaskID)
+		if (planID == "") == (taskID == "") {
+			return ActionResult{Type: a.Action, OK: false, Detail: "elegí un destino: plan_id o task_id"}
+		}
+		var planRef, taskRef *string
+		if planID != "" {
+			plan, err := s.store.GetPlan(ctx, planID)
+			if err != nil || plan.ProjectID != project.ID {
+				return ActionResult{Type: a.Action, OK: false, Detail: "el plan no pertenece a este proyecto"}
+			}
+			planRef = &planID
+		}
+		if taskID != "" {
+			task, err := s.store.GetTask(ctx, taskID)
+			if err != nil || task.ProjectID != project.ID {
+				return ActionResult{Type: a.Action, OK: false, Detail: "la tarea no pertenece a este proyecto"}
+			}
+			taskRef = &taskID
+		}
+		enabled := true
+		if a.Enabled != nil {
+			enabled = *a.Enabled
+		}
+		trigger, err := s.store.CreateTrigger(ctx, planner.Trigger{
+			ProjectID: project.ID, Name: name, Kind: kind, PlanID: planRef, TaskID: taskRef,
+			IntervalSeconds: a.IntervalSeconds, Enabled: enabled,
+		})
+		if err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		detail := "Disparador creado: " + trigger.Name
+		if trigger.Kind == "webhook" {
+			detail += " · /api/hooks/" + trigger.Token
+		}
+		return ActionResult{Type: a.Action, OK: true, Detail: detail, ProjectID: project.ID}
+
+	case "set_trigger_enabled":
+		trigger, err := s.store.GetTrigger(ctx, a.TriggerID)
+		if err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		if trigger.ProjectID != project.ID {
+			return ActionResult{Type: a.Action, OK: false, Detail: "el disparador no pertenece a este proyecto"}
+		}
+		if a.Enabled == nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: "falta enabled"}
+		}
+		if err := s.store.SetTriggerEnabled(ctx, trigger.ID, *a.Enabled); err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		state := "pausado"
+		if *a.Enabled {
+			state = "activo"
+		}
+		return ActionResult{Type: a.Action, OK: true, Detail: "Disparador " + trigger.Name + " " + state, ProjectID: project.ID}
+
+	case "delete_trigger":
+		trigger, err := s.store.GetTrigger(ctx, a.TriggerID)
+		if err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		if trigger.ProjectID != project.ID {
+			return ActionResult{Type: a.Action, OK: false, Detail: "el disparador no pertenece a este proyecto"}
+		}
+		if err := s.store.DeleteTrigger(ctx, trigger.ID); err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		return ActionResult{Type: a.Action, OK: true, Detail: "Disparador borrado: " + trigger.Name, ProjectID: project.ID}
 
 	case "create_skill", "update_skill":
 		name := strings.TrimSpace(a.Name)
@@ -687,6 +988,78 @@ func validateDirs(projectPath string, steps []planner.Step) error {
 		}
 	}
 	return nil
+}
+
+func cleared(fields []string, name string) bool {
+	for _, field := range fields {
+		if strings.TrimSpace(field) == name {
+			return true
+		}
+	}
+	return false
+}
+
+func actionPriority(a action) int {
+	if a.Priority == nil {
+		return 0
+	}
+	return *a.Priority
+}
+
+func taskMode(raw string) (string, error) {
+	mode := strings.TrimSpace(raw)
+	if mode == "" {
+		return planner.TaskModePlan, nil
+	}
+	if mode != planner.TaskModePlan && mode != planner.TaskModeDirect {
+		return "", fmt.Errorf("mode inválido: usá %s o %s", planner.TaskModePlan, planner.TaskModeDirect)
+	}
+	return mode, nil
+}
+
+func prepareProjectDir(input string) (string, error) {
+	dir := strings.TrimSpace(input)
+	if dir == "" {
+		return "", fmt.Errorf("path vacío")
+	}
+	if strings.HasPrefix(dir, "~") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		dir = filepath.Join(home, strings.TrimPrefix(dir, "~"))
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(abs, 0o755); err != nil {
+		return "", err
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%s no es un directorio", abs)
+	}
+	return abs, nil
+}
+
+func parseDueAt(raw *string) (*time.Time, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	value := strings.TrimSpace(*raw)
+	if value == "" {
+		return nil, nil
+	}
+	for _, layout := range []string{time.RFC3339, "2006-01-02"} {
+		if parsed, err := time.Parse(layout, value); err == nil {
+			return &parsed, nil
+		}
+	}
+	return nil, fmt.Errorf("due_at inválido: usá RFC3339 o YYYY-MM-DD")
 }
 
 func cleanSteps(in []planner.Step) []planner.Step {
@@ -843,7 +1216,7 @@ func (s *Service) systemContext(ctx context.Context) string {
 - Identidad: sos Nexus + opencode a la vez. Nexus ordena, guarda y aprueba; opencode ejecuta con tools. Podés usar ambos en el mismo turno.
 - Modelo mental: **Tarea = objetivo** (qué hay que lograr y criterios de éxito). **Plan = carril** (cómo lograrlo, con pasos concretos y criterios de aceptación/verificación). Ambos se complementan y tienen el mismo peso: el plan es el carril para cumplir el objetivo, no una guía genérica. No pongas el objetivo como descripción del plan ni el procedimiento como descripción de la tarea.
 - Si piden un resultado, creá/actualizá una tarea. Si piden cómo lograrlo, creá un plan y vinculalo a esa tarea. Si piden ambos, usá create_objective (crea tarea + plan). Si la tarea ya existe, create_plan con task_id. Un plan suelto es un procedimiento reutilizable; si hay un objetivo concreto, no lo dejes sin tarea.
-- Acciones que podés emitir: update_project, update_task, create_task, create_objective, run_task, create_plan, update_plan, run_plan, retry_run, cancel_run, approve_step, reject_step, create_skill, update_skill, mcp_upsert, mcp_remove.
+- Acciones que podés emitir: create_project, update_project, update_task, create_task, create_objective, run_task, create_plan, update_plan, run_plan, retry_run, cancel_run, approve_step, reject_step, create_trigger, set_trigger_enabled, delete_trigger, update_project_telegram, create_skill, update_skill, mcp_upsert, mcp_remove.
 - Antes de create_skill, buscá el catálogo global y del proyecto, y usá la skill find-skills si está disponible. Si ya existe, no la dupliques: usá update_skill.
 - Los MCP son globales: mcp_upsert/mcp_remove editan la config global de opencode. No muestres tokens, headers ni valores de environment.
 - Flujo MCP: si piden agregar/editar un MCP, preguntá nombre, si es local o remoto, command o URL, environment/headers y si queda activo. Revisá la config actual para no duplicar. Después usá mcp_upsert.
@@ -1049,7 +1422,8 @@ func (s *Service) runChatPrompt(ctx context.Context, run planner.Run, plan plann
 	var b strings.Builder
 	b.WriteString("Sos el asistente de Nexus Planner. Estás revisando un run concreto con la persona.\n")
 	b.WriteString("No edites archivos. Si querés cambiar el plan, incluí un bloque <nexus-action>{\"action\":\"update_plan\",...}</nexus-action>.\n")
-	b.WriteString(planSupportRules + "\n\n")
+	b.WriteString(planSupportRules + "\n")
+	b.WriteString("- Fuentes del run: usá el contexto del run, el proyecto, el plan y la tarea; si falta detalle, leé archivos del proyecto con read/grep/glob/bash. No inventes.\n\n")
 	b.WriteString("Contexto del run:\n")
 	b.WriteString(s.runContext(ctx, run, plan, project))
 	b.WriteString("\n\nAcciones: update_plan, create_plan, create_task, run_plan, create_skill (mismo formato que el asistente).\n")
@@ -1175,6 +1549,69 @@ func (s *Service) runGlobalJob(id, text string, files []opencode.PromptFile, pag
 	s.logger.Info("assistant.job.completed", "job", id)
 }
 
+func (s *Service) GlobalPermissions(ctx context.Context) ([]opencode.PermissionRequest, error) {
+	if s.client == nil {
+		return nil, fmt.Errorf("opencode no disponible")
+	}
+	sessionID, err := s.store.GlobalAssistantSession(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(sessionID) == "" {
+		return []opencode.PermissionRequest{}, nil
+	}
+	home, _ := os.UserHomeDir()
+	if home == "" {
+		home, _ = os.Getwd()
+	}
+	items, err := s.client.Permissions(ctx, home)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]opencode.PermissionRequest, 0)
+	for _, item := range items {
+		if item.SessionID == sessionID {
+			out = append(out, item)
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) ReplyGlobalPermission(ctx context.Context, requestID, decision, message string) error {
+	if s.client == nil {
+		return fmt.Errorf("opencode no disponible")
+	}
+	decision = strings.TrimSpace(decision)
+	if decision != "once" && decision != "always" && decision != "reject" {
+		return fmt.Errorf("decisión inválida: usá once, always o reject")
+	}
+	sessionID, err := s.store.GlobalAssistantSession(ctx)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(sessionID) == "" {
+		return fmt.Errorf("no hay sesión global del asistente")
+	}
+	home, _ := os.UserHomeDir()
+	if home == "" {
+		home, _ = os.Getwd()
+	}
+	items, err := s.client.Permissions(ctx, home)
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		if item.ID != requestID || item.SessionID != sessionID {
+			continue
+		}
+		if decision == "always" {
+			_ = s.store.SetToolPolicy(ctx, "", item.Action, "allow")
+		}
+		return s.client.ReplyPermission(ctx, item.SessionID, item.ID, decision, message)
+	}
+	return fmt.Errorf("permiso no encontrado para el asistente global")
+}
+
 func (s *Service) globalTurn(ctx context.Context, text string, files []opencode.PromptFile, page *PageContext) (planner.AssistantMessage, error) {
 	sessionID, err := s.ensureGlobalSession(ctx)
 	if err != nil {
@@ -1241,6 +1678,8 @@ func globalPromptText(system, global string, page *PageContext, text string) str
 	b.WriteString(system)
 	b.WriteString("\n")
 	b.WriteString(planSupportRules)
+	b.WriteString("\n")
+	b.WriteString(nexusEcosystemRules)
 	b.WriteString("\n\nProyectos y contexto:\n")
 	b.WriteString(global)
 	if block := pageContextPrompt(page); block != "" {
@@ -1248,17 +1687,23 @@ func globalPromptText(system, global string, page *PageContext, text string) str
 		b.WriteString(block)
 	}
 	b.WriteString("\n\nAcciones (siempre con project_id cuando corresponda):\n")
+	b.WriteString(`<nexus-action>{"action":"create_project","name":"...","path":"/ruta/al/proyecto","description":"brief de hasta 2000 caracteres"}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"create_task","project_id":"...","title":"...","description":"...","status":"todo","priority":1,"plan_id":""}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"create_task","project_id":"...","title":"...","description":"...","status":"todo","mode":"direct","direct_prompt":"...","directory":"","model":"","effort":"","skills":[],"secrets":[]}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"run_task","project_id":"...","task_id":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"create_objective","project_id":"...","title":"objetivo","description":"detalle/criterios de éxito","priority":1,"plan_name":"enfoque","plan_description":"carril/criterios de aceptación","steps":[{"stage":"...","title":"...","prompt":"...","model":"","effort":"","skills":[],"approval":false}]}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"create_plan","project_id":"...","name":"...","description":"carril/criterios de aceptación","task_id":"","model":"provider/model","effort":"high","steps":[{"stage":"...","title":"...","prompt":"...","model":"","effort":"","skills":[],"approval":false}]}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"update_plan","project_id":"...","plan_id":"...","name":"...","description":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"run_plan","project_id":"...","plan_id":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"create_trigger","project_id":"...","name":"...","kind":"interval","plan_id":"","task_id":"","interval_seconds":86400,"enabled":true}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"set_trigger_enabled","project_id":"...","trigger_id":"...","enabled":false}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"delete_trigger","project_id":"...","trigger_id":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"retry_run","project_id":"...","run_id":"...","step_id":""}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"cancel_run","project_id":"...","run_id":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"approve_step","project_id":"...","run_id":"...","step_id":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"reject_step","project_id":"...","run_id":"...","step_id":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"update_project","project_id":"...","name":"...","description":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"update_project_telegram","project_id":"...","telegram":{"enabled":true,"use_global_chat":true,"notify_success":true,"notify_failure":true,"notify_approval":true,"notify_progress":false}}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"update_task","project_id":"...","task_id":"...","status":"done","priority":0,"title":"...","description":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"mcp_upsert","name":"...","mcp_type":"local","command":["..."],"environment":{"KEY":"VALUE"},"enabled":true}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"mcp_upsert","name":"...","mcp_type":"remote","url":"https://...","headers":{"Authorization":"Bearer ..."},"enabled":true}</nexus-action>` + "\n")
@@ -1266,6 +1711,9 @@ func globalPromptText(system, global string, page *PageContext, text string) str
 	b.WriteString(`<nexus-action>{"action":"create_skill","project_id":"...","name":"...","description":"...","instructions":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"update_skill","project_id":"...","name":"...","description":"...","instructions":"..."}</nexus-action>` + "\n")
 	b.WriteString("Tarea = objetivo; plan = carril con pasos y criterios de aceptación. Ambos se complementan y tienen el mismo peso. Si piden ambos, usá create_objective; si ya existe la tarea, create_plan con task_id. Si hay un objetivo concreto, no dejes el plan suelto.\n")
+	b.WriteString("Campos de tarea en create_task/update_task: due_at (RFC3339 o YYYY-MM-DD; vacío borra), repeat_seconds, mode plan|direct, direct_prompt, directory, model, effort, skills, secrets, plan_id, unlink_plan y clear (lista de campos de texto a borrar). update_task conserva lo que no envías.\n")
+	b.WriteString("create_trigger acepta kind interval|webhook, un solo destino plan_id o task_id, interval_seconds y enabled. delete_trigger solo si la persona lo pide explícitamente.\n")
+	b.WriteString("Secretos y tokens de Telegram son alta humana en la UI: no los pidas, no los muestres y no los escribas en acciones.\n")
 	b.WriteString("Si un paso es un gate de aprobación humana, poné \"approval\": true.\n")
 	b.WriteString("\nMensaje de la persona:\n" + text)
 	return b.String()
@@ -1355,14 +1803,38 @@ func (s *Service) globalContext(ctx context.Context, page *PageContext) string {
 		FailedStep    string `json:"failed_step,omitempty"`
 		FailedStepErr string `json:"failed_step_error,omitempty"`
 	}
+	type triggerView struct {
+		ID              string `json:"id"`
+		Name            string `json:"name"`
+		Kind            string `json:"kind"`
+		PlanID          string `json:"plan_id,omitempty"`
+		TaskID          string `json:"task_id,omitempty"`
+		IntervalSeconds int    `json:"interval_seconds,omitempty"`
+		Enabled         bool   `json:"enabled"`
+		Webhook         string `json:"webhook,omitempty"`
+	}
+	type telegramView struct {
+		Enabled        bool   `json:"enabled"`
+		ChatID         string `json:"chat_id,omitempty"`
+		UseGlobalChat  bool   `json:"use_global_chat"`
+		NotifySuccess  bool   `json:"notify_success"`
+		NotifyFailure  bool   `json:"notify_failure"`
+		NotifyApproval bool   `json:"notify_approval"`
+		NotifyProgress bool   `json:"notify_progress"`
+	}
 	type projectView struct {
-		ID          string     `json:"id"`
-		Name        string     `json:"name"`
-		Path        string     `json:"path"`
-		Description string     `json:"description,omitempty"`
-		Plans       []planView `json:"plans"`
-		Tasks       []taskView `json:"tasks"`
-		Runs        []runView  `json:"runs,omitempty"`
+		ID          string        `json:"id"`
+		Name        string        `json:"name"`
+		Path        string        `json:"path"`
+		Description string        `json:"description,omitempty"`
+		Plans       []planView    `json:"plans"`
+		Tasks       []taskView    `json:"tasks"`
+		Runs        []runView     `json:"runs,omitempty"`
+		SecretNames []string      `json:"secret_names,omitempty"`
+		Skills      []string      `json:"skills,omitempty"`
+		Triggers    []triggerView `json:"triggers,omitempty"`
+		Policies    []string      `json:"tool_policies,omitempty"`
+		Telegram    *telegramView `json:"telegram,omitempty"`
 	}
 	out := make([]projectView, 0, len(projects))
 	for i, p := range projects {
@@ -1417,6 +1889,48 @@ func (s *Service) globalContext(ctx context.Context, page *PageContext) string {
 				pv.Tasks = append(pv.Tasks, tv)
 			}
 		}
+		if p.ID == currentProject {
+			if s.client != nil {
+				if skills, err := s.client.Skills(ctx, p.Path); err == nil {
+					for _, skill := range skills {
+						pv.Skills = append(pv.Skills, skill.Name)
+					}
+				}
+			}
+			if secrets, err := s.store.ListSecrets(ctx, p.ID); err == nil {
+				for _, item := range secrets {
+					pv.SecretNames = append(pv.SecretNames, item.Name+" ("+item.Scope+")")
+				}
+			}
+			if triggers, err := s.store.ListTriggers(ctx, p.ID); err == nil {
+				for _, trigger := range triggers {
+					view := triggerView{ID: trigger.ID, Name: trigger.Name, Kind: trigger.Kind, IntervalSeconds: trigger.IntervalSeconds, Enabled: trigger.Enabled}
+					if trigger.PlanID != nil {
+						view.PlanID = *trigger.PlanID
+					}
+					if trigger.TaskID != nil {
+						view.TaskID = *trigger.TaskID
+					}
+					if trigger.Kind == "webhook" {
+						view.Webhook = "/api/hooks/" + trigger.Token
+					}
+					pv.Triggers = append(pv.Triggers, view)
+				}
+			}
+			if policies, err := s.store.ToolPolicies(ctx, p.ID); err == nil {
+				for action := range policies {
+					pv.Policies = append(pv.Policies, action)
+				}
+				sort.Strings(pv.Policies)
+			}
+			if telegram, err := s.store.ProjectTelegram(ctx, p.ID); err == nil {
+				pv.Telegram = &telegramView{
+					Enabled: telegram.Enabled, ChatID: telegram.ChatID, UseGlobalChat: telegram.UseGlobalChat,
+					NotifySuccess: telegram.NotifySuccess, NotifyFailure: telegram.NotifyFailure,
+					NotifyApproval: telegram.NotifyApproval, NotifyProgress: telegram.NotifyProgress,
+				}
+			}
+		}
 		if i < 10 {
 			if runs, err := s.store.ListRuns(ctx, p.ID, 3); err == nil {
 				for _, run := range runs {
@@ -1456,6 +1970,10 @@ func (s *Service) runGlobalActions(ctx context.Context, raw string) []ActionResu
 			out = append(out, s.executeMCP(ctx, a))
 			continue
 		}
+		if a.Action == "create_project" {
+			out = append(out, s.execute(ctx, planner.Project{}, a))
+			continue
+		}
 		projectID := strings.TrimSpace(a.ProjectID)
 		if projectID == "" && a.PlanID != "" {
 			if plan, err := s.store.GetPlan(ctx, a.PlanID); err == nil {
@@ -1465,6 +1983,11 @@ func (s *Service) runGlobalActions(ctx context.Context, raw string) []ActionResu
 		if projectID == "" && a.TaskID != "" {
 			if task, err := s.store.GetTask(ctx, a.TaskID); err == nil {
 				projectID = task.ProjectID
+			}
+		}
+		if projectID == "" && a.TriggerID != "" {
+			if trigger, err := s.store.GetTrigger(ctx, a.TriggerID); err == nil {
+				projectID = trigger.ProjectID
 			}
 		}
 		if projectID == "" && a.RunID != "" {

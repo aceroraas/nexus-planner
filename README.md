@@ -42,7 +42,7 @@ muestra.
 - Disparadores Nexus: intervalo y webhook por plan o tarea directa.
 - Secretos cifrados AES-256-GCM; el paso los recibe como archivo temporal 0600.
 - Vista de run con track animado, sesión en vivo, tool calls y detalle.
-- Asistente global: crea/edita planes, tareas y skills desde chat.
+- Asistente global: crea/edita proyectos, tareas completas, planes, disparadores y skills desde chat.
 - Carpetas existentes de opencode para crear proyectos.
 - Daemon único en Go + SQLite + UI React embebida en el binario.
 
@@ -242,6 +242,12 @@ Documentación completa: [`docs/como-arrancar.md`](docs/como-arrancar.md).
   pasos, ejecutar tareas y actualizarlas, además de crear planes y skills.
 - Al crear un plan, separa objetivo (tarea) de carril (plan), pide criterios de
   éxito, propone pasos verificables y un cierre de aceptación.
+- Conoce el mapa de la UI: qué hace cada pestaña y botón, y cómo se relacionan
+  proyecto, tarea, plan, run, paso y sesión de opencode.
+- Puede crear proyectos, tareas completas y disparadores; también pausarlos o
+  borrarlos. Los secretos y tokens de Telegram quedan como alta humana.
+- Si opencode pide permiso durante un turno, el chat muestra Permitir una vez,
+  Permitir siempre o Rechazar; el "siempre" queda para el asistente global.
 - Los turnos corren en segundo plano: navegar o recargar no los corta.
 - Aviso en la app al terminar y mensaje por Telegram si la ventana no está
   visible/enfocada.

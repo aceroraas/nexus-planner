@@ -115,6 +115,8 @@ func New(d Deps) *Server {
 	mux.HandleFunc("GET /api/assistant/global/messages", s.globalAssistantMessages)
 	mux.HandleFunc("POST /api/assistant/global/messages", s.globalAssistantSend)
 	mux.HandleFunc("GET /api/assistant/global/job", s.globalAssistantJob)
+	mux.HandleFunc("GET /api/assistant/global/permissions", s.globalAssistantPermissions)
+	mux.HandleFunc("POST /api/assistant/global/permissions/{requestID}", s.replyGlobalAssistantPermission)
 	mux.HandleFunc("POST /api/presence", s.presencePing)
 	mux.HandleFunc("DELETE /api/assistant/global/messages", s.clearGlobalAssistant)
 	mux.HandleFunc("GET /api/assistant/{projectID}/messages", s.assistantMessages)
@@ -1707,6 +1709,45 @@ func (s *Server) presencePing(w http.ResponseWriter, r *http.Request) {
 	}
 	s.presence.Touch(in.ClientID, in.Visible)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) globalAssistantPermissions(w http.ResponseWriter, r *http.Request) {
+	if s.assistant == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"data": []opencode.PermissionRequest{}})
+		return
+	}
+	items, err := s.assistant.GlobalPermissions(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if items == nil {
+		items = []opencode.PermissionRequest{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": items})
+}
+
+func (s *Server) replyGlobalAssistantPermission(w http.ResponseWriter, r *http.Request) {
+	if s.assistant == nil {
+		writeError(w, http.StatusServiceUnavailable, "asistente no disponible", "")
+		return
+	}
+	var in struct {
+		Decision string `json:"decision"`
+		Message  string `json:"message"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if in.Decision != "once" && in.Decision != "always" && in.Decision != "reject" {
+		writeError(w, http.StatusBadRequest, "decisión inválida", "once, always o reject")
+		return
+	}
+	if err := s.assistant.ReplyGlobalPermission(r.Context(), r.PathValue("requestID"), in.Decision, in.Message); err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) globalAssistantJob(w http.ResponseWriter, r *http.Request) {

@@ -4,6 +4,7 @@ import { api } from '../api'
 import { newClientId } from '../client'
 import { friendlyError } from '../errors'
 import type { AssistantMessage, PageContext } from '../types'
+import { AssistantPermissions } from './AssistantPermissions'
 import { ChatMessage, messagesEqual } from './Chat'
 import { Spinner } from './Ui'
 
@@ -229,6 +230,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
 
       {visibleError && <div className="error-box" role="alert">{visibleError}</div>}
 
+      <AssistantPermissions active={sending} />
       <div className="floating-composer">
         <textarea
           ref={composerRef}

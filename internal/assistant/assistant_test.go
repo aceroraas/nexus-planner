@@ -175,6 +175,8 @@ func TestGlobalPromptTextKeepsActionProtocol(t *testing.T) {
 		"Acciones (siempre con project_id cuando corresponda):",
 		"Cómo ayudás con objetivos y planes",
 		"Proponé el plan como carril",
+		"Mapa de Nexus",
+		"Fuentes para hablar de un proyecto",
 		`<nexus-action>{"action":"create_task"`,
 		`<nexus-action>{"action":"create_plan"`,
 		"Mensaje de la persona:\n¿qué es esto?",
@@ -279,10 +281,14 @@ func TestGlobalContextIncludesFailedRunDetails(t *testing.T) {
 	steps[0].Error = "boom de UI"
 	_ = store.UpdateRunStep(ctx, steps[0])
 	_ = store.FinishRun(ctx, run.ID, planner.RunFailed, "falló la UI")
+	_ = store.SetToolPolicy(ctx, project.ID, "shell", "allow")
+	_, _ = store.SetSecret(ctx, project.ID, "NEXUS_DEPLOY_TOKEN", "project", "enc")
+	_, _ = store.CreateTrigger(ctx, planner.Trigger{ProjectID: project.ID, Name: "Cada día", Kind: "interval", PlanID: &plan.ID, IntervalSeconds: 86400, Enabled: true})
+	_ = store.SetProjectTelegram(ctx, planner.ProjectTelegram{ProjectID: project.ID, Enabled: true, ChatID: "123", NotifySuccess: true})
 
 	svc := New(store, nil, &fakeRunner{}, nil)
-	got := svc.globalContext(ctx, nil)
-	for _, want := range []string{run.ID, "Fix bugs UI", "run_error", "failed_step", "boom de UI"} {
+	got := svc.globalContext(ctx, &PageContext{ProjectID: project.ID})
+	for _, want := range []string{run.ID, "Fix bugs UI", "run_error", "failed_step", "boom de UI", "secret_names", "NEXUS_DEPLOY_TOKEN", "triggers", "tool_policies", "shell", "telegram", "123"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("globalContext no contiene %q: %s", want, got)
 		}
@@ -425,7 +431,7 @@ func TestCreateObjectiveCreatesTaskAndLinkedPlan(t *testing.T) {
 	svc := New(store, nil, &fakeRunner{}, nil)
 	res := svc.execute(ctx, project, action{
 		Action: "create_objective", Title: "Conector de progreso", Description: "la línea tacha el icono",
-		PlanName: "Plan conector", PlanDescription: "cómo arreglar el conector", Priority: 2,
+		PlanName: "Plan conector", PlanDescription: "cómo arreglar el conector", Priority: intPtr(2),
 		Steps: []planner.Step{{Title: "Paso uno", Prompt: "arreglar"}},
 	})
 	if !res.OK || res.TaskID == "" || res.PlanID == "" {
@@ -461,5 +467,238 @@ func TestCreatePlanLinksExistingTask(t *testing.T) {
 	linked, _ := store.GetTask(ctx, task.ID)
 	if linked.PlanID == nil || *linked.PlanID != res.PlanID {
 		t.Fatalf("task no vinculada: %+v", linked)
+	}
+}
+
+func intPtr(v int) *int { return &v }
+
+func stringPtr(v string) *string { return &v }
+
+func TestNexusEcosystemRulesCoverUIAndRelations(t *testing.T) {
+	for _, want := range []string{
+		"Proyecto → Tareas",
+		"Proyecto → Planes",
+		"Proyecto → Permisos",
+		"Automatizaciones",
+		"Disparadores",
+		"Alertas",
+		"Analizar carpeta",
+		"Permitir siempre",
+		"Tarea 0..1 plan",
+		"cada paso abre una sesión opencode",
+		"secretos (solo nombres)",
+		"read, grep, glob y bash",
+	} {
+		if !strings.Contains(nexusEcosystemRules, want) {
+			t.Fatalf("nexusEcosystemRules no contiene %q:\n%s", want, nexusEcosystemRules)
+		}
+	}
+}
+
+func TestCreateTaskWithFullFields(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer store.Close()
+	project, _ := store.CreateProject(ctx, planner.Project{Name: "Demo", Path: t.TempDir()})
+	svc := New(store, nil, &fakeRunner{}, nil)
+	res := svc.execute(ctx, project, action{
+		Action: "create_task", Title: "Revisar deploy", Description: "criterios", Priority: intPtr(2),
+		DueAt: stringPtr("2026-12-31"), RepeatSeconds: intPtr(3600), Mode: planner.TaskModeDirect,
+		DirectPrompt: "revisá el deploy", Directory: "apps/api", Model: "p/m", Effort: "high",
+		Skills: []string{"s1"}, Secrets: []string{"NEXUS_TOKEN"},
+	})
+	if !res.OK || res.TaskID == "" {
+		t.Fatalf("result = %+v", res)
+	}
+	task, err := store.GetTask(ctx, res.TaskID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if task.Priority != 2 || task.Mode != planner.TaskModeDirect || task.RepeatSeconds != 3600 ||
+		task.DirectPrompt != "revisá el deploy" || task.Directory != "apps/api" || task.Model != "p/m" ||
+		task.Effort != "high" || len(task.Skills) != 1 || len(task.Secrets) != 1 || task.DueAt == nil {
+		t.Fatalf("task = %+v", task)
+	}
+}
+
+func TestUpdateTaskWithFullFields(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer store.Close()
+	project, _ := store.CreateProject(ctx, planner.Project{Name: "Demo", Path: t.TempDir()})
+	plan, _ := store.CreatePlan(ctx, planner.Plan{ProjectID: project.ID, Name: "Carril", Enabled: true})
+	task, _ := store.CreateTask(ctx, planner.Task{ProjectID: project.ID, Title: "Objetivo", Status: planner.TaskTodo})
+	svc := New(store, nil, &fakeRunner{}, nil)
+	res := svc.execute(ctx, project, action{
+		Action: "update_task", TaskID: task.ID, Status: planner.TaskDone, Priority: intPtr(0),
+		Description: "detalle", DirectPrompt: "hacer", Directory: "apps/api",
+		PlanID: plan.ID, DueAt: stringPtr("2026-12-30"), RepeatSeconds: intPtr(86400),
+		Mode: planner.TaskModePlan, Model: "p/m", Effort: "low", Skills: []string{"s"}, Secrets: []string{"NEXUS_X"},
+	})
+	if !res.OK {
+		t.Fatalf("result = %+v", res)
+	}
+	updated, _ := store.GetTask(ctx, task.ID)
+	if updated.Status != planner.TaskDone || updated.Priority != 0 || updated.PlanID == nil || *updated.PlanID != plan.ID ||
+		updated.RepeatSeconds != 86400 || updated.Model != "p/m" || updated.Effort != "low" ||
+		len(updated.Skills) != 1 || len(updated.Secrets) != 1 || updated.DueAt == nil ||
+		updated.Description != "detalle" || updated.DirectPrompt != "hacer" || updated.Directory != "apps/api" {
+		t.Fatalf("task = %+v", updated)
+	}
+	res = svc.execute(ctx, project, action{
+		Action: "update_task", TaskID: task.ID, UnlinkPlan: true, DueAt: stringPtr(""),
+		Clear: []string{"description", "direct_prompt", "directory", "model", "effort"},
+	})
+	if !res.OK {
+		t.Fatalf("unlink result = %+v", res)
+	}
+	updated, _ = store.GetTask(ctx, task.ID)
+	if updated.PlanID != nil || updated.DueAt != nil || updated.Description != "" || updated.DirectPrompt != "" ||
+		updated.Directory != "" || updated.Model != "" || updated.Effort != "" {
+		t.Fatalf("no se limpiaron plan/due/campos: %+v", updated)
+	}
+}
+
+func TestCreateProjectAction(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer store.Close()
+	svc := New(store, nil, &fakeRunner{}, nil)
+	path := filepath.Join(t.TempDir(), "proyecto")
+	res := svc.execute(ctx, planner.Project{}, action{
+		Action: "create_project", Name: "Nuevo", Path: path, Description: "brief",
+	})
+	if !res.OK || res.ProjectID == "" {
+		t.Fatalf("result = %+v", res)
+	}
+	project, err := store.GetProject(ctx, res.ProjectID)
+	if err != nil || project.Name != "Nuevo" || project.Description != "brief" {
+		t.Fatalf("project = %+v err=%v", project, err)
+	}
+}
+
+func TestTriggerActions(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer store.Close()
+	project, _ := store.CreateProject(ctx, planner.Project{Name: "Demo", Path: t.TempDir()})
+	plan, _ := store.CreatePlan(ctx, planner.Plan{ProjectID: project.ID, Name: "Carril", Enabled: true})
+	svc := New(store, nil, &fakeRunner{}, nil)
+	res := svc.execute(ctx, project, action{
+		Action: "create_trigger", Name: "Cada día", Kind: "interval", PlanID: plan.ID,
+		IntervalSeconds: 86400, Enabled: boolPtr(true),
+	})
+	if !res.OK {
+		t.Fatalf("create trigger = %+v", res)
+	}
+	triggers, _ := store.ListTriggers(ctx, project.ID)
+	if len(triggers) != 1 || !triggers[0].Enabled {
+		t.Fatalf("triggers = %+v", triggers)
+	}
+	res = svc.execute(ctx, project, action{
+		Action: "set_trigger_enabled", TriggerID: triggers[0].ID, Enabled: boolPtr(false),
+	})
+	if !res.OK {
+		t.Fatalf("disable = %+v", res)
+	}
+	triggers, _ = store.ListTriggers(ctx, project.ID)
+	if triggers[0].Enabled {
+		t.Fatal("el disparador no se pausó")
+	}
+	res = svc.execute(ctx, project, action{Action: "delete_trigger", TriggerID: triggers[0].ID})
+	if !res.OK {
+		t.Fatalf("delete = %+v", res)
+	}
+	triggers, _ = store.ListTriggers(ctx, project.ID)
+	if len(triggers) != 0 {
+		t.Fatalf("triggers después de borrar = %+v", triggers)
+	}
+}
+
+func boolPtr(v bool) *bool { return &v }
+
+func TestUpdateProjectTelegramAction(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer store.Close()
+	project, _ := store.CreateProject(ctx, planner.Project{Name: "Demo", Path: t.TempDir()})
+	svc := New(store, nil, &fakeRunner{}, nil)
+	res := svc.execute(ctx, project, action{
+		Action: "update_project_telegram",
+		Telegram: &telegramAction{
+			Enabled: boolPtr(true), ChatID: stringPtr("-100123"), UseGlobalChat: boolPtr(false),
+			NotifySuccess: boolPtr(true), NotifyFailure: boolPtr(true), NotifyApproval: boolPtr(true),
+			NotifyProgress: boolPtr(false),
+		},
+	})
+	if !res.OK {
+		t.Fatalf("result = %+v", res)
+	}
+	settings, _ := store.ProjectTelegram(ctx, project.ID)
+	if !settings.Enabled || settings.ChatID != "-100123" || settings.UseGlobalChat || !settings.NotifyApproval || settings.NotifyProgress {
+		t.Fatalf("settings = %+v", settings)
+	}
+}
+
+func TestGlobalPermissionsAndReply(t *testing.T) {
+	ctx := context.Background()
+	replied := ""
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/permission/request" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []opencode.PermissionRequest{
+				{ID: "req1", SessionID: "ses1", Action: "bash", Resources: []string{"echo hola"}},
+				{ID: "req2", SessionID: "otra", Action: "edit"},
+			}})
+		case strings.HasSuffix(r.URL.Path, "/permission/req1/reply") && r.Method == http.MethodPost:
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			replied = body["decision"]
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer store.Close()
+	if err := store.SetGlobalAssistantSession(ctx, "ses1"); err != nil {
+		t.Fatalf("session: %v", err)
+	}
+	svc := New(store, opencode.NewClient(server.URL, ""), nil, nil)
+	items, err := svc.GlobalPermissions(ctx)
+	if err != nil {
+		t.Fatalf("permissions: %v", err)
+	}
+	if len(items) != 1 || items[0].ID != "req1" {
+		t.Fatalf("items = %+v", items)
+	}
+	if err := svc.ReplyGlobalPermission(ctx, "req1", "always", ""); err != nil {
+		t.Fatalf("reply: %v", err)
+	}
+	if replied != "always" {
+		t.Fatalf("decision enviada = %q", replied)
+	}
+	policies, _ := store.ToolPolicies(ctx, "")
+	if policies["bash"] != "allow" {
+		t.Fatalf("política global = %+v", policies)
 	}
 }

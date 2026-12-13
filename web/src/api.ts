@@ -126,6 +126,12 @@ export const api = {
   globalAssistantMessages: (signal?: AbortSignal) => request<{ data: AssistantMessage[] }>('/api/assistant/global/messages', { signal }),
   clearGlobalAssistantChat: () => request<void>('/api/assistant/global/messages', { method: 'DELETE' }),
   globalAssistantJob: (signal?: AbortSignal) => request<{ job: AssistantJob }>('/api/assistant/global/job', { signal }),
+  globalAssistantPermissions: (signal?: AbortSignal) => request<{ data: PermissionRequest[] }>('/api/assistant/global/permissions', { signal }),
+  replyGlobalAssistantPermission: (requestID: string, decision: 'once' | 'always' | 'reject') =>
+    request<{ ok: boolean }>(`/api/assistant/global/permissions/${encodeURIComponent(requestID)}`, {
+      method: 'POST',
+      body: JSON.stringify({ decision }),
+    }),
   globalAssistantSend: (text: string, files: PromptFile[] = [], context?: PageContext) =>
     request<{ user: AssistantMessage; job: AssistantJob }>('/api/assistant/global/messages', {
       method: 'POST',

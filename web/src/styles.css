@@ -1332,3 +1332,10 @@ textarea:focus-visible { scroll-margin-bottom: 96px; }
 .form .input-with-icon input { padding-left: 32px; padding-right: 32px; }
 .icon-btn.input-clear { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 24px; height: 24px; min-width: 0; border: 0; background: transparent; }
 @media (max-width: 640px) { .skill-filter-grid { grid-template-columns: 1fr; } }
+
+.assistant-permissions { margin: 0 12px 8px; padding: 10px; }
+.assistant-permissions .panel-head p { font-size: 11px; }
+.floating-assistant .assistant-permissions { margin: 0 12px 8px; }
+.assistant-permissions .permission-card { padding: 7px 9px; }
+.assistant-permissions .permission-card strong { font-size: 11px; }
+.assistant-permissions .permission-card small { font-size: 9px; }
