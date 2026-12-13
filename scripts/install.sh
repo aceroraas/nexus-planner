@@ -4,8 +4,8 @@
 # One command, from a clone or from the published release:
 #
 #   bash scripts/install.sh
-#   curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/main/scripts/install.sh \
-#     | NEXUS_REPO=OWNER/REPO bash
+#   curl -fsSL https://raw.githubusercontent.com/aceroraas/nexus-planner/main/scripts/install.sh \
+#     | NEXUS_REPO=aceroraas/nexus-planner bash
 #
 # It installs opencode if it is missing, then the Nexus binary, data directory,
 # credentials and a user service (systemd when available).

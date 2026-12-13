@@ -29,27 +29,43 @@ compilar desde el código fuente:
 
 ## 2. Instalación
 
-### Un solo comando
+Al día de hoy no hay un release publicado. Hasta que exista `v0.1.0`, el camino
+recomendado es **desde un clone**.
+
+### Desde un clone
+
+```bash
+git clone https://github.com/aceroraas/nexus-planner.git nexus
+cd nexus
+bash scripts/install.sh
+```
+
+Si tenés Go y Node, compila. Si no, descarga el release del repositorio
+detectado en `origin` cuando exista. También podés forzar el build:
+
+```bash
+bash scripts/install.sh --build
+```
+
+### Un solo comando (requiere un release)
 
 Linux, desde el repositorio publicado:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/main/scripts/install.sh \
-  | NEXUS_REPO=OWNER/REPO bash
+curl -fsSL https://raw.githubusercontent.com/aceroraas/nexus-planner/main/scripts/install.sh \
+  | NEXUS_REPO=aceroraas/nexus-planner bash
 ```
 
 Windows, desde PowerShell:
 
 ```powershell
 $s = "$env:TEMP\nexus-install.ps1"
-irm https://raw.githubusercontent.com/OWNER/REPO/main/scripts/install.ps1 -OutFile $s
-& $s -Repo OWNER/REPO
+irm https://raw.githubusercontent.com/aceroraas/nexus-planner/main/scripts/install.ps1 -OutFile $s
+& $s -Repo aceroraas/nexus-planner
 ```
 
-Reemplazá `OWNER/REPO` por el repositorio real.
-El modo de un solo comando descarga el **último release**. Si todavía no
-publicaste un tag, usá el clone o generá el paquete con `make dist` /
-`make windows-dist` (ver CI y releases).
+El modo de un solo comando descarga el **último release**. Todavía no hay un
+tag publicado; usalo después de publicar `v0.1.0`.
 
 El instalador hace todo:
 
@@ -65,21 +81,6 @@ El instalador hace todo:
 7. Espera el health check e imprime URL, usuario y password.
 
 Es idempotente: si ya hay datos o `nexusd.env`, los conserva.
-
-### Desde un clone
-
-```bash
-git clone https://github.com/OWNER/REPO.git nexus
-cd nexus
-bash scripts/install.sh
-```
-
-Si tenés Go y Node, compila. Si no, descarga el release del repositorio
-detectado en `origin`. También podés forzar el build:
-
-```bash
-bash scripts/install.sh --build
-```
 
 ### Tarball de Linux
 
@@ -665,8 +666,8 @@ Si instalaste desde un release, volvé a ejecutar el instalador: descarga la
 última versión y conserva los datos.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/main/scripts/install.sh \
-  | NEXUS_REPO=OWNER/REPO bash
+curl -fsSL https://raw.githubusercontent.com/aceroraas/nexus-planner/main/scripts/install.sh \
+  | NEXUS_REPO=aceroraas/nexus-planner bash
 ```
 
 Si trabajás desde un clone:

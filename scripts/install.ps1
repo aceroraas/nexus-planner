@@ -9,8 +9,8 @@
   One command without cloning (downloads the release binary):
 
     $s = "$env:TEMP\nexus-install.ps1"
-    irm https://raw.githubusercontent.com/OWNER/REPO/main/scripts/install.ps1 -OutFile $s
-    & $s -Repo OWNER/REPO
+    irm https://raw.githubusercontent.com/aceroraas/nexus-planner/main/scripts/install.ps1 -OutFile $s
+    & $s -Repo aceroraas/nexus-planner
 #>
 [CmdletBinding()]
 param(

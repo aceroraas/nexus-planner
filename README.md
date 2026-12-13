@@ -1,5 +1,7 @@
 # Nexus Planner
 
+**Nexus Planner is a local control plane for opencode.** The task is the goal; the plan is the rail. Each step runs in its own opencode session, with its own model, effort, skills and acceptance criteria, inheriting defaults from the plan unless you override them. opencode executes; Nexus orders, triggers and shows. Agentic, heuristic, quasi-deterministic.
+
 Un plano de control mínimo sobre **opencode**: proyectos, planner tipo ClickUp,
 planes por pasos y runs con sesiones reales del agente.
 
@@ -26,7 +28,7 @@ muestra.
 - Reintento de un run desde el paso fallido o desde cualquier paso pendiente,
   conservando tokens/costo de intentos anteriores.
 - Las tareas con plan envían su título y detalle como contexto a cada paso.
-- Cada paso recibe también el detalle del proyecto y el objetivo del plan.
+- Cada paso recibe el brief del proyecto, el objetivo de la tarea y la estrategia/criterios del plan.
 - Avisos de avance y permisos tool-level por Telegram con botones.
 - Asistente global (sin proyecto): conoce todos los proyectos, avisa de cuál habla y exige `project_id` en acciones.
 - Botón flotante global del asistente en todas las pantallas, con el mismo hilo que `/assistant` y contexto de la página actual (ruta, proyecto, plan o run).
@@ -46,29 +48,54 @@ muestra.
 - Carpetas existentes de opencode para crear proyectos.
 - Daemon único en Go + SQLite + UI React embebida en el binario.
 
+## Ejemplo de plan
+
+**Tarea:** Corregir el bug de login y dejarlo probado.
+
+1. **Diagnosticar** — modelo barato, esfuerzo bajo. Entrega: causa raíz con archivo y línea. Criterio: reproduce el fallo.
+2. **Corregir** — modelo fuerte, esfuerzo alto, skill de testing inyectada. Entrega: cambio mínimo. Criterio: el test que fallaba ahora pasa.
+3. **Verificar** — modelo barato. Entrega: suite completa y resumen. Criterio: sin regresiones; si falla, vuelve al paso 2.
+
+La tarea es el objetivo; el plan es el carril. Cada paso tiene su propio modelo,
+esfuerzo, skills y criterio de aceptación.
+
 ## Instalación
 
-### Un solo comando
+Al día de hoy no hay un release publicado. Hasta que exista `v0.1.0`, el camino
+recomendado es **desde un clone**. El comando único queda listo para cuando se
+publique el primer release.
+
+### Desde un clone
+
+```bash
+git clone https://github.com/aceroraas/nexus-planner.git nexus
+cd nexus
+bash scripts/install.sh
+```
+
+Si no tenés Go/Node, el instalador descarga el release del `origin` cuando exista.
+
+### Un solo comando (requiere un release)
 
 Linux, desde el repositorio publicado:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/main/scripts/install.sh \
-  | NEXUS_REPO=OWNER/REPO bash
+curl -fsSL https://raw.githubusercontent.com/aceroraas/nexus-planner/main/scripts/install.sh \
+  | NEXUS_REPO=aceroraas/nexus-planner bash
 ```
 
 Windows, desde PowerShell:
 
 ```powershell
 $s = "$env:TEMP\nexus-install.ps1"
-irm https://raw.githubusercontent.com/OWNER/REPO/main/scripts/install.ps1 -OutFile $s
-& $s -Repo OWNER/REPO
+irm https://raw.githubusercontent.com/aceroraas/nexus-planner/main/scripts/install.ps1 -OutFile $s
+& $s -Repo aceroraas/nexus-planner
 ```
 
-Reemplazá `OWNER/REPO` por el repositorio real.
-El modo de un solo comando descarga el **último release**. Si todavía no
-publicaste un tag, usá el clone o generá el paquete con `make dist` /
-`make windows-dist` (ver CI y releases).
+El modo de un solo comando descarga el **último release**. Todavía no hay un
+tag publicado; usalo después de publicar `v0.1.0`. Si necesitás el paquete
+ahora, usá el clone o generá el paquete con `make dist` / `make windows-dist`
+(ver CI y releases).
 
 El instalador:
 
@@ -80,16 +107,6 @@ El instalador:
 6. espera el health check e imprime URL, usuario y password.
 
 Es idempotente: conserva `nexus.db`, `master.key` y `nexusd.env` existentes.
-
-### Desde un clone
-
-```bash
-git clone https://github.com/OWNER/REPO.git nexus
-cd nexus
-bash scripts/install.sh
-```
-
-Si no tenés Go/Node, el instalador descarga el release del `origin`.
 
 ### Paquetes
 
@@ -223,9 +240,10 @@ la base ni el puerto a Internet sin auth.
 Funcionando y verificado: proyecto → plan → run real con modelo/effort, skills,
 aprobación, sesión en vivo, asistente y Telegram.
 
-Pendiente: triggers cron/polling/API/evento, apps propias de Nexus, Dokploy,
-Gmail/WhatsApp y prueba de audio real. El puente de permisos tool-level, MCP
-global, alertas por proyecto y triggers intervalo/webhook ya están implementados.
+Pendiente: triggers cron/polling/API/evento, cliente desktop nativo (en
+progreso), Dokploy, Gmail/WhatsApp y prueba de audio real. El puente de permisos
+tool-level, MCP global, alertas por proyecto y triggers intervalo/webhook ya
+están implementados.
 
 Documentación completa: [`docs/como-arrancar.md`](docs/como-arrancar.md).
 
@@ -282,3 +300,10 @@ Documentación completa: [`docs/como-arrancar.md`](docs/como-arrancar.md).
   (`NEXUS_GLOBAL_X`) y lo entrega como archivo temporal `0600`.
 - Nexus nunca devuelve el valor por API. Sirve para tokens, claves SSH, sudo y
   `.env`.
+
+## Licencia
+
+Nexus Planner se publica bajo la licencia **Apache-2.0**. Nació de que existen
+IA gratis y opencode: úsalo, mejóralo y comparte lo que aprendas.
+
+Ver [`LICENSE`](LICENSE).
