@@ -1,0 +1,750 @@
+# Pantallas de Nexus Desktop
+
+Inventario del UI actual y su traducción nativa. Cada pantalla indica qué
+existe hoy, qué debe conservar el cliente, qué gana con ser nativo y en qué
+prioridad entra.
+
+Prioridades:
+
+- **P0**: sin esto el MVP no se puede usar ni instalar.
+- **P1**: paridad de configuración y operación diaria.
+- **P2**: extras que justifican el cliente pero no bloquean el MVP.
+
+## Shell global
+
+**Hoy:** sidebar de 264 px con marca, Nuevo proyecto, Asistente, Telegram,
+Secretos, Skills, MCP, lista de proyectos y estado de opencode. El contenido va
+a la derecha. El asistente flotante aparece en todas las rutas menos
+`/assistant`. Toast de respuesta en segundo plano. Presencia para saber si la
+ventana está visible.
+
+**Nativo:**
+
+- Ventana principal 1280×800, mínimo 1024×700, high-DPI.
+- Sidebar colapsable de 240–280 px.
+- Barra superior con título de pantalla, breadcrumb y acciones.
+- Barra inferior de estado: opencode, daemon, red, runs activos, permisos
+  pendientes.
+- Panel contextual derecho opcional para asistente, permisos o detalle.
+- `Ctrl+K` command palette.
+- `F6`/`Ctrl+1..9` navegación por secciones.
+- Estado offline visible, con reconexión.
+
+**Prioridad:** P0.
+
+---
+
+## 1. Primer arranque y conexión
+
+**Ruta actual:** no existe; el navegador pide Basic Auth.
+
+**Para qué:** dejar el cliente listo sin editar archivos a mano.
+
+**Nativo:**
+
+- Detectar `nexusd` en el equipo.
+- Si no corre, ofrecer iniciarlo o elegir la ruta del binario.
+- Elegir puerto; default `8080`; probar health.
+- Pedir/crear la password de Nexus o leer `nexusd.env`.
+- Guardar la credencial en el keyring del sistema.
+- Detectar opencode y su versión.
+- Probar un proyecto de ejemplo o abrir el primero.
+- Mostrar diagnóstico: daemon, opencode, carpeta de datos, logs.
+
+**Estados:** detectando, no encontrado, password incorrecta, puerto ocupado,
+opencode ausente, listo, error con “Reintentar” y “Abrir logs”.
+
+**Prioridad:** P0.
+
+---
+
+## 2. Inicio / Proyectos
+
+**Ruta actual:** `/` (`web/src/pages/HomePage.tsx`).
+
+**Para qué:** ver el estado del sistema y entrar a un proyecto.
+
+**Hoy:**
+
+- Header “Proyectos”, botón Asistente, Nuevo proyecto.
+- Tarjeta de estado de opencode: online/offline, URL, versión, update
+  disponible, Abrir UI, copiar CLI, actualizar, changelog.
+- Grid de proyectos con nombre, descripción y path.
+- Estados de carga, sin proyectos, error y reintento.
+
+**Nativo:**
+
+- Header con saludo operativo y estado de opencode.
+- Acciones rápidas: Nuevo proyecto, Abrir carpeta, Asistente, Último run.
+- Grid o lista de proyectos; toggle grid/lista.
+- Cada proyecto: nombre, path, brief corto, último run, permisos pendientes,
+  cambios de carpeta (P2).
+- Context menu: Abrir, Editar, Analizar carpeta, Revelar en Explorer,
+  Copiar path, Borrar (handoff con confirmación).
+- Drag & drop de una carpeta sobre la ventana para crear proyecto.
+
+**Ventaja nativa:** folder picker, drag & drop con path real, notificación de
+cambios, abrir en Explorer.
+
+**Prioridad:** P0.
+
+---
+
+## 3. Nuevo proyecto
+
+**Hoy:** modal (`NewProjectModal` en `web/src/App.tsx`).
+
+**Para qué:** registrar una carpeta como proyecto y generar su brief.
+
+**Hoy:**
+
+- Nombre.
+- Selector de proyectos abiertos en opencode.
+- Ruta escrita a mano.
+- Analizar carpeta.
+- Brief de hasta 2.000 caracteres.
+- Preview de stack/key dirs.
+- Crear.
+
+**Nativo:**
+
+- Wizard de 3 pasos: carpeta → brief → confirmar.
+- **Elegir carpeta** con diálogo nativo; también arrastrar carpeta.
+- Detectar nombre del proyecto desde la carpeta.
+- Analizar en segundo plano con progreso.
+- Preview del brief, stack, carpetas clave y comandos.
+- Advertir si la carpeta ya es proyecto o si no existe.
+- Crear y navegar al proyecto.
+
+**Ventaja nativa:** ruta real, sin escribir paths, análisis local, drag & drop.
+
+**Prioridad:** P0.
+
+---
+
+## 4. Proyecto / Tareas
+
+**Ruta actual:** `/projects/:id`, tab `planner`
+(`web/src/pages/ProjectPage.tsx`).
+
+**Para qué:** ver y operar los objetivos del proyecto.
+
+**Hoy:**
+
+- Header: path, nombre, brief, Editar, Refrescar, Borrar proyecto.
+- Tabs: Tareas, Planes, Runs, Secretos, Automatizaciones, Disparadores,
+  Permisos, Alertas.
+- Tabla de tareas: estado, prioridad, vence, plan, acciones.
+- Acciones: ejecutar, editar, borrar.
+- Empty/loading/error.
+
+**Nativo:**
+
+- Tabla virtualizada con columnas configurables.
+- Filtros: estado, prioridad, vencimiento, con/sin plan, repetición.
+- Búsqueda y command palette.
+- Fila seleccionable con panel de detalle a la derecha.
+- Acciones inline y context menu.
+- “Nueva tarea” con editor lateral, no modal pesado.
+- Handoff de borrado con confirmación en la app.
+- Estado de watcher de carpeta si está activo (P2).
+
+**Ventaja nativa:** tabla rápida, teclado, context menu, drag para reordenar
+prioridad (P2).
+
+**Prioridad:** P0.
+
+---
+
+## 5. Editor de tarea
+
+**Hoy:** `TaskModal` en `ProjectPage.tsx`.
+
+**Para qué:** definir el objetivo y cómo se ejecuta.
+
+**Hoy:**
+
+- Objetivo.
+- Detalle / criterios de aceptación.
+- Estado, prioridad, vencimiento.
+- Tipo: con plan o directa.
+- Repetición.
+- Plan asociado.
+- Instrucción directa, directorio, modelo, esfuerzo.
+- Secretos y skills.
+- Guardar/Cancelar.
+
+**Nativo:**
+
+- Panel lateral o ventana hija, con secciones colapsables.
+- Objetivo arriba, criterios aparte.
+- Selector de plan con búsqueda y preview.
+- Model picker con buscador y filtros free/audio/image.
+- Skill picker multiselect.
+- Secret picker con nombres, nunca valores.
+- Validación inline y resumen de errores.
+- Guardar con `Ctrl+S`; advertir cambios sin guardar.
+
+**Prioridad:** P0.
+
+---
+
+## 6. Proyecto / Planes
+
+**Ruta actual:** `/projects/:id`, tab `plans`.
+
+**Para qué:** ver los carriles disponibles y crear/editar planes.
+
+**Hoy:**
+
+- Cards de plan: nombre, descripción, pasos, estado del último run, modelo.
+- Acciones: Abrir plan, Último run, Ejecutar, Borrar.
+- Nuevo plan modal (nombre, estrategia/criterios).
+
+**Nativo:**
+
+- Lista de planes con búsqueda y filtro por estado.
+- Card con recorrido resumido y último run.
+- Preview de pasos al seleccionar.
+- “Nuevo plan” en panel lateral.
+- Context menu: Abrir, Ejecutar, Duplicar (P2), Borrar (handoff).
+
+**Prioridad:** P0.
+
+---
+
+## 7. Editor de plan
+
+**Ruta actual:** `/plans/:id` (`web/src/pages/PlanPage.tsx`).
+
+**Para qué:** diseñar el carril completo antes de ejecutarlo.
+
+**Hoy:**
+
+- Título editable.
+- Guardar / Ejecutar.
+- Banner del último run.
+- Modelo y esfuerzo por defecto.
+- Recorrido (track).
+- Lista de pasos con etapas, reordenar, agregar, quitar.
+- Detalle del paso: título, etapa, instrucción, directorio, modelo, esfuerzo,
+  skills, secretos, aprobación humana.
+- Dirty state y bloqueo de salida.
+
+**Nativo:**
+
+- Layout de tres columnas: lista de pasos, inspector del paso, preview del
+  recorrido.
+- Reordenar pasos con drag & drop y teclado (`Alt+↑/↓`).
+- Agregar/duplicar/eliminar paso.
+- Etapas como secciones colapsables.
+- Model picker, skill picker y secret picker nativos.
+- Editor de instrucción con monospace y medidas legibles.
+- Autosave opcional (P2) o guardado explícito con `Ctrl+S`.
+- Ejecutar con validación previa: pasos vacíos, modelo, directorio.
+- Salir con cambios sin guardar: diálogo nativo.
+
+**Ventaja nativa:** drag & drop, ventana amplia, inspector fijo, menos scroll.
+
+**Prioridad:** P0.
+
+---
+
+## 8. Proyecto / Runs
+
+**Ruta actual:** `/projects/:id`, tab `runs`.
+
+**Para qué:** historial y control de ejecuciones.
+
+**Hoy:**
+
+- Lista de runs con estado, título, plan, fecha, tokens/costo.
+- Selección múltiple y borrado masivo.
+- Borrar todos.
+- Abrir run.
+
+**Nativo:**
+
+- Tabla con filtros por estado, plan, tarea y fecha.
+- Selección con teclado y acciones masivas.
+- Context menu: Abrir, Reintentar, Cancelar, Borrar (handoff).
+- Badge de run activo en sidebar/tray.
+- Notificación nativa al terminar.
+
+**Prioridad:** P0.
+
+---
+
+## 9. Run
+
+**Ruta actual:** `/runs/:id` (`web/src/pages/RunPage.tsx`).
+
+**Para qué:** ver una ejecución paso a paso, intervenir y entender el resultado.
+
+**Hoy:**
+
+- Header con título, estado, progreso, trigger, hora.
+- Reintentar, Cancelar, Borrar run.
+- Permisos de opencode con Permitir una vez / siempre / Rechazar.
+- Track de pasos.
+- Métricas: entrada, salida, costo, inicio.
+- Detalle del paso: instrucción, modelo, skills, secrets, aprobación,
+  reintento.
+- Sesión de opencode en vivo: mensajes, tool calls, errores.
+- Análisis del asistente y chat del run.
+
+**Nativo:**
+
+- Split view: track/lista de pasos a la izquierda, detalle a la derecha.
+- Permisos como banner sticky o notificación nativa; click abre la app.
+- Sesión en vivo con autoscroll y pausa.
+- Métricas con tooltips y comparación con intentos previos.
+- Reintentar desde paso fallido con confirmación.
+- Cancelar con confirmación.
+- Borrar run: handoff con link a la UI (no borrar por chat).
+- Notificación nativa al completar/fallar.
+- Mini ventana “Run siempre arriba” (P2).
+
+**Prioridad:** P0.
+
+---
+
+## 10. Asistente
+
+**Ruta actual:** `/assistant` (`web/src/pages/AssistantPage.tsx`).
+
+**Para qué:** conversar con Nexus + opencode, crear/editar cosas y pedir ayuda.
+
+**Hoy:**
+
+- Chat con Markdown.
+- Adjuntos por data URL.
+- Modelo y esfuerzo.
+- Filtros free/audio/imagen.
+- Limpiar chat.
+- Botón Flotante.
+- Tour inicial.
+- Avisos en segundo plano y Telegram.
+
+**Nativo:**
+
+- Ventana principal de asistente.
+- Panel lateral con contexto de la página actual.
+- Adjuntos por drag & drop con path real.
+- Model picker con búsqueda.
+- Historial y búsqueda.
+- Tarjetas de acciones con “Abrir” / “Ir a decidir”.
+- Permisos del asistente global en el chat.
+- Notificación nativa cuando termina si la ventana no está activa.
+- Atajo global para abrir el asistente (P1).
+- Voz/audio del sistema (P2).
+
+**Prioridad:** P0.
+
+---
+
+## 11. Asistente flotante / always-on-top
+
+**Hoy:** FAB global y panel flotante; PiP en Chrome/Edge.
+
+**Para qué:** consultar sin salir de la pantalla actual.
+
+**Nativo:**
+
+- Ventana secundaria always-on-top, sin robar foco.
+- Tamaño y posición persistentes.
+- Contexto de la ventana activa de Nexus.
+- Atajo global.
+- Notificación/badge de respuesta.
+- Cerrar con `Esc`; abrir con `Ctrl+Shift+Space` (P1).
+
+**Ventaja nativa:** always-on-top real, atajo global, notificación, sin
+restricciones de PiP.
+
+**Prioridad:** P1 (la base del chat es P0).
+
+---
+
+## 12. Telegram / Canales
+
+**Ruta actual:** `/channels` (`web/src/pages/ChannelsPage.tsx`).
+
+**Para qué:** configurar bots globales de Telegram.
+
+**Hoy:**
+
+- Lista de bots: nombre, chat, estado, token oculto.
+- Crear/editar/borrar.
+- Token de bot y chat ID.
+- Autocompletado desactivado.
+
+**Nativo:**
+
+- Lista de bots con estado de conexión.
+- Formulario con token enmascarado y sin autofill.
+- Guardar token en el keyring o en la DB cifrada existente.
+- Probar bot/chat.
+- Deep link a la conversación de Telegram (P2).
+
+**Prioridad:** P1.
+
+---
+
+## 13. Secretos globales
+
+**Ruta actual:** `/secrets` (`web/src/pages/SecretsPage.tsx`).
+
+**Para qué:** variables cifradas compartidas por proyectos.
+
+**Hoy:**
+
+- Lista de secretos globales (nombre, valor oculto).
+- Agregar con prefijo `NEXUS_GLOBAL_`.
+- Borrar.
+- Validación de nombre.
+- Sin autofill.
+
+**Nativo:**
+
+- Lista con búsqueda.
+- Formulario con prefijo fijo y valor enmascarado.
+- “Mostrar” solo si el usuario lo pide y con confirmación (P2).
+- Confirmación de borrado.
+- Copiar nombre, nunca valor.
+
+**Prioridad:** P1.
+
+---
+
+## 14. Proyecto / Secretos
+
+**Ruta actual:** `/projects/:id`, tab `secretos`.
+
+**Para qué:** credenciales de un proyecto.
+
+**Hoy:**
+
+- Lista de secretos de proyecto y globales.
+- Los globales se editan en Secretos globales.
+- Agregar con prefijo `NEXUS_`.
+- Borrar solo los del proyecto.
+
+**Nativo:**
+
+- Misma lista con badge `global` / `proyecto`.
+- Formulario inline.
+- Advertir que un secreto de proyecto pisa al global.
+- Confirmación de borrado.
+
+**Prioridad:** P1.
+
+---
+
+## 15. Skills
+
+**Ruta actual:** `/skills` (`web/src/pages/SkillsPage.tsx`).
+
+**Para qué:** ver el catálogo global/proyecto y buscar skills.
+
+**Hoy:**
+
+- Selector Global / proyecto.
+- Buscador.
+- Lista con nombre, descripción, path, badge global/proyecto.
+- Agregar con IA, Buscar con IA, Refrescar.
+
+**Nativo:**
+
+- Árbol global/proyecto o lista con filtros.
+- Búsqueda con command palette.
+- Abrir carpeta de la skill.
+- Preview de SKILL.md.
+- Agregar/editar con asistente.
+- `find-skills` integrado.
+
+**Prioridad:** P1.
+
+---
+
+## 16. MCP
+
+**Ruta actual:** `/mcp` (`web/src/pages/MCPPage.tsx`).
+
+**Para qué:** leer y editar la config global de MCP de opencode.
+
+**Hoy:**
+
+- Lista de servidores: nombre, tipo, estado, comando/URL.
+- Agregar manual / con IA.
+- Editar/eliminar.
+- Form local/remoto, environment/headers, activo.
+- Masking de valores sensibles.
+- Backup `.nexus.bak`.
+
+**Nativo:**
+
+- Lista con estado connected/disconnected.
+- Formulario local/remoto.
+- Mostrar path de `opencode.json`.
+- Abrir carpeta de config.
+- Confirmación antes de borrar.
+- No mostrar valores sensibles.
+
+**Prioridad:** P1.
+
+---
+
+## 17. Proyecto / Automatizaciones
+
+**Ruta actual:** `/projects/:id`, tab `automations`.
+
+**Para qué:** ver y controlar automatizaciones de opencode.
+
+**Hoy:**
+
+- Lista de automatizaciones con estado, trigger, última salida.
+- Refrescar, pausar/activar, ejecutar.
+- Aviso si opencode no las expone.
+
+**Nativo:**
+
+- Lista con estado y última ejecución.
+- Acciones nativas; sin crear/editar (sigue en opencode).
+- Link a opencode.
+- Notificación de fallo (P2).
+
+**Prioridad:** P1.
+
+---
+
+## 18. Proyecto / Disparadores
+
+**Ruta actual:** `/projects/:id`, tab `triggers`.
+
+**Para qué:** programar intervalos o webhooks de Nexus.
+
+**Hoy:**
+
+- Lista con nombre, tipo, destino, próximo run, URL webhook.
+- Pausar/activar, borrar.
+- Formulario: nombre, tipo, destino, intervalo.
+- Copiar webhook.
+
+**Nativo:**
+
+- Lista con switches.
+- Formulario con selector de plan/tarea.
+- Copiar URL con un click.
+- Confirmación de borrado.
+- Notificación si un disparador falla (P2).
+
+**Prioridad:** P1.
+
+---
+
+## 19. Proyecto / Permisos
+
+**Ruta actual:** `/projects/:id`, tab `permisos`.
+
+**Para qué:** ver y revocar políticas “Permitir siempre”.
+
+**Hoy:**
+
+- Lista de tools permitidas.
+- Revocar.
+- Explicación de una vez vs siempre.
+
+**Nativo:**
+
+- Lista con tool, efecto, fecha.
+- Revocar con confirmación.
+- Enlace a la política de opencode.
+- Badge en sidebar si hay permisos activos.
+
+**Prioridad:** P1.
+
+---
+
+## 20. Proyecto / Alertas
+
+**Ruta actual:** `/projects/:id`, tab `telegram`.
+
+**Para qué:** configurar avisos de Telegram del proyecto.
+
+**Hoy:**
+
+- Activar/desactivar.
+- Chat propio o global.
+- Avisar éxito/fallo/aprobación/avance.
+- Formulario con chat ID.
+
+**Nativo:**
+
+- Panel con switches.
+- Selector de chat global o propio.
+- Probar aviso.
+- Estado de vinculación del bot.
+- Sin autofill.
+
+**Prioridad:** P1.
+
+---
+
+## 21. Ajustes de la app
+
+**Ruta actual:** no existe; el modelo del asistente está dentro de Asistente.
+
+**Para qué:** controlar el cliente y su relación con el daemon.
+
+**Nativo:**
+
+- Conexión: host, puerto, password, probar.
+- Daemon: ruta de `nexusd`, iniciar/detener, iniciar con el sistema.
+- opencode: ruta, versión, estado, actualizar.
+- Apariencia: tema, densidad, tipografía, accent del sistema.
+- Bandeja: mostrar icono, minimizar a bandeja, cerrar a bandeja.
+- Notificaciones: activar, sonido, solo cuando no está activa.
+- Atajos: asistente global, command palette.
+- Updates: canal, buscar, instalar.
+- Datos: abrir carpeta de datos, logs, backup.
+
+**Prioridad:** P0 (versión mínima: conexión, opencode, updates).
+
+---
+
+## 22. Acerca de / actualizaciones
+
+**Ruta actual:** no existe.
+
+**Para qué:** versión, changelog, estado del updater.
+
+**Nativo:**
+
+- Versión del cliente, daemon y opencode.
+- Buscar actualización.
+- Descargar/instalar con progreso.
+- Changelog.
+- Licencias.
+- Diagnóstico y logs.
+
+**Prioridad:** P0 (básico), P1 (updater completo).
+
+---
+
+## 23. Bandeja y notificaciones
+
+**Ruta actual:** no existe.
+
+**Para qué:** operar Nexus sin abrir la ventana.
+
+**Nativo:**
+
+- Icono de bandeja con estado: idle, run activo, permiso pendiente, error.
+- Menú: Abrir Nexus, Asistente, Runs activos, Aprobar permisos, Salir.
+- Click en notificación: abre el run/proyecto/pantalla exacta.
+- Notificaciones: run terminado, run fallido, aprobación pendiente, permiso
+  pendiente, respuesta del asistente.
+- No notificar si la ventana está activa y enfocada (configurable).
+
+**Prioridad:** P0 para notificaciones, P1 para menú completo.
+
+---
+
+## 24. Command palette / búsqueda global
+
+**Ruta actual:** no existe.
+
+**Para qué:** navegar y actuar sin mouse.
+
+**Nativo:**
+
+- `Ctrl+K`.
+- Buscar proyectos, planes, tareas, runs, skills, MCP.
+- Acciones: nuevo proyecto, nueva tarea, ejecutar plan, abrir asistente,
+  buscar skills, abrir ajustes.
+- Resultados con tipo y path.
+
+**Prioridad:** P2.
+
+---
+
+## 25. Vigilancia de carpetas
+
+**Ruta actual:** no existe.
+
+**Para qué:** saber que el proyecto cambió y mantener el brief al día.
+
+**Nativo:**
+
+- Watch por proyecto, opt-in.
+- Ignorar `.git`, `node_modules`, `dist`, `build`, `vendor`.
+- Debounce.
+- Badge “cambios” en el proyecto.
+- Ofrecer “Analizar carpeta” o “Actualizar brief”, no ejecutar runs solo.
+- Notificación nativa opcional.
+
+**Prioridad:** P2.
+
+---
+
+## 26. Terminal / logs de opencode
+
+**Ruta actual:** logs solo en el daemon; el run muestra sesión.
+
+**Para qué:** diagnosticar opencode y el daemon.
+
+**Nativo:**
+
+- Panel de logs con filtros.
+- Seguir en vivo.
+- Abrir carpeta de logs.
+- Copiar diagnóstico.
+- Terminal integrada (plugin Terminal de Mygo) para opencode, P2.
+
+**Prioridad:** P2.
+
+---
+
+## 27. Mini ventana de run
+
+**Ruta actual:** no existe.
+
+**Para qué:** seguir un run mientras se trabaja en otra app.
+
+**Nativo:**
+
+- Ventana compacta always-on-top.
+- Estado, paso actual, tokens, costo.
+- Permiso pendiente con acciones.
+- Abrir run completo.
+- Cerrar/minimizar.
+
+**Prioridad:** P2.
+
+---
+
+## Estados que toda pantalla debe cubrir
+
+- **Loading:** skeleton o spinner con etiqueta.
+- **Empty:** qué falta y acción primaria.
+- **Error:** mensaje claro, detalle técnico opcional, Reintentar.
+- **Offline:** daemon/opencode caído, reconexión automática.
+- **Permission:** pedir permiso sin bloquear la navegación.
+- **Dirty:** cambios sin guardar, confirmación al salir.
+- **Success:** toast discreto, sin celebrar de más.
+- **Disabled:** explicar por qué, no solo gris.
+- **Long content:** truncar con tooltip y copiar path/ID.
+- **High-DPI:** iconos y texto nítidos.
+- **Reduced motion:** sin animaciones innecesarias.
+- **Keyboard:** foco visible, orden lógico, `Esc`, `Enter`, `Ctrl+S`.
+
+## Fuera del MVP
+
+- Editar la UI web existente para que se parezca al cliente nativo.
+- Duplicar la lógica del runner o del asistente.
+- Modo servidor/remoto.
+- Multiusuario.
+- Sincronización en la nube.
+- Reescribir todo el UI en una sola pasada.
+
+El cliente nativo crece por pantallas, no por reescritura big-bang.
