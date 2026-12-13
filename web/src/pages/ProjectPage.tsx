@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   ArrowRight,
   ChatCircleDots,
@@ -41,6 +41,10 @@ type ProjectTab = (typeof TAB_ORDER)[number]
 export function ProjectPage({ onProjectsChanged }: { onProjectsChanged: () => Promise<void> }) {
   const { id = '' } = useParams()
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const focusTask = searchParams.get('task') ?? ''
+  const focusPlan = searchParams.get('plan') ?? ''
+  const focusTrigger = searchParams.get('trigger') ?? ''
   const idRef = useRef(id)
   idRef.current = id
   const [project, setProject] = useState<Project | null>(null)
@@ -289,6 +293,21 @@ export function ProjectPage({ onProjectsChanged }: { onProjectsChanged: () => Pr
     return () => controller.abort()
   }, [tab, id, loadRuns, loadSecrets, loadAutomations, loadTriggers, loadTelegram, loadPolicies])
 
+  useEffect(() => {
+    const requested = searchParams.get('tab')
+    if (requested && (TAB_ORDER as readonly string[]).includes(requested)) {
+      setTab(requested as ProjectTab)
+    }
+  }, [searchParams])
+
+  useEffect(() => {
+    if (!focusTask && !focusPlan && !focusTrigger) return
+    const timer = window.setTimeout(() => {
+      document.querySelector('.row-focus')?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    }, 250)
+    return () => window.clearTimeout(timer)
+  }, [focusTask, focusPlan, focusTrigger, tab])
+
   const revokePolicy = async (action: string) => {
     setRevokingPolicy(action)
     setPoliciesError(null)
@@ -508,7 +527,7 @@ export function ProjectPage({ onProjectsChanged }: { onProjectsChanged: () => Pr
                   {tasks.map((task) => {
                     const plan = plans.find((p) => p.id === task.plan_id)
                     return (
-                      <tr key={task.id}>
+                      <tr key={task.id} className={focusTask === task.id ? 'row-focus' : undefined}>
                         <td>
                           <select
                             className={`status-select status-${task.status}`}
@@ -589,7 +608,7 @@ export function ProjectPage({ onProjectsChanged }: { onProjectsChanged: () => Pr
           ) : (
             <div className="plan-grid">
               {plans.map((plan) => (
-                <article key={plan.id} className="plan-card">
+                <article key={plan.id} className={`plan-card${focusPlan === plan.id ? ' row-focus' : ''}`}>
                   <div className="plan-card-head">
                     <span className={`dot ${plan.enabled ? 'dot-on' : 'dot-off'}`} />
                     <span className="muted">{stepsLabel(plan.steps.length)}</span>
@@ -803,6 +822,7 @@ export function ProjectPage({ onProjectsChanged }: { onProjectsChanged: () => Pr
               plans={plans}
               tasks={tasks}
               triggers={triggers}
+              focusTrigger={focusTrigger}
               onChanged={async () => { await loadTriggers(undefined) }}
             />
           </>
@@ -1135,12 +1155,14 @@ function TriggersPanel({
   plans,
   tasks,
   triggers,
+  focusTrigger,
   onChanged,
 }: {
   projectID: string
   plans: Plan[]
   tasks: Task[]
   triggers: TriggerInfo[]
+  focusTrigger: string
   onChanged: () => Promise<void>
 }) {
   const [name, setName] = useState('')
@@ -1218,7 +1240,7 @@ function TriggersPanel({
           const task = tasks.find((t) => t.id === trigger.task_id)
           const targetName = plan?.name ?? task?.title ?? 'sin destino'
           return (
-            <div key={trigger.id} className="trigger-row">
+            <div key={trigger.id} className={`trigger-row${focusTrigger === trigger.id ? ' row-focus' : ''}`}>
               <span className={`dot ${trigger.enabled ? 'dot-on' : 'dot-off'}`} />
               <div className="trigger-copy">
                 <strong>{trigger.name}</strong>

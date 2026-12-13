@@ -173,7 +173,9 @@ export type SkillInfo = {
 export type AssistantActionResult = {
   type: string
   ok: boolean
+  handoff?: boolean
   detail: string
+  link?: string
   project_id?: string
   plan_id?: string
   run_id?: string

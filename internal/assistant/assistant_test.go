@@ -618,12 +618,58 @@ func TestTriggerActions(t *testing.T) {
 		t.Fatal("el disparador no se pausó")
 	}
 	res = svc.execute(ctx, project, action{Action: "delete_trigger", TriggerID: triggers[0].ID})
-	if !res.OK {
-		t.Fatalf("delete = %+v", res)
+	if !res.OK || !res.Handoff || res.Link == "" {
+		t.Fatalf("delete trigger handoff = %+v", res)
 	}
 	triggers, _ = store.ListTriggers(ctx, project.ID)
-	if len(triggers) != 0 {
-		t.Fatalf("triggers después de borrar = %+v", triggers)
+	if len(triggers) != 1 {
+		t.Fatalf("el handoff no debe borrar el disparador: %+v", triggers)
+	}
+}
+
+func TestDeletionActionsOnlyReturnHandoffLinks(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer store.Close()
+	project, _ := store.CreateProject(ctx, planner.Project{Name: "Demo", Path: t.TempDir()})
+	plan, _ := store.CreatePlan(ctx, planner.Plan{ProjectID: project.ID, Name: "Carril", Enabled: true, Steps: []planner.Step{{Title: "Paso", Prompt: "hacer"}}})
+	task, _ := store.CreateTask(ctx, planner.Task{ProjectID: project.ID, Title: "Objetivo", Status: planner.TaskTodo, PlanID: &plan.ID})
+	run, _ := store.CreateRun(ctx, plan.ID, task.ID, "assistant")
+	trigger, _ := store.CreateTrigger(ctx, planner.Trigger{ProjectID: project.ID, Name: "Cada día", Kind: "interval", PlanID: &plan.ID, IntervalSeconds: 86400, Enabled: true})
+	svc := New(store, nil, &fakeRunner{}, nil)
+	cases := []struct {
+		action string
+		a      action
+	}{
+		{"delete_task", action{Action: "delete_task", TaskID: task.ID}},
+		{"delete_plan", action{Action: "delete_plan", PlanID: plan.ID}},
+		{"delete_run", action{Action: "delete_run", RunID: run.ID}},
+		{"delete_trigger", action{Action: "delete_trigger", TriggerID: trigger.ID}},
+		{"delete_project", action{Action: "delete_project"}},
+	}
+	for _, tc := range cases {
+		res := svc.execute(ctx, project, tc.a)
+		if !res.OK || !res.Handoff || res.Link == "" {
+			t.Fatalf("%s = %+v", tc.action, res)
+		}
+	}
+	if _, err := store.GetProject(ctx, project.ID); err != nil {
+		t.Fatalf("el proyecto se borró: %v", err)
+	}
+	if _, err := store.GetTask(ctx, task.ID); err != nil {
+		t.Fatalf("la tarea se borró: %v", err)
+	}
+	if _, err := store.GetPlan(ctx, plan.ID); err != nil {
+		t.Fatalf("el plan se borró: %v", err)
+	}
+	if _, err := store.GetRun(ctx, run.ID); err != nil {
+		t.Fatalf("el run se borró: %v", err)
+	}
+	if _, err := store.GetTrigger(ctx, trigger.ID); err != nil {
+		t.Fatalf("el disparador se borró: %v", err)
 	}
 }
 

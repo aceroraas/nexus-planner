@@ -244,8 +244,10 @@ Documentación completa: [`docs/como-arrancar.md`](docs/como-arrancar.md).
   éxito, propone pasos verificables y un cierre de aceptación.
 - Conoce el mapa de la UI: qué hace cada pestaña y botón, y cómo se relacionan
   proyecto, tarea, plan, run, paso y sesión de opencode.
-- Puede crear proyectos, tareas completas y disparadores; también pausarlos o
-  borrarlos. Los secretos y tokens de Telegram quedan como alta humana.
+- Puede crear proyectos, tareas completas y disparadores; también pausarlos.
+  Para borrar no ejecuta: devuelve un botón **Ir a decidir** a la pestaña
+  correcta y confirmás vos. Los secretos y tokens de Telegram quedan como alta
+  humana.
 - Si opencode pide permiso durante un turno, el chat muestra Permitir una vez,
   Permitir siempre o Rechazar; el "siempre" queda para el asistente global.
 - Los turnos corren en segundo plano: navegar o recargar no los corta.

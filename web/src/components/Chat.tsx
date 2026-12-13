@@ -37,16 +37,16 @@ export function messagesEqual(a: AssistantMessage[], b: AssistantMessage[]): boo
 }
 
 export function ActionCard({ action }: { action: AssistantActionResult }) {
-  const link =
-    action.run_id ? `/runs/${action.run_id}` :
+  const link = action.link ??
+    (action.run_id ? `/runs/${action.run_id}` :
     action.plan_id ? `/plans/${action.plan_id}` :
     action.project_id ? `/projects/${action.project_id}` :
-    null
+    null)
   return (
-    <div className={`action-card ${action.ok ? 'ok' : 'bad'}`}>
+    <div className={`action-card ${action.handoff ? 'handoff' : action.ok ? 'ok' : 'bad'}`}>
       <span className="action-type">{action.type}</span>
       <span>{action.detail}</span>
-      {link && <Link to={link}>Abrir <ArrowRight size={12} /></Link>}
+      {link && <Link to={link}>{action.handoff ? 'Ir a decidir' : 'Abrir'} <ArrowRight size={12} /></Link>}
     </div>
   )
 }

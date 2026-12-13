@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -235,7 +236,9 @@ type action struct {
 type ActionResult struct {
 	Type      string `json:"type"`
 	OK        bool   `json:"ok"`
+	Handoff   bool   `json:"handoff,omitempty"`
 	Detail    string `json:"detail"`
+	Link      string `json:"link,omitempty"`
 	ProjectID string `json:"project_id,omitempty"`
 	PlanID    string `json:"plan_id,omitempty"`
 	RunID     string `json:"run_id,omitempty"`
@@ -372,7 +375,6 @@ func (s *Service) prompt(ctx context.Context, project planner.Project, text stri
 	b.WriteString(`<nexus-action>{"action":"run_plan","plan_id":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"create_trigger","name":"...","kind":"interval","plan_id":"","task_id":"","interval_seconds":86400,"enabled":true}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"set_trigger_enabled","trigger_id":"...","enabled":false}</nexus-action>` + "\n")
-	b.WriteString(`<nexus-action>{"action":"delete_trigger","trigger_id":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"retry_run","project_id":"...","run_id":"...","step_id":""}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"cancel_run","project_id":"...","run_id":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"approve_step","project_id":"...","run_id":"...","step_id":"..."}</nexus-action>` + "\n")
@@ -380,6 +382,11 @@ func (s *Service) prompt(ctx context.Context, project planner.Project, text stri
 	b.WriteString(`<nexus-action>{"action":"update_project","project_id":"...","name":"...","description":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"update_project_telegram","project_id":"...","telegram":{"enabled":true,"use_global_chat":true,"notify_success":true,"notify_failure":true,"notify_approval":true,"notify_progress":false}}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"update_task","project_id":"...","task_id":"...","status":"done","priority":0,"title":"...","description":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"delete_task","project_id":"...","task_id":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"delete_plan","project_id":"...","plan_id":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"delete_run","project_id":"...","run_id":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"delete_trigger","project_id":"...","trigger_id":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"delete_project","project_id":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"mcp_upsert","name":"...","mcp_type":"local","command":["..."],"environment":{"KEY":"VALUE"},"enabled":true}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"mcp_upsert","name":"...","mcp_type":"remote","url":"https://...","headers":{"Authorization":"Bearer ..."},"enabled":true}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"mcp_remove","name":"..."}</nexus-action>` + "\n")
@@ -387,8 +394,9 @@ func (s *Service) prompt(ctx context.Context, project planner.Project, text stri
 	b.WriteString(`<nexus-action>{"action":"update_skill","name":"...","description":"...","instructions":"..."}</nexus-action>` + "\n\n")
 	b.WriteString("Reglas: tarea = objetivo; plan = carril con pasos y criterios de aceptación. Ambos se complementan y tienen el mismo peso. create_objective crea ambos y los vincula. create_plan usa el proyecto actual; si recibe task_id, vincula esa tarea. Si hay un objetivo concreto, no dejes el plan suelto. ")
 	b.WriteString("Campos de tarea en create_task/update_task: due_at (RFC3339 o YYYY-MM-DD; vacío borra), repeat_seconds, mode plan|direct, direct_prompt, directory, model, effort, skills, secrets, plan_id, unlink_plan y clear (lista de campos de texto a borrar). update_task conserva lo que no envías. ")
-	b.WriteString("create_trigger acepta kind interval|webhook, un solo destino plan_id o task_id, interval_seconds y enabled. delete_trigger solo si la persona lo pide explícitamente. ")
+	b.WriteString("create_trigger acepta kind interval|webhook, un solo destino plan_id o task_id, interval_seconds y enabled. delete_trigger es un handoff: no borra, abre la UI. ")
 	b.WriteString("Secretos y tokens de Telegram son alta humana en la UI: no los pidas, no los muestres y no los escribas en acciones. ")
+	b.WriteString("Nunca borres por chat. Si piden borrar, preguntá si quieren que los lleves y emití delete_project, delete_task, delete_plan, delete_run o delete_trigger. Esas acciones no borran: devuelven un link para que la persona confirme en la UI. No afirmes que borraste. ")
 	b.WriteString("Los pasos y el plan deben incluir criterios verificables; si el plan necesita un cierre, agregá un paso de verificación o aceptación. ")
 	b.WriteString("Si un paso es un gate de aprobación humana, poné \"approval\": true. ")
 	b.WriteString("Si el usuario pide algo que no podés hacer con esas acciones, explicá qué falta. ")
@@ -923,10 +931,45 @@ func (s *Service) execute(ctx context.Context, project planner.Project, a action
 		if trigger.ProjectID != project.ID {
 			return ActionResult{Type: a.Action, OK: false, Detail: "el disparador no pertenece a este proyecto"}
 		}
-		if err := s.store.DeleteTrigger(ctx, trigger.ID); err != nil {
+		return deletionHandoff(a.Action, "disparador", trigger.Name, "/projects/"+project.ID+"?tab=triggers&trigger="+url.QueryEscape(trigger.ID), project.ID, "", trigger.ID)
+
+	case "delete_task":
+		task, err := s.store.GetTask(ctx, a.TaskID)
+		if err != nil {
 			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
 		}
-		return ActionResult{Type: a.Action, OK: true, Detail: "Disparador borrado: " + trigger.Name, ProjectID: project.ID}
+		if task.ProjectID != project.ID {
+			return ActionResult{Type: a.Action, OK: false, Detail: "la tarea no pertenece a este proyecto"}
+		}
+		return deletionHandoff(a.Action, "tarea", task.Title, "/projects/"+project.ID+"?tab=planner&task="+url.QueryEscape(task.ID), project.ID, "", task.ID)
+
+	case "delete_plan":
+		plan, err := s.store.GetPlan(ctx, a.PlanID)
+		if err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		if plan.ProjectID != project.ID {
+			return ActionResult{Type: a.Action, OK: false, Detail: "el plan no pertenece a este proyecto"}
+		}
+		return deletionHandoff(a.Action, "plan", plan.Name, "/projects/"+project.ID+"?tab=plans&plan="+url.QueryEscape(plan.ID), project.ID, plan.ID, "")
+
+	case "delete_project":
+		target, err := s.store.GetProject(ctx, project.ID)
+		if err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		return deletionHandoff(a.Action, "proyecto", target.Name, "/projects/"+target.ID, target.ID, "", "")
+
+	case "delete_run":
+		run, err := s.store.GetRun(ctx, a.RunID)
+		if err != nil {
+			return ActionResult{Type: a.Action, OK: false, Detail: err.Error()}
+		}
+		plan, err := s.store.GetPlan(ctx, run.PlanID)
+		if err != nil || plan.ProjectID != project.ID {
+			return ActionResult{Type: a.Action, OK: false, Detail: "el run no pertenece a este proyecto"}
+		}
+		return deletionHandoff(a.Action, "run", run.Title, "/runs/"+run.ID, project.ID, "", "")
 
 	case "create_skill", "update_skill":
 		name := strings.TrimSpace(a.Name)
@@ -988,6 +1031,14 @@ func validateDirs(projectPath string, steps []planner.Step) error {
 		}
 	}
 	return nil
+}
+
+func deletionHandoff(action, kind, name, link, projectID, planID, taskID string) ActionResult {
+	return ActionResult{
+		Type: action, OK: true, Handoff: true, ProjectID: projectID, PlanID: planID, TaskID: taskID,
+		Detail: fmt.Sprintf("No borro por chat. Abrí %s «%s» en Nexus y confirmá la papelera vos.", kind, name),
+		Link:   link,
+	}
 }
 
 func cleared(fields []string, name string) bool {
@@ -1216,7 +1267,7 @@ func (s *Service) systemContext(ctx context.Context) string {
 - Identidad: sos Nexus + opencode a la vez. Nexus ordena, guarda y aprueba; opencode ejecuta con tools. Podés usar ambos en el mismo turno.
 - Modelo mental: **Tarea = objetivo** (qué hay que lograr y criterios de éxito). **Plan = carril** (cómo lograrlo, con pasos concretos y criterios de aceptación/verificación). Ambos se complementan y tienen el mismo peso: el plan es el carril para cumplir el objetivo, no una guía genérica. No pongas el objetivo como descripción del plan ni el procedimiento como descripción de la tarea.
 - Si piden un resultado, creá/actualizá una tarea. Si piden cómo lograrlo, creá un plan y vinculalo a esa tarea. Si piden ambos, usá create_objective (crea tarea + plan). Si la tarea ya existe, create_plan con task_id. Un plan suelto es un procedimiento reutilizable; si hay un objetivo concreto, no lo dejes sin tarea.
-- Acciones que podés emitir: create_project, update_project, update_task, create_task, create_objective, run_task, create_plan, update_plan, run_plan, retry_run, cancel_run, approve_step, reject_step, create_trigger, set_trigger_enabled, delete_trigger, update_project_telegram, create_skill, update_skill, mcp_upsert, mcp_remove.
+- Acciones que podés emitir: create_project, update_project, update_task, create_task, create_objective, run_task, create_plan, update_plan, run_plan, retry_run, cancel_run, approve_step, reject_step, create_trigger, set_trigger_enabled, update_project_telegram, delete_project, delete_task, delete_plan, delete_run, delete_trigger, create_skill, update_skill, mcp_upsert, mcp_remove.
 - Antes de create_skill, buscá el catálogo global y del proyecto, y usá la skill find-skills si está disponible. Si ya existe, no la dupliques: usá update_skill.
 - Los MCP son globales: mcp_upsert/mcp_remove editan la config global de opencode. No muestres tokens, headers ni valores de environment.
 - Flujo MCP: si piden agregar/editar un MCP, preguntá nombre, si es local o remoto, command o URL, environment/headers y si queda activo. Revisá la config actual para no duplicar. Después usá mcp_upsert.
@@ -1697,7 +1748,6 @@ func globalPromptText(system, global string, page *PageContext, text string) str
 	b.WriteString(`<nexus-action>{"action":"run_plan","project_id":"...","plan_id":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"create_trigger","project_id":"...","name":"...","kind":"interval","plan_id":"","task_id":"","interval_seconds":86400,"enabled":true}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"set_trigger_enabled","project_id":"...","trigger_id":"...","enabled":false}</nexus-action>` + "\n")
-	b.WriteString(`<nexus-action>{"action":"delete_trigger","project_id":"...","trigger_id":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"retry_run","project_id":"...","run_id":"...","step_id":""}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"cancel_run","project_id":"...","run_id":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"approve_step","project_id":"...","run_id":"...","step_id":"..."}</nexus-action>` + "\n")
@@ -1705,6 +1755,11 @@ func globalPromptText(system, global string, page *PageContext, text string) str
 	b.WriteString(`<nexus-action>{"action":"update_project","project_id":"...","name":"...","description":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"update_project_telegram","project_id":"...","telegram":{"enabled":true,"use_global_chat":true,"notify_success":true,"notify_failure":true,"notify_approval":true,"notify_progress":false}}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"update_task","project_id":"...","task_id":"...","status":"done","priority":0,"title":"...","description":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"delete_task","project_id":"...","task_id":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"delete_plan","project_id":"...","plan_id":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"delete_run","project_id":"...","run_id":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"delete_trigger","project_id":"...","trigger_id":"..."}</nexus-action>` + "\n")
+	b.WriteString(`<nexus-action>{"action":"delete_project","project_id":"..."}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"mcp_upsert","name":"...","mcp_type":"local","command":["..."],"environment":{"KEY":"VALUE"},"enabled":true}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"mcp_upsert","name":"...","mcp_type":"remote","url":"https://...","headers":{"Authorization":"Bearer ..."},"enabled":true}</nexus-action>` + "\n")
 	b.WriteString(`<nexus-action>{"action":"mcp_remove","name":"..."}</nexus-action>` + "\n")
@@ -1712,8 +1767,9 @@ func globalPromptText(system, global string, page *PageContext, text string) str
 	b.WriteString(`<nexus-action>{"action":"update_skill","project_id":"...","name":"...","description":"...","instructions":"..."}</nexus-action>` + "\n")
 	b.WriteString("Tarea = objetivo; plan = carril con pasos y criterios de aceptación. Ambos se complementan y tienen el mismo peso. Si piden ambos, usá create_objective; si ya existe la tarea, create_plan con task_id. Si hay un objetivo concreto, no dejes el plan suelto.\n")
 	b.WriteString("Campos de tarea en create_task/update_task: due_at (RFC3339 o YYYY-MM-DD; vacío borra), repeat_seconds, mode plan|direct, direct_prompt, directory, model, effort, skills, secrets, plan_id, unlink_plan y clear (lista de campos de texto a borrar). update_task conserva lo que no envías.\n")
-	b.WriteString("create_trigger acepta kind interval|webhook, un solo destino plan_id o task_id, interval_seconds y enabled. delete_trigger solo si la persona lo pide explícitamente.\n")
+	b.WriteString("create_trigger acepta kind interval|webhook, un solo destino plan_id o task_id, interval_seconds y enabled. delete_trigger es un handoff: no borra, abre la UI.\n")
 	b.WriteString("Secretos y tokens de Telegram son alta humana en la UI: no los pidas, no los muestres y no los escribas en acciones.\n")
+	b.WriteString("Nunca borres por chat. Si piden borrar, preguntá si quieren que los lleves y emití delete_project, delete_task, delete_plan, delete_run o delete_trigger. Esas acciones no borran: devuelven un link para que la persona confirme en la UI. No afirmes que borraste.\n")
 	b.WriteString("Si un paso es un gate de aprobación humana, poné \"approval\": true.\n")
 	b.WriteString("\nMensaje de la persona:\n" + text)
 	return b.String()

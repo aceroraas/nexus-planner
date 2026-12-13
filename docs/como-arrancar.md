@@ -425,6 +425,11 @@ opencode pide permiso y el chat muestra una tarjeta con **Permitir una vez**,
 **Permitir siempre** y **Rechazar**. **Permitir siempre** queda guardado para el
 asistente global y se aplica a los próximos turnos.
 
+El asistente **no borra** proyectos, tareas, planes, runs ni disparadores. Si se
+lo pedís, pregunta y devuelve un botón **Ir a decidir** que abre la pestaña
+correcta y resalta el elemento. La confirmación y el borrado los hacés vos en la
+UI.
+
 El modelo se elige en **Asistente → Modelo**. Tiene buscador y filtros:
 
 - free
