@@ -1119,6 +1119,7 @@ func (s *Service) globalContext(ctx context.Context) string {
 	type planView struct {
 		ID            string `json:"id"`
 		Name          string `json:"name"`
+		Description   string `json:"description,omitempty"`
 		Steps         int    `json:"steps"`
 		Status        string `json:"last_status,omitempty"`
 		RunID         string `json:"run_id,omitempty"`
@@ -1167,7 +1168,7 @@ func (s *Service) globalContext(ctx context.Context) string {
 				if j >= 20 {
 					break
 				}
-				view := planView{ID: plan.ID, Name: plan.Name, Steps: len(plan.Steps), Status: plan.LastRunStatus, RunID: plan.LastRunID, RunStatus: plan.LastRunStatus}
+				view := planView{ID: plan.ID, Name: plan.Name, Description: truncateText(plan.Description, 1000), Steps: len(plan.Steps), Status: plan.LastRunStatus, RunID: plan.LastRunID, RunStatus: plan.LastRunStatus}
 				if plan.LastRunID != "" && (plan.LastRunStatus == planner.RunFailed || plan.LastRunStatus == planner.RunCanceled || plan.LastRunStatus == planner.RunRunning || plan.LastRunStatus == planner.RunWaiting) {
 					if run, err := s.store.GetRun(ctx, plan.LastRunID); err == nil {
 						view.RunStatus = run.Status

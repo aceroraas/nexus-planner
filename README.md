@@ -23,6 +23,7 @@ muestra.
 - Reintento de un run desde el paso fallido o desde cualquier paso pendiente,
   conservando tokens/costo de intentos anteriores.
 - Las tareas con plan envían su título y detalle como contexto a cada paso.
+- Cada paso recibe también el detalle del proyecto y el objetivo del plan.
 - Avisos de avance y permisos tool-level por Telegram con botones.
 - Asistente global (sin proyecto): conoce todos los proyectos, avisa de cuál habla y exige `project_id` en acciones.
 - Botón flotante global del asistente en todas las pantallas, con el mismo hilo que `/assistant` y contexto de la página actual (ruta, proyecto, plan o run).

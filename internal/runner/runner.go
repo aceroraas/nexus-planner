@@ -557,6 +557,11 @@ func composePrompt(plan planner.Plan, project planner.Project, step planner.RunS
 	var b strings.Builder
 	b.WriteString("Eres un paso de un plan ejecutado por Nexus Planner sobre opencode.\n")
 	b.WriteString(fmt.Sprintf("Proyecto: %s (%s)\n", project.Name, project.Path))
+	if strings.TrimSpace(project.Description) != "" {
+		b.WriteString("Contexto del proyecto:\n")
+		b.WriteString(truncate(strings.TrimSpace(project.Description), 4000))
+		b.WriteString("\n")
+	}
 	b.WriteString(fmt.Sprintf("Plan: %s\n", plan.Name))
 	if strings.TrimSpace(plan.Description) != "" {
 		b.WriteString("Objetivo del plan: " + plan.Description + "\n")

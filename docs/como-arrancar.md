@@ -482,8 +482,17 @@ cada paso. Si el detalle pide algo distinto o más específico que el plan, el
 agente prioriza el detalle y usa el plan como guía. El título del run pasa a ser
 el título de la tarea.
 
-Si el detalle no encaja con el plan, conviene editar el plan o pedirle al
-asistente que lo actualice antes de ejecutar.
+Cadena de contexto que recibe cada paso:
+
+- **Proyecto**: nombre, ruta y detalle. Se incluye siempre.
+- **Plan**: nombre y objetivo. Se incluye siempre.
+- **Tarea**: título y detalle. Se incluye cuando el run nace de esa tarea; el
+  detalle manda sobre el plan genérico.
+- **Run directo del plan**: no hay tarea, así que solo recibe proyecto y plan.
+
+El asistente ve proyectos, planes, tareas y runs con sus descripciones. Una
+tarea no reescribe el plan automáticamente: si el detalle no encaja, hay que
+editar el plan o pedirle al asistente que lo actualice antes de ejecutar.
 
 ### Métricas y sesiones
 

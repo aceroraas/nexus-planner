@@ -126,7 +126,7 @@ func TestValidateSecretName(t *testing.T) {
 
 func TestComposePromptIncludesTaskDetail(t *testing.T) {
 	plan := planner.Plan{Name: "Fix bugs UI"}
-	project := planner.Project{Name: "nexus", Path: "/tmp/nexus"}
+	project := planner.Project{Name: "nexus", Path: "/tmp/nexus", Description: "ERP con variantes por cliente"}
 	step := planner.RunStep{Title: "Paso", Prompt: "arreglar la UI"}
 	task := &planner.Task{
 		Title:       "Conector de progreso",
@@ -134,6 +134,8 @@ func TestComposePromptIncludesTaskDetail(t *testing.T) {
 	}
 	got := composePrompt(plan, project, step, 0, 1, "", nil, task)
 	for _, want := range []string{
+		"Contexto del proyecto:",
+		"ERP con variantes por cliente",
 		"Tarea solicitada: Conector de progreso",
 		"Detalle de la tarea (manda sobre el plan genérico)",
 		"la línea entre pasos tacha el icono",
