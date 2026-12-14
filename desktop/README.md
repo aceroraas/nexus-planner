@@ -2,7 +2,7 @@
 
 Cliente nativo local de Nexus Planner. Usa Mygo y la API HTTP de `nexusd`;
 no importa ni duplica el núcleo. El plan completo está en
-[`docs/desktop/README.md`](../docs/desktop/README.md) (P0/P1/P2).
+[`docs/desktop/README.md`](../docs/desktop/README.md) (P0/P1/P2/P3).
 
 ## Estado
 
@@ -16,11 +16,26 @@ canales legacy por proyecto, automatizaciones de opencode y
 disparadores de Nexus (entrega 2); permisos por proyecto, bandeja con
 aprobaciones/permisos y ruteo `nexus://` (entrega 3). Pendiente de
 verificación manual: instalar/desinstalar en Windows real y la ventana
-en el Linux del usuario. P2 iniciado: command palette (Ctrl+K) sobre
-proyectos, tareas, planes, runs, skills, MCP, secretos, Telegram y
+en el Linux del usuario. P2 completo en código: command palette (Ctrl+K)
+sobre proyectos, tareas, planes, runs, skills, MCP, secretos, Telegram y
 permisos, mini ventana always-on-top para seguir un run y vigilancia de
-carpetas por proyecto; pendiente de verificación manual del instalador en
-Windows y la ventana en el Linux del usuario.
+carpetas por proyecto. P3 implementado: identidad visual alineada a la UI
+web (tema, sidebar, Home/Proyecto/Run). Pendiente de verificación manual
+del instalador en Windows y la ventana en el Linux del usuario.
+
+## Identidad visual
+
+El desktop replica el lenguaje visual de la UI web oficial: fondo casi
+negro, paneles con borde, acento lima, tipografía y densidad equivalentes.
+La navegación pasa a una sidebar de 264 px con marca, **Nuevo proyecto**,
+buscador, accesos P1 y lista de proyectos con su path.
+
+Contrato y tokens: [`docs/desktop/native-ui.md`](../docs/desktop/native-ui.md).
+
+[![Inicio](../docs/desktop/screenshots/home.png)](../docs/desktop/screenshots/home.png)
+
+[Proyecto](../docs/desktop/screenshots/project.png) ·
+[Run](../docs/desktop/screenshots/run.png)
 
 - **Inicio:** estado de conexión con `nexusd` y de opencode, lista de
   proyectos seleccionable. Sin conexión se ve claro, con reintento, y la app
@@ -103,14 +118,14 @@ Windows y la ventana en el Linux del usuario.
   runs activos + job y permisos del asistente) y reporta presencia
   (`/api/presence`) para que el daemon no duplique la respuesta por
   Telegram.
-- **Command palette** (Ctrl+K o **Buscar…** en el header): busca por
+- **Command palette** (Ctrl+K o **Buscar…** en la sidebar): busca por
   subsecuencia proyectos, tareas, planes, runs, skills, MCP, secretos,
   Telegram, permisos del proyecto y automatizaciones. Ejecuta acciones:
   Nuevo proyecto, Nueva tarea, Nuevo plan, Abrir asistente/Secretos/Skills/
   MCP/Telegram/Ajustes, Inicio, Actualizar, Ejecutar plan, Alertas y
   permisos del proyecto. Los skills/MCP se cargan al abrir la paleta y
   aparecen cuando responde la API. Flechas, Enter y Escape.
-- **Ajustes** (botón en el header y en la bandeja): URL y usuario de
+- **Ajustes** (sidebar y bandeja): URL y usuario de
   nexusd, password en campo enmascarado que se guarda en el **keyring
   del sistema** (Mygo `Secrets`: Secret Service en Linux —GNOME
   Keyring, KWallet, KeePassXC vía libsecret—, Credential Manager en
@@ -152,7 +167,7 @@ Windows y la ventana en el Linux del usuario.
   `desktop/dist/` el portable de cada plataforma con el daemon junto al
   ejecutable, el instalador Windows de MyGo/NSIS y los paquetes Linux.
   Ver [Empaquetado](#empaquetado-portable-e-instalador).
-- **Secretos** (botón en el header; los de proyecto desde Proyecto):
+- **Secretos** (sidebar; los de proyecto desde Proyecto):
   lista solo de nombres con badge global/proyecto y búsqueda, alta y
   actualización con el prefijo `NEXUS_GLOBAL_`/`NEXUS_` agregado solo y
   preview del nombre final, valor en campo enmascarado que nunca se
@@ -161,14 +176,14 @@ Windows y la ventana en el Linux del usuario.
   `NEXUS_*` con el que se usan) pero se editan y borran solo desde
   Secretos globales. Guardar un nombre existente reemplaza su valor y lo
   avisa.
-- **Skills** (botón en el header; las del proyecto desde Proyecto):
+- **Skills** (sidebar; las del proyecto desde Proyecto):
   catálogo global o de un proyecto (selector de alcance), búsqueda por
   nombre/descripción/path, badge global/proyecto y detalle con ID, path y
   descripción. La API es de solo lectura: agregar o buscar con IA salta
   al asistente con el pedido armado (busca antes de crear, con
   `find-skills` si está), sin enviar nada solo. Sin opencode, el 503 se
   muestra con reintento en vez de fingir un catálogo vacío.
-- **MCP** (botón en el header): servidores de la config global de
+- **MCP** (sidebar): servidores de la config global de
   opencode con tipo, estado runtime (conectado/desconectado/sin estado,
   incluidos los que opencode conoce pero no están en la config), comando
   o URL y claves de environment/headers. Crear/editar con formulario
@@ -180,7 +195,7 @@ Windows y la ventana en el Linux del usuario.
   Si opencode está caído, la config igual se ve y se edita, con el aviso
   de que falta el estado. El nombre no se renombra editando: crear el
   nuevo y quitar el viejo, como en la web.
-- **Telegram** (botón en el header): bots globales con estado honesto
+- **Telegram** (sidebar): bots globales con estado honesto
   (activo/pausado, token configurado o falta, chat vinculado o esperando
   el primer mensaje que lo vincula), conectar/editar con token en campo
   enmascarado que nunca se muestra de vuelta —la API solo expone

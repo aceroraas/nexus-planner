@@ -261,15 +261,13 @@ type App struct {
 }
 
 var (
-	page    = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Padding(24), s.Gap(14))
-	title   = s.Of(s.FontSize(26), s.FontWeight(s.Bold))
-	head    = s.Of(s.FontSize(17), s.FontWeight(s.Bold))
-	body    = s.Of(s.FontSize(14))
-	muted   = s.Of(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
-	small   = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-	card    = s.Of(s.Padding(14), s.Gap(6), s.Radius(12), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Background(s.Palette.Surface))
+	head    = s.Of(s.FontSize(18), s.FontWeight(s.Bold))
+	body    = s.Of(s.FontSize(14), s.LineHeight(1.5))
+	muted   = s.Of(s.FontSize(13), s.TextColor(colorMuted), s.LineHeight(1.5))
+	small   = s.Of(s.FontSize(12), s.TextColor(colorFaint), s.LineHeight(1.45))
+	card    = s.Of(s.Padding(16), s.Gap(8), s.Radius(14), s.BorderWidth(1), s.BorderColor(colorLine), s.Background(colorPanel))
 	rowGap  = s.Of(s.Gap(10), s.Align(s.Center))
-	section = s.Of(s.Gap(8))
+	section = s.Of(s.Gap(12))
 )
 
 // New builds the app with in-memory settings derived from the client: no
@@ -406,6 +404,7 @@ func (a *App) captureContext() {
 	defer a.mu.Unlock()
 	if a.ctx == nil {
 		a.ctx = ui.Current()
+		a.ctx.SetTheme(nexusTheme())
 	}
 }
 
@@ -837,88 +836,9 @@ func (a *App) createProject() {
 func (a *App) View() {
 	a.captureContext()
 	ui.Shortcut(ui.Cmd, ui.KeyK, func() { a.openCommandPalette() })
-	ui.Column().Style(page).Children(func() {
-		a.header()
-		ui.ScrollView().Style(s.Of(s.Width(s.Fill), s.Height(s.Fill))).Children(func() {
-			ui.Dynamic(func() {
-				st := a.state.Get()
-				a.content(st)
-			})
-		})
-	})
+	a.shell()
 	command.Palette(a.palette, func() []command.Item { return a.commandItems() }, a.runCommand)
 	a.Start()
-}
-
-func (a *App) header() {
-	ui.Row().Style(rowGap).Children(func() {
-		ui.Text("Nexus Desktop").Style(title)
-		ui.Spacer()
-		ui.Dynamic(func() {
-			st := a.state.Get()
-			if st.screen != screenHome && st.screen != screenTaskEditor && st.screen != screenPlanEditor {
-				ui.Button("Inicio").OnClick(func() { a.loadHome() })
-			}
-			ui.Button("Buscar…").OnClick(func() { a.openCommandPalette() })
-			// Como Inicio, la navegación de configuración se esconde en
-			// los editores: salir de un borrador sin guardar es decisión
-			// del editor (con su confirmación), no de un click al pasar.
-			if st.screen != screenTaskEditor && st.screen != screenPlanEditor {
-				if st.screen != screenSecrets || st.secretsProjectID != "" {
-					ui.Button("Secretos").OnClick(func() { a.openGlobalSecrets() })
-				}
-				if st.screen != screenSkills {
-					ui.Button("Skills").OnClick(func() { a.openSkills() })
-				}
-				if st.screen != screenMCP {
-					ui.Button("MCP").OnClick(func() { a.openMCP() })
-				}
-				if st.screen != screenTelegram {
-					ui.Button("Telegram").OnClick(func() { a.openTelegram() })
-				}
-			}
-			if st.screen != screenSettings {
-				ui.Button("Ajustes").OnClick(func() { a.openSettings() })
-			}
-			ui.Button("Actualizar").Disabled(st.loading || st.busy).
-				OnClick(func() { a.refresh() })
-		})
-	})
-	ui.Dynamic(func() {
-		st := a.state.Get()
-		ui.Text(connectionLine(a.client.BaseURL(), st)).Style(muted)
-		if st.notice != "" {
-			ui.Text(st.notice).Style(body)
-		}
-		if st.err != "" && !st.loading {
-			ui.Row().Style(rowGap).Children(func() {
-				ui.Text("Error: " + st.err).Style(body)
-				ui.Button("Reintentar").OnClick(func() { a.refresh() })
-			})
-		}
-	})
-}
-
-func connectionLine(baseURL string, st state) string {
-	if st.loading && !st.connected {
-		return "Conectando con nexusd en " + baseURL + "…"
-	}
-	if !st.connected {
-		return "Sin conexión con nexusd en " + baseURL
-	}
-	line := "Conectado a nexusd en " + baseURL
-	if st.opencode.Running {
-		line += " · opencode en línea"
-		if st.opencode.Version != "" {
-			line += " " + st.opencode.Version
-		}
-	} else {
-		line += " · opencode no disponible"
-		if st.opencode.Error != "" {
-			line += ": " + st.opencode.Error
-		}
-	}
-	return line
 }
 
 func (a *App) content(st state) {
@@ -964,10 +884,8 @@ func (a *App) content(st state) {
 
 func (a *App) homeView(st state) {
 	ui.Column().Style(section).Children(func() {
-		ui.Row().Style(rowGap).Children(func() {
-			ui.Text("Proyectos").Style(head)
-			ui.Spacer()
-			ui.Button("Asistente").OnClick(func() { a.openAssistant() })
+		pageHeader("NEXUS", "Proyectos", "Proyectos, planes y runs reales sobre opencode.", func() {
+			chipSmall("Asistente", func() { a.openAssistant() })
 			if st.connected {
 				ui.PrimaryButton("Nuevo proyecto").OnClick(func() { a.openNewProject() })
 			}
@@ -976,29 +894,87 @@ func (a *App) homeView(st state) {
 			a.offlineView(st)
 			return
 		}
+		a.opencodeCard(st)
 		if len(st.projects) == 0 {
-			ui.Text("Todavía no hay proyectos. Creá el primero con el botón Nuevo proyecto: elegís la carpeta y Nexus arma el brief.").Style(body)
+			emptyState("Todavía no hay proyectos. Elegí una carpeta y Nexus arma el brief; después lo editás antes de crear.", "Nuevo proyecto", func() { a.openNewProject() })
 			return
 		}
-		for _, project := range st.projects {
-			project := project
-			ui.Column().Style(card).Children(func() {
-				ui.Row().Style(rowGap).Children(func() {
-					ui.Text(project.Name).Style(head)
-					if a.hasProjectChanges(st, project.ID) {
-						ui.Badge("cambios")
-					}
+		count := fmt.Sprintf("%d proyectos", len(st.projects))
+		if len(st.projects) == 1 {
+			count = "1 proyecto"
+		}
+		sectionHeader("Proyectos", "", func() {
+			ui.Text(count).Style(small)
+		})
+		for i := 0; i < len(st.projects); i += 2 {
+			i := i
+			ui.Row().Style(s.Of(s.Gap(12), s.Align(s.Start))).Children(func() {
+				a.projectCard(st, st.projects[i])
+				if i+1 < len(st.projects) {
 					ui.Spacer()
-					ui.PrimaryButton("Abrir proyecto").OnClick(func() { a.openProject(project.ID) })
-				})
-				if project.Path != "" {
-					ui.Text(project.Path).Style(small)
-				}
-				if project.Description != "" {
-					ui.Text(truncate(project.Description, 220)).Style(muted)
+					a.projectCard(st, st.projects[i+1])
 				}
 			})
 		}
+	})
+}
+
+func (a *App) opencodeCard(st state) {
+	on := st.opencode.Running
+	dot := colorDanger
+	if on {
+		dot = colorOK
+	}
+	title := "opencode no disponible"
+	detail := st.opencode.Error
+	if on {
+		title = "opencode"
+		if st.opencode.Version != "" {
+			title += " " + st.opencode.Version
+		}
+		detail = st.opencode.URL
+	}
+	panel(func() {
+		ui.Row().Style(s.Of(s.Gap(12), s.Align(s.Center))).Children(func() {
+			ui.Box().Style(s.Of(s.Width(9), s.Height(9), s.Radius(5), s.Background(dot)))
+			ui.Column().Style(s.Of(s.Gap(3), s.Grow(1), s.MinWidth(0))).Children(func() {
+				ui.Text(title).Style(s.Of(s.FontSize(14), s.FontWeight(s.Bold), s.SingleLine(true)))
+				if detail != "" {
+					ui.Text(detail).Style(s.Of(s.FontSize(11), s.Font("monospace"), s.TextColor(colorFaint), s.SingleLine(true)))
+				}
+			})
+			chipSmall("Ajustes", func() { a.openSettings() })
+			chipSmall("Actualizar", func() { a.refresh() })
+		})
+	})
+}
+
+func (a *App) projectCard(st state, project nexusapi.Project) {
+	width := cardHalf
+	if len(st.projects) == 1 {
+		width = cardFull
+	}
+	card := ui.Column().Style(cardStyle, width, s.Cursor(s.CursorPointer)).OnClick(func() { a.openProject(project.ID) })
+	card.Children(func() {
+		ui.Row().Style(s.Of(s.Gap(11), s.Align(s.Center))).Children(func() {
+			ui.Row().Style(s.Of(s.Width(32), s.Height(32), s.Radius(9), s.Background(colorAccent.Alpha(0.14)), s.Align(s.Center), s.Justify(s.Center))).Children(func() {
+				ui.Icon(iconFolder).Style(iconStyle(16, colorAccent))
+			})
+			ui.Text(project.Name).Style(s.Of(s.FontSize(17), s.FontWeight(s.Bold), s.SingleLine(true), s.Grow(1))).OnClick(func() { a.openProject(project.ID) })
+			ui.Icon(iconArrowRight).Style(iconStyle(16, colorFaint))
+		})
+		if project.Description != "" {
+			ui.Text(truncate(project.Description, 320)).Style(mutedText, s.MaxLines(4))
+		}
+		ui.Row().Style(s.Of(s.Gap(8), s.Align(s.Center))).Children(func() {
+			if project.Path != "" {
+				ui.Text(project.Path).Style(monoText, s.SingleLine(true), s.Grow(1))
+			}
+			if a.hasProjectChanges(st, project.ID) {
+				badge("cambios", colorAccent)
+			}
+			ghostSmall("Abrir proyecto", func() { a.openProject(project.ID) })
+		})
 	})
 }
 
@@ -1083,111 +1059,127 @@ func briefPreview(brief nexusapi.ProjectBrief) string {
 func (a *App) projectView(st state) {
 	detail := st.detail
 	ui.Column().Style(section).Children(func() {
-		ui.Row().Style(rowGap).Children(func() {
-			ui.Button("← Proyectos").OnClick(func() { a.loadHome() })
-			ui.Text(detail.Project.Name).Style(head)
-			if a.hasProjectChanges(st, detail.Project.ID) {
-				ui.Badge("cambios")
-			}
-			ui.Spacer()
-			watching := st.watchedProjects[detail.Project.ID]
+		pageHeader(detail.Project.Path, detail.Project.Name, truncate(detail.Project.Description, 260), func() {
+			chipSmall("Refrescar", func() { a.openProject(detail.Project.ID) })
+			chipSmall("Copiar enlace nexus://", func() {
+				a.copyDeepLink(deepLink{Kind: linkProject, ID: detail.Project.ID})
+			})
+		})
+		ui.Row().Style(s.Of(s.Gap(6), s.Align(s.Center))).Children(func() {
+			projectID, projectName := detail.Project.ID, detail.Project.Name
+			watching := st.watchedProjects[projectID]
 			label := "Vigilar cambios"
 			if watching {
 				label = "Dejar de vigilar"
 			}
-			ui.Button(label).OnClick(func() { a.toggleProjectWatch(detail.Project) })
-			projectID, projectName := detail.Project.ID, detail.Project.Name
-			ui.Button("Secretos del proyecto").OnClick(func() { a.openProjectSecrets(projectID, projectName) })
-			ui.Button("Skills del proyecto").OnClick(func() { a.openProjectSkills(projectID) })
+			chipSmall(label, func() { a.toggleProjectWatch(detail.Project) })
+			chipSmall("Secretos del proyecto", func() { a.openProjectSecrets(projectID, projectName) })
+			chipSmall("Skills del proyecto", func() { a.openProjectSkills(projectID) })
+			chipSmall("Permisos del proyecto", func() { a.openProjectPermissions(projectID, projectName) })
+			if a.hasProjectChanges(st, projectID) {
+				badge("cambios", colorAccent)
+			}
 		})
-		ui.Row().Style(rowGap).Children(func() {
+		ui.Row().Style(s.Of(s.Gap(6), s.Align(s.Center))).Children(func() {
 			projectID, projectName := detail.Project.ID, detail.Project.Name
-			ui.Button("Alertas de Telegram").OnClick(func() { a.openProjectTelegram(projectID, projectName) })
-			ui.Button("Automatizaciones y disparadores").OnClick(func() { a.openAutomations(projectID, projectName) })
-			ui.Button("Permisos del proyecto").OnClick(func() { a.openProjectPermissions(projectID, projectName) })
-			ui.Button("Copiar enlace nexus://").OnClick(func() {
-				a.copyDeepLink(deepLink{Kind: linkProject, ID: projectID})
-			})
+			chipSmall("Alertas de Telegram", func() { a.openProjectTelegram(projectID, projectName) })
+			chipSmall("Automatizaciones y disparadores", func() { a.openAutomations(projectID, projectName) })
 		})
-		if detail.Project.Path != "" {
-			ui.Text(detail.Project.Path).Style(small)
-		}
-		if detail.Project.Description != "" {
-			ui.Text(truncate(detail.Project.Description, 400)).Style(muted)
-		}
 		a.projectWatchPanel(detail.Project, st)
+		a.projectTasksPanel(st, detail)
+		a.projectPlansPanel(st, detail)
+		a.projectRunsPanel(st)
+	})
+}
 
-		ui.Row().Style(rowGap).Children(func() {
-			ui.Text("Tareas").Style(head)
-			ui.Spacer()
-			ui.PrimaryButton("Nueva tarea").OnClick(func() { a.openTaskEditor(nil) })
+func (a *App) projectTasksPanel(st state, detail nexusapi.ProjectDetail) {
+	panel(func() {
+		sectionHeader("Tareas", "Lo que hay que hacer en este proyecto, sin depender de ClickUp.", func() {
+			primarySmall("Nueva tarea", func() { a.openTaskEditor(nil) })
 		})
 		if len(detail.Tasks) == 0 {
-			ui.Text("Sin tareas todavía.").Style(muted)
+			emptyState("Sin tareas todavía.", "Nueva tarea", func() { a.openTaskEditor(nil) })
+			return
 		}
-		for _, task := range detail.Tasks {
+		for i, task := range detail.Tasks {
 			task := task
-			ui.Column().Style(card).Children(func() {
-				ui.Row().Style(rowGap).Children(func() {
-					ui.Text(task.Title).Style(body)
-					ui.Badge(statusLabel(task.Status))
-					ui.Spacer()
+			if i > 0 {
+				hr()
+			}
+			ui.Row().Style(s.Of(s.Gap(12), s.Align(s.Start))).Children(func() {
+				statusBadge(task.Status)
+				ui.Column().Style(s.Of(s.Gap(3), s.Grow(1), s.MinWidth(0))).Children(func() {
+					ui.Text(task.Title).Style(strongText, s.MaxLines(2))
+					if meta := taskMeta(task); meta != "" {
+						ui.Text(meta).Style(small)
+					}
+				})
+				ui.Row().Style(s.Of(s.Gap(4), s.Align(s.Center))).Children(func() {
 					if task.PlanID != nil && *task.PlanID != "" {
 						planID := *task.PlanID
-						ui.Button("Ver plan").OnClick(func() { a.openPlan(planID) })
+						ghostSmall("Ver plan", func() { a.openPlan(planID) })
 					}
-					ui.Button("Editar tarea").OnClick(func() { a.openTaskEditor(&task) })
-					ui.Button("Ejecutar tarea").Disabled(st.busy).
-						OnClick(func() { a.runTask(task.ID) })
+					ghostSmall("Editar tarea", func() { a.openTaskEditor(&task) })
+					accentSmall("Ejecutar tarea", func() { a.runTask(task.ID) })
 				})
-				if meta := taskMeta(task); meta != "" {
-					ui.Text(meta).Style(small)
-				}
 			})
 		}
+	})
+}
 
-		ui.Row().Style(rowGap).Children(func() {
-			ui.Text("Planes").Style(head)
-			ui.Spacer()
-			ui.PrimaryButton("Nuevo plan").OnClick(func() { a.openPlanEditor(nil) })
+func (a *App) projectPlansPanel(st state, detail nexusapi.ProjectDetail) {
+	panel(func() {
+		sectionHeader("Planes", "Carriles por pasos: modelo, effort y criterios.", func() {
+			primarySmall("Nuevo plan", func() { a.openPlanEditor(nil) })
 		})
 		if len(detail.Plans) == 0 {
-			ui.Text("Sin planes todavía.").Style(muted)
+			emptyState("Sin planes todavía. La tarea es el objetivo; el plan es el carril.", "Nuevo plan", func() { a.openPlanEditor(nil) })
+			return
 		}
-		for _, plan := range detail.Plans {
+		for i, plan := range detail.Plans {
 			plan := plan
-			ui.Column().Style(card).Children(func() {
-				ui.Row().Style(rowGap).Children(func() {
-					ui.Text(plan.Name).Style(body)
-					if plan.LastRunStatus != "" {
-						ui.Badge(statusLabel(plan.LastRunStatus))
-					}
-					ui.Spacer()
-					ui.Button("Ver plan").OnClick(func() { a.openPlan(plan.ID) })
-					ui.Button("Editar plan").OnClick(func() { a.openPlanEditorByID(plan.ID) })
-					ui.PrimaryButton("Ejecutar plan").Disabled(st.busy).
-						OnClick(func() { a.runPlan(plan.ID, "") })
-				})
-				if meta := planMeta(plan); meta != "" {
-					ui.Text(meta).Style(small)
+			if i > 0 {
+				hr()
+			}
+			ui.Row().Style(s.Of(s.Gap(12), s.Align(s.Start))).Children(func() {
+				if plan.LastRunStatus != "" {
+					statusBadge(plan.LastRunStatus)
 				}
+				ui.Column().Style(s.Of(s.Gap(3), s.Grow(1), s.MinWidth(0))).Children(func() {
+					ui.Text(plan.Name).Style(strongText, s.MaxLines(2))
+					if meta := planMeta(plan); meta != "" {
+						ui.Text(meta).Style(small)
+					}
+				})
+				ui.Row().Style(s.Of(s.Gap(4), s.Align(s.Center))).Children(func() {
+					ghostSmall("Ver plan", func() { a.openPlan(plan.ID) })
+					ghostSmall("Editar plan", func() { a.openPlanEditorByID(plan.ID) })
+					accentSmall("Ejecutar plan", func() { a.runPlan(plan.ID, "") })
+				})
 			})
 		}
+	})
+}
 
-		ui.Text("Runs recientes").Style(head)
+func (a *App) projectRunsPanel(st state) {
+	panel(func() {
+		sectionHeader("Runs recientes", "Historial de ejecuciones del proyecto.", nil)
 		if len(st.runs) == 0 {
-			ui.Text("Sin runs todavía.").Style(muted)
+			ui.Text("Sin runs todavía.").Style(mutedText)
+			return
 		}
-		for _, run := range st.runs {
+		for i, run := range st.runs {
 			run := run
-			ui.Column().Style(card).Children(func() {
-				ui.Row().Style(rowGap).Children(func() {
-					ui.Text(runTitle(run)).Style(body)
-					ui.Badge(statusLabel(run.Status))
-					ui.Spacer()
-					ui.Button("Ver run").OnClick(func() { a.openRun(run.ID) })
+			if i > 0 {
+				hr()
+			}
+			ui.Row().Style(s.Of(s.Gap(12), s.Align(s.Start))).Children(func() {
+				statusBadge(run.Status)
+				ui.Column().Style(s.Of(s.Gap(3), s.Grow(1), s.MinWidth(0))).Children(func() {
+					ui.Text(runTitle(run)).Style(strongText, s.MaxLines(2))
+					ui.Text(runMeta(run)).Style(small)
 				})
-				ui.Text(runMeta(run)).Style(small)
+				ghostSmall("Ver run", func() { a.openRun(run.ID) })
 			})
 		}
 	})
@@ -1244,29 +1236,31 @@ func (a *App) runView(st state) {
 	steps := append([]nexusapi.RunStep(nil), run.Steps...)
 	sort.Slice(steps, func(i, j int) bool { return steps[i].Position < steps[j].Position })
 	ui.Column().Style(section).Children(func() {
-		ui.Row().Style(rowGap).Children(func() {
-			ui.Button("← Proyecto").OnClick(func() { a.openProject(st.projectID) })
-			ui.Text(runTitle(run)).Style(head)
-			ui.Badge(statusLabel(run.Status))
-			ui.Spacer()
+		pageHeader(fmt.Sprintf("RUN · %d PASOS", len(steps)), runTitle(run), runMeta(run), func() {
+			if st.projectID != "" {
+				chipSmall("← Proyecto", func() { a.openProject(st.projectID) })
+			}
 			if runActive(run.Status) {
-				ui.Button("Cancelar run").Disabled(st.busy).
-					OnClick(func() { a.cancelRun(run.ID) })
+				dangerSmall("Cancelar run", func() { a.cancelRun(run.ID) })
 			}
 			if run.Status == "failed" || run.Status == "canceled" {
-				ui.PrimaryButton("Reintentar run").Disabled(st.busy).
-					OnClick(func() { a.retryRun(run.ID, "") })
+				primarySmall("Reintentar run", func() { a.retryRun(run.ID, "") })
 			}
-			ui.Button("Mini ventana").OnClick(func() { a.openMiniRun(run.ID) })
+			chipSmall("Mini ventana", func() { a.openMiniRun(run.ID) })
 		})
-		ui.Text(runMeta(run)).Style(small)
-		ui.Row().Style(rowGap).Children(func() {
-			ui.Button("Copiar enlace nexus://").OnClick(func() {
+		ui.Row().Style(s.Of(s.Gap(8), s.Align(s.Center))).Children(func() {
+			statusBadge(run.Status)
+			if runActive(run.Status) {
+				ui.Text("Run activo: la pantalla se actualiza sola cada pocos segundos.").Style(small)
+			}
+		})
+		ui.Row().Style(s.Of(s.Gap(6), s.Align(s.Center))).Children(func() {
+			chipSmall("Copiar enlace nexus://", func() {
 				a.copyDeepLink(deepLink{Kind: linkRun, ID: run.ID})
 			})
 			if st.projectID != "" {
 				projectID := st.projectID
-				ui.Button("Permisos del proyecto").OnClick(func() {
+				chipSmall("Permisos del proyecto", func() {
 					name := st.detail.Project.Name
 					if st.detail.Project.ID != projectID {
 						name = "proyecto"
@@ -1275,52 +1269,131 @@ func (a *App) runView(st state) {
 				})
 			}
 		})
-		a.runPermissionsView(st)
 		if run.Error != "" {
-			ui.Text("Error del run: " + run.Error).Style(body)
+			ui.Row().Style(s.Of(s.Padding(12), s.Radius(10), s.BorderWidth(1), s.BorderColor(colorDanger.Alpha(0.35)), s.Background(colorDanger.Alpha(0.08)))).Children(func() {
+				ui.Text("Error del run: " + run.Error).Style(s.Of(s.FontSize(13), s.TextColor(colorDanger)))
+			})
 		}
-		if runActive(run.Status) {
-			ui.Text("Run activo: esta pantalla se actualiza sola cada pocos segundos.").Style(muted)
-		}
-		ui.Text("Carril").Style(head)
-		if len(steps) == 0 {
-			ui.Text("Este run no tiene pasos.").Style(muted)
-		}
+		panel(func() {
+			if len(steps) == 0 {
+				ui.Text("Este run no tiene pasos.").Style(mutedText)
+				return
+			}
+			a.runTrack(steps)
+			hr()
+			in, out, cost := runTotals(run)
+			ui.Row().Style(s.Of(s.Gap(8))).Children(func() {
+				kpi("Entrada", thousands(in))
+				kpi("Salida", thousands(out))
+				kpi("Costo", fmt.Sprintf("US$ %.4f", cost))
+				kpi("Inicio", shortTime(run.StartedAt))
+			})
+			ui.Text("Las métricas incluyen intentos anteriores de pasos reintentados.").Style(small)
+		})
+		a.runPermissionsView(st)
+		sectionHeader("Carril", "Detalle de cada paso y su sesión de opencode.", nil)
 		for i, step := range steps {
 			step := step
 			if i > 0 {
-				ui.Text("↓").Style(muted)
+				ui.Text("↓").Style(s.Of(s.FontSize(14), s.TextColor(colorFaint), s.PaddingLeft(18)))
 			}
 			ui.Column().Style(card).Children(func() {
-				ui.Row().Style(rowGap).Children(func() {
-					ui.Text(fmt.Sprintf("%d. %s", step.Position+1, stepTitle(step.Stage, step.Title))).Style(body)
-					ui.Badge(statusLabel(step.Status))
+				ui.Row().Style(s.Of(s.Gap(10), s.Align(s.Center))).Children(func() {
+					ui.Text(fmt.Sprintf("%d. %s", step.Position+1, stepTitle(step.Stage, step.Title))).Style(strongText, s.Grow(1), s.MaxLines(2))
+					statusBadge(step.Status)
 					if step.Approval {
-						ui.Badge("aprobación humana")
+						badge("aprobación humana", colorWarn)
 					}
 				})
 				ui.Text(runStepMeta(step)).Style(small)
 				if step.Error != "" {
-					ui.Text("Error: " + truncate(step.Error, 300)).Style(body)
+					ui.Text("Error: " + truncate(step.Error, 300)).Style(s.Of(s.FontSize(13), s.TextColor(colorDanger)))
 				}
 				if step.Output != "" {
-					ui.Text(truncate(step.Output, 400)).Style(muted)
+					ui.Row().Style(insetStyle).Children(func() {
+						ui.Text(truncate(step.Output, 700)).Style(s.Of(s.FontSize(12), s.Font("monospace"), s.TextColor(colorMuted), s.MaxLines(10), s.LineHeight(1.5)))
+					})
 				}
 				if step.Status == "waiting_approval" {
-					ui.Row().Style(rowGap).Children(func() {
-						ui.PrimaryButton("Aprobar paso").Disabled(st.busy).
+					ui.Row().Style(s.Of(s.Gap(8))).Children(func() {
+						ui.PrimaryButton("Aprobar paso").Style(buttonSmall).Disabled(st.busy).
 							OnClick(func() { a.approveStep(run.ID, step.ID, true) })
-						ui.Button("Rechazar paso").Disabled(st.busy).
+						ui.Button("Rechazar paso").Style(buttonSmall, buttonGhost).Disabled(st.busy).
 							OnClick(func() { a.approveStep(run.ID, step.ID, false) })
 					})
 				}
 				if step.Status == "failed" {
-					ui.Button("Reintentar desde este paso").Disabled(st.busy).
-						OnClick(func() { a.retryRun(run.ID, step.ID) })
+					ghostSmall("Reintentar desde este paso", func() { a.retryRun(run.ID, step.ID) })
 				}
 			})
 		}
 	})
+}
+
+func (a *App) runTrack(steps []nexusapi.RunStep) {
+	ui.Row().Style(s.Of(s.Gap(10), s.Align(s.Start))).Children(func() {
+		for i, step := range steps {
+			i, step := i, step
+			col := statusColor(step.Status)
+			ui.Column().Style(s.Of(s.Gap(8), s.Grow(1), s.MinWidth(0))).Children(func() {
+				ui.Row().Style(s.Of(s.Align(s.Center))).Children(func() {
+					circle := ui.Row().Style(s.Of(s.Width(28), s.Height(28), s.Radius(14), s.BorderWidth(2),
+						s.BorderColor(col), s.Background(col.Alpha(0.12)), s.Align(s.Center), s.Justify(s.Center)))
+					circle.Children(func() {
+						if step.Status == "completed" || step.Status == "skipped" {
+							ui.Icon(iconCheck).Style(iconStyle(13, col))
+						} else {
+							ui.Text(fmt.Sprintf("%02d", step.Position+1)).Style(s.Of(s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(col)))
+						}
+					})
+					if i < len(steps)-1 {
+						line := colorLine
+						if step.Status == "completed" || step.Status == "skipped" {
+							line = colorOK.Alpha(0.6)
+						}
+						ui.Box().Style(s.Of(s.Height(2), s.Grow(1), s.Background(line)))
+					}
+				})
+				ui.Column().Style(s.Of(s.Gap(2))).Children(func() {
+					ui.Text(fmt.Sprintf("%02d", step.Position+1)).Style(s.Of(s.FontSize(9), s.Font("monospace"), s.TextColor(colorFaint)))
+					ui.Text(step.Title).Style(s.Of(s.FontSize(13), s.FontWeight(s.Bold), s.SingleLine(true)))
+					if step.Stage != "" {
+						ui.Text(step.Stage).Style(s.Of(s.FontSize(11), s.TextColor(colorFaint), s.SingleLine(true)))
+					}
+				})
+			})
+		}
+	})
+}
+
+func runTotals(run nexusapi.Run) (in, out int, cost float64) {
+	for _, step := range run.Steps {
+		in += step.InputTokens
+		out += step.OutputTokens
+		cost += step.CostUSD
+	}
+	return in, out, cost
+}
+
+func thousands(n int) string {
+	s := fmt.Sprintf("%d", n)
+	out := ""
+	for i, c := range s {
+		if i > 0 && (len(s)-i)%3 == 0 {
+			out += ","
+		}
+		out += string(c)
+	}
+	return out
+}
+
+var monthsES = [...]string{"ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"}
+
+func shortTime(t time.Time) string {
+	if t.IsZero() {
+		return "—"
+	}
+	return fmt.Sprintf("%d %s %02d:%02d", t.Local().Day(), monthsES[t.Local().Month()-1], t.Local().Hour(), t.Local().Minute())
 }
 
 // ---- labels and metadata ----
