@@ -21,7 +21,7 @@ Nexus (Go + SQLite + React)  ──HTTP──►  opencode serve (127.0.0.1:4098
 
 ## 1. Requisitos
 
-- Linux (x86_64 o arm64) o Windows (x64 o arm64).
+- Linux x86_64 o Windows x64 (Windows 10 1803+ para `tar.exe`).
 - `opencode` v2. El instalador lo detecta y, si falta, lo instala solo.
 - `curl` en Linux; PowerShell 5.1+ en Windows.
 - Opcional: ZeroTier para acceso remoto.
@@ -84,8 +84,8 @@ bash scripts/install.sh
 El instalador de suite usa el release; para probar un build local:
 
 ```bash
-bash desktop/scripts/package.sh --all --version 0.2.0
-NEXUS_SUITE_ARCHIVE=desktop/build/linux-amd64/nexus-desktop-0.2.0-linux-amd64.tar.gz \
+bash desktop/scripts/package.sh --all --version 0.2.1
+NEXUS_SUITE_ARCHIVE=desktop/build/linux-amd64/nexus-desktop-0.2.1-linux-amd64.tar.gz \
   bash scripts/install.sh --no-service
 ```
 
@@ -157,10 +157,12 @@ debe subirse al repositorio.
 
 ## 4. Servicio persistente con systemd
 
-El instalador ya crea y activa el servicio. Esta sección es para hacerlo a mano.
+El instalador de suite ya crea y activa el servicio. Esta sección es para
+hacerlo a mano en un layout de desarrollo.
 
-El repo trae `deploy/nexusd.service` y `deploy/nexusd.env.example`, pensados para
-la ruta `~/.nexus-planner` y el binario `~/.local/bin/nexusd`.
+El repo trae `deploy/nexusd.service` y `deploy/nexusd.env.example`, alineados con
+la suite: datos en `~/.nexus-planner` y binario en
+`~/.local/nexus-desktop.app/nexusd`.
 
 Instalar como servicio de usuario:
 
@@ -187,8 +189,8 @@ journalctl --user -u nexusd -f
 ```
 
 El servicio usa `~/.nexus-planner/data/nexusd.env`, arranca
-`~/.local/bin/nexusd` y reinicia solo si falla. Si preferís el layout del repo,
-editá `WorkingDirectory`, `EnvironmentFile` y `ExecStart`.
+`~/.local/nexus-desktop.app/nexusd` y reinicia solo si falla. Si preferís el
+layout del repo, editá `WorkingDirectory`, `EnvironmentFile` y `ExecStart`.
 
 ## 5. Acceso por red
 
@@ -628,20 +630,22 @@ systemctl --user restart nexusd
 
 ### Actualizar Nexus
 
-Si instalaste desde un release, volvé a ejecutar el instalador: descarga la
-última versión y conserva los datos.
+La suite tiene updater firmado: **Ajustes → Actualizaciones** en el desktop.
+Detiene el daemon, respalda los datos, reemplaza desktop + daemon + web y
+reinicia. También podés volver a ejecutar el instalador de suite; conserva los
+datos.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/aceroraas/nexus-planner/main/scripts/install.sh \
   | NEXUS_REPO=aceroraas/nexus-planner bash
 ```
 
-Si trabajás desde un clone:
+Para probar un build local de la suite:
 
 ```bash
-git pull
-make build
-systemctl --user restart nexusd
+bash desktop/scripts/package.sh --all --version "$(cat VERSION)"
+NEXUS_SUITE_ARCHIVE=desktop/build/linux-amd64/nexus-desktop-$(cat VERSION)-linux-amd64.tar.gz \
+  bash scripts/install.sh --no-service
 ```
 
 Las migraciones de SQLite son aditivas y corren al arrancar.
@@ -660,7 +664,7 @@ systemctl --user restart nexusd
 
 ```bash
 systemctl --user stop nexusd
-tar czf nexus-data-$(date +%F).tgz data
+tar czf "$HOME/nexus-data-$(date +%F).tgz" -C "$HOME/.nexus-planner" data
 systemctl --user start nexusd
 ```
 
@@ -671,8 +675,9 @@ temporales de secretos. Sin `master.key` no se pueden descifrar los secretos.
 
 ```bash
 systemctl --user stop nexusd
+cd "$HOME/.nexus-planner"
 mv data data.old
-tar xzf nexus-data-FECHA.tgz
+tar xzf "$HOME/nexus-data-FECHA.tgz"
 systemctl --user start nexusd
 ```
 
@@ -718,8 +723,9 @@ conservar la base.**
 
 ### CI y releases
 
-`.github/workflows/ci.yml` corre `go vet`, tests con `-race`, build de la UI y
-cross-build de Windows en cada push o pull request.
+`.github/workflows/ci.yml` corre el guard de `VERSION`, `go vet`, tests con
+`-race` del núcleo, tests/vet/builds del módulo `desktop`, build de la UI,
+cross-build de Windows y sintaxis de instaladores en cada push o pull request.
 
 `.github/workflows/release.yml` se dispara con un tag:
 

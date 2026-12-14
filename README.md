@@ -85,7 +85,7 @@ esfuerzo, skills y criterio de aceptación.
 
 El release actual es **`v0.2.1`**: una sola suite con daemon, UI web y desktop.
 La web es la interfaz oficial y siempre la sirve `nexusd`; el desktop es la
-entrada nativa cuando hay sesión gráfica. Linux x86_64/arm64 y Windows x64.
+entrada nativa cuando hay sesión gráfica. Linux x86_64 y Windows x64.
 
 El primer release público fue `v0.1.0` (daemon + UI web). `v0.1.1` fue el
 parche visual del desktop.
@@ -170,6 +170,25 @@ NEXUS_OPENCODE_PASSWORD=... \
 ./bin/nexusd
 ```
 
+## Versionado y actualizaciones
+
+Hay **una sola suite y una sola versión**. `VERSION` en la raíz manda; el daemon
+la inyecta con `-ldflags` y expone `GET /api/version`, y la web/el desktop la
+muestran.
+
+- Cualquier cambio en `cmd/`, `internal/`, `web/src/` o `desktop/` exige subir
+  `VERSION`; CI lo verifica en cada PR.
+- El tag debe coincidir con `VERSION`; `release.yml` lo comprueba y publica la
+  suite completa (Linux y Windows), los portables y los manifests firmados.
+- **Actualizar:** Ajustes → Actualizaciones (o volver a ejecutar el instalador
+  de suite). Se detiene el daemon, se respalda la DB y se reemplaza
+  desktop + daemon + web; datos, ajustes y password quedan fuera.
+- La firma es **Ed25519**. La clave pública está en `desktop/mygo.json`; la
+  privada vive en el secreto de CI `MYGO_UPDATER_PRIVATE_KEY` y en dos copias
+  locales **fuera del repositorio**: `~/.config/mygo/update-keys/` y
+  `~/nexus-signing-keys/` (con README y permisos 600). Sin esa privada no se
+  pueden firmar releases actualizables.
+
 ## Primer arranque
 
 La primera vez que abrís la UI sin proyectos, Nexus entra al **Asistente** y
@@ -205,7 +224,7 @@ Start-ScheduledTask NexusPlanner
 
 ## Requisitos
 
-- Linux x86_64/arm64 o Windows x64/arm64.
+- Linux x86_64 o Windows x64 (Windows 10 1803+ para `tar.exe`).
 - `opencode` v2; el instalador lo instala si falta. **Nexus lo requiere para
   ejecutar**: sin opencode la UI/planner funciona, pero los runs y el
   asistente fallan con el error controlado `opencode no disponible` (el
@@ -218,6 +237,8 @@ Start-ScheduledTask NexusPlanner
 ```bash
 make dev        # backend + Vite en 5173
 make test       # Go -race + build de la UI
+(cd desktop && GOTOOLCHAIN=go1.27.3 go test -race ./...)
+(cd desktop && GOTOOLCHAIN=go1.27.3 go vet ./...)
 ```
 
 ## Variables
@@ -276,9 +297,8 @@ la base ni el puerto a Internet sin auth.
 Funcionando y verificado: proyecto → plan → run real con modelo/effort, skills,
 aprobación, sesión en vivo, asistente y Telegram.
 
-Pendiente: triggers cron/polling/API/evento, verificación manual del cliente
-desktop nativo en Windows (portables publicados en `v0.1.1`), Dokploy,
-Gmail/WhatsApp y prueba de audio real. El puente de permisos
+Pendiente: triggers cron/polling/API/evento, verificación manual del instalador
+Windows de suite (`v0.2.1`), Dokploy, Gmail/WhatsApp y prueba de audio real. El puente de permisos
 tool-level, MCP global, alertas por proyecto y triggers intervalo/webhook ya
 están implementados.
 

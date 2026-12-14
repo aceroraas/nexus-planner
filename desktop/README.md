@@ -14,15 +14,14 @@ P1 completo en código: secretos globales y de proyecto, skills
 global/proyecto y MCP global (entrega 1); Telegram global, alertas y
 canales legacy por proyecto, automatizaciones de opencode y
 disparadores de Nexus (entrega 2); permisos por proyecto, bandeja con
-aprobaciones/permisos y ruteo `nexus://` (entrega 3). Pendiente de
-verificación manual: instalar/desinstalar en Windows real y la ventana
-en el Linux del usuario. P2 completo en código: command palette (Ctrl+K)
-sobre proyectos, tareas, planes, runs, skills, MCP, secretos, Telegram y
-permisos, mini ventana always-on-top para seguir un run y vigilancia de
-carpetas por proyecto. P3 publicado en `v0.1.1`; `v0.2.0` lo convirtió en suite única con updater firmado; `v0.2.1` alinea
-Windows al mismo perfil: identidad visual alineada a la UI web (tema, sidebar,
-Home/Proyecto/Run). Pendiente de verificación manual del instalador NSIS en
-Windows y la ventana en el Linux del usuario.
+aprobaciones/permisos y ruteo `nexus://` (entrega 3). P2 completo en
+código: command palette (Ctrl+K) sobre proyectos, tareas, planes, runs,
+skills, MCP, secretos, Telegram y permisos, mini ventana always-on-top
+para seguir un run y vigilancia de carpetas por proyecto. P3 publicado en
+`v0.1.1`; `v0.2.0` lo convirtió en suite única con updater firmado;
+`v0.2.1` alinea Windows al mismo perfil, con identidad visual de la UI
+web (tema, sidebar, Home/Proyecto/Run). Pendiente de verificación manual:
+instalador Windows de suite en Windows real y ventana en Linux.
 
 ## Identidad visual
 
@@ -163,10 +162,10 @@ Contrato y tokens: [`docs/desktop/native-ui.md`](../docs/desktop/native-ui.md).
 - **Persistencia:** ajustes no secretos en
   `os.UserConfigDir()/nexus-desktop/settings.json` (`~/.config/...` en
   Linux, `%AppData%\...` en Windows), escritura atómica, `0600`.
-- **Portable e instalador:** `desktop/scripts/package.sh` (Linux) y
-  `package.ps1` (Windows) compilan web UI + `nexusd` + desktop y dejan en
-  `desktop/dist/` el portable de cada plataforma con el daemon junto al
-  ejecutable, el instalador Windows de MyGo/NSIS y los paquetes Linux.
+- **Suite, portable e instaladores:** `desktop/scripts/package.sh` (Linux) y
+  `package.ps1` (Windows) compilan web UI + `nexusd` + desktop. El release
+  publica la suite firmada (Linux y Windows), los portables y los manifests de
+  update. Los `.deb`/`.rpm`/NSIS quedan como artefactos locales opcionales.
   Ver [Empaquetado](#empaquetado-portable-e-instalador).
 - **Secretos** (sidebar; los de proyecto desde Proyecto):
   lista solo de nombres con badge global/proyecto y búsqueda, alta y
@@ -274,6 +273,21 @@ GOTOOLCHAIN=go1.27.3 go tool mygo dev
 `mygo dev` necesita una sesión gráfica y GTK 4 en Linux. Sin eso, el cliente
 se valida con `go test` y `go build` (incluido cross-compile a Windows).
 
+## Actualizaciones de la suite
+
+`v0.2.0` introdujo el updater firmado de Mygo; `v0.2.1` sumó Windows:
+
+- **Ajustes → Actualizaciones** consulta el manifest del último release.
+- La pública está en `mygo.json` y `scripts/install.sh`; la privada en el
+  secreto de CI `MYGO_UPDATER_PRIVATE_KEY` y en `~/.config/mygo/update-keys/`
+  más la copia `~/nexus-signing-keys/README.txt` (600). No se commitea.
+- El update reemplaza el directorio completo de la app (desktop + `nexusd` +
+  web) y conserva datos, ajustes y keyring. Antes de instalar respalda
+  `nexus.db`, `master.key` y `nexusd.env`.
+- Detiene el servicio/tarea de `nexusd`, instala y lo arranca de nuevo.
+- Si se pierde la privada, los instalados no aceptan releases nuevos: hay que
+  rotar la pública y publicar un release de reinstalación manual.
+
 ## Empaquetado (portable e instalador)
 
 Un solo comando compila el web UI, el `nexusd` del núcleo y el desktop, y
@@ -315,11 +329,10 @@ los `.deb`/`.rpm`/NSIS se pueden generar localmente pero ya no se publican: el
 - `nexus-desktop-0.2.1-linux-amd64-portable.tar.gz`: carpeta
   `nexus-desktop/` con `nexus-desktop`, `nexusd`, icono, `.desktop`,
   README y LICENSE. Desinstalar es borrar la carpeta.
-- `nexus-desktop-0.2.1-linux-amd64.tar.gz` + `install.sh`: instalación
-  por usuario de MyGo en `~/.local/nexus-desktop.app`, con entrada en el
-  menú de aplicaciones (incluye el handler `nexus://`), comando
-  `nexus-desktop` en `~/.local/bin` y `sh install.sh --uninstall`, que
-  quita la app y conserva ajustes y datos.
+- `nexus-desktop-0.2.1-linux-amd64.tar.gz`: suite firmada que consumen
+  `scripts/install.sh` y el updater. El `install.sh` que genera MyGo en
+  `desktop/dist/` queda como artefacto local: verifica GTK y no registra el
+  servicio `nexusd`, así que no es el instalador de la suite.
 - `nexus-desktop_0.2.1_amd64.deb`, `nexus-desktop-0.2.1-1.x86_64.rpm` y
   `PKGBUILD` (+ iconos PNG): paquetes de sistema que genera MyGo
   (`/opt/nexus-desktop`, depende solo de GTK 4; libsecret opcional para

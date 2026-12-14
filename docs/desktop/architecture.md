@@ -208,9 +208,11 @@ El mismo build de MyGo produce, además del portable:
   `ExecStart` en ese directorio, crea la entrada `.desktop` y el comando
   `~/.local/bin/nexus-desktop`; la web queda disponible sin gráficos y
   `--uninstall` conserva datos y ajustes;
-- `.deb`, `.rpm` y `PKGBUILD`: instalan en `/opt/nexus-desktop`, dependen
-  solo de GTK 4.14+ (`linux.webview: false` en `mygo.json`: la UI es
-  nativa y no arrastra WebKitGTK), libsecret opcional para el keyring.
+- `.deb`, `.rpm` y `PKGBUILD` (locales, no se publican): instalan en
+  `/opt/nexus-desktop`, dependen solo de GTK 4.14+ (`linux.webview: false`
+  en `mygo.json`: la UI es nativa y no arrastra WebKitGTK), libsecret
+  opcional para el keyring. El updater de la app no cubre estas
+  instalaciones gestionadas por el sistema.
 
 Datos en `~/.nexus-planner/data`, ajustes en
 `~/.config/nexus-desktop/settings.json`, password en el Secret Service,
@@ -231,7 +233,7 @@ pisa eso ni la config de opencode.
 
 ### Updates
 
-Implementado en `v0.2.0`:
+Implementado en `v0.2.0`; Windows alineado en `v0.2.1`:
 
 - Mygo updater con manifiesto firmado Ed25519 (`updates.github`), archivos
   `update-<target>.json` y archivos firmados en el release.
@@ -246,8 +248,14 @@ Implementado en `v0.2.0`:
 - Windows ya usa `scripts/install.ps1` como suite: desktop + `nexusd.exe`,
   tarea al iniciar sesión, acceso en el menú, handler `nexus://` y datos fuera.
 - Sin gestor de paquetes ni paquetes `.deb`/`.rpm` en el release; el instalador
-  de suite y el updater son el único canal. Firmar el instalador con
-  certificado de código queda pendiente.
+  de suite y el updater son el único canal.
+- La firma es Ed25519. La pública está en `desktop/mygo.json` y
+  `scripts/install.sh`; la privada vive en el secreto de CI
+  `MYGO_UPDATER_PRIVATE_KEY` y en copias offline fuera del repo
+  (`~/.config/mygo/update-keys/` y `~/nexus-signing-keys/`, 600). Nunca se
+  commitea. Si se pierde, los instalados no aceptan releases nuevos: hay que
+  rotar la pública y publicar un release de reinstalación manual.
+- Firmar el instalador con certificado de código queda pendiente.
 
 ## Compatibilidad con el núcleo
 
