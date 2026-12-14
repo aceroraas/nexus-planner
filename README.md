@@ -1,5 +1,11 @@
 # Nexus Planner
 
+[![Release](https://img.shields.io/github/v/release/aceroraas/nexus-planner?color=c6f36b&label=release)](https://github.com/aceroraas/nexus-planner/releases)
+[![CI](https://github.com/aceroraas/nexus-planner/actions/workflows/ci.yml/badge.svg)](https://github.com/aceroraas/nexus-planner/actions/workflows/ci.yml)
+[![License](https://img.shields.io/github/license/aceroraas/nexus-planner?color=c6f36b)](LICENSE)
+[![Go](https://img.shields.io/badge/Go-1.26+-79e6ff)](go.mod)
+[![React](https://img.shields.io/badge/React-19-79e6ff)](web/package.json)
+
 **Nexus Planner is a local control plane for opencode.** The task is the goal; the plan is the rail. Each step runs in its own opencode session, with its own model, effort, skills and acceptance criteria, inheriting defaults from the plan unless you override them. opencode executes; Nexus orders, triggers and shows. Agentic, heuristic, quasi-deterministic.
 
 Un plano de control mínimo sobre **opencode**: proyectos, planner tipo ClickUp,
@@ -7,6 +13,10 @@ planes por pasos y runs con sesiones reales del agente.
 
 Nexus no reimplementa el agente. opencode ejecuta; Nexus ordena, dispara y
 muestra.
+
+**La UI web oficial, incluida en el binario:**
+
+[![UI web de Nexus Planner: proyecto con tareas, planes y runs](docs/screenshots/web-project.png)](docs/screenshots/web-project.png)
 
 ## Qué hace hoy
 
@@ -48,6 +58,18 @@ muestra.
 - Carpetas existentes de opencode para crear proyectos.
 - Daemon único en Go + SQLite + UI React embebida en el binario.
 
+## UI web
+
+La UI web es la interfaz oficial de esta release. El daemon la sirve desde el
+mismo binario: no necesita Node en runtime.
+
+- Proyectos con brief y análisis local de la carpeta.
+- Tareas, planes por pasos y runs con track, sesión en vivo y métricas.
+- Secretos, skills, MCP, Telegram, automatizaciones, disparadores y permisos.
+- Asistente global con contexto de la página y botón flotante.
+
+![Run de Nexus Planner con track de pasos, métricas y sesión de opencode](docs/screenshots/web-run.png)
+
 ## Ejemplo de plan
 
 **Tarea:** Corregir el bug de login y dejarlo probado.
@@ -61,23 +83,12 @@ esfuerzo, skills y criterio de aceptación.
 
 ## Instalación
 
-Al día de hoy no hay un release publicado. Hasta que exista `v0.1.0`, el camino
-recomendado es **desde un clone**. El comando único queda listo para cuando se
-publique el primer release.
+El primer release público es **`v0.1.0`**: daemon Go + UI web incluida en el
+binario. Linux x86_64/arm64 y Windows x64/arm64.
 
-### Desde un clone
+### Un solo comando
 
-```bash
-git clone https://github.com/aceroraas/nexus-planner.git nexus
-cd nexus
-bash scripts/install.sh
-```
-
-Si no tenés Go/Node, el instalador descarga el release del `origin` cuando exista.
-
-### Un solo comando (requiere un release)
-
-Linux, desde el repositorio publicado:
+Linux, desde el release publicado:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/aceroraas/nexus-planner/main/scripts/install.sh \
@@ -92,15 +103,10 @@ irm https://raw.githubusercontent.com/aceroraas/nexus-planner/main/scripts/insta
 & $s -Repo aceroraas/nexus-planner
 ```
 
-El modo de un solo comando descarga el **último release**. Todavía no hay un
-tag publicado; usalo después de publicar `v0.1.0`. Si necesitás el paquete
-ahora, usá el clone o generá el paquete con `make dist` / `make windows-dist`
-(ver CI y releases).
-
 El instalador:
 
 1. comprueba si `opencode` está instalado y, si falta, instala el CLI oficial;
-2. usa un build local si hay Go/Node, o descarga el release;
+2. descarga el último release (o usa un build local si existe);
 3. instala el binario y los datos;
 4. genera la password de Basic Auth;
 5. registra el servicio (systemd en Linux, tarea al iniciar sesión en Windows);
@@ -108,7 +114,26 @@ El instalador:
 
 Es idempotente: conserva `nexus.db`, `master.key` y `nexusd.env` existentes.
 
+### Desde un clone
+
+```bash
+git clone https://github.com/aceroraas/nexus-planner.git nexus
+cd nexus
+bash scripts/install.sh
+```
+
+Con Go/Node compila el árbol actual; si faltan, descarga el release del
+`origin`.
+
 ### Paquetes
+
+Cada release publica:
+
+- `nexus-planner-linux-x86_64.tar.gz` y `nexus-planner-linux-arm64.tar.gz`
+- `nexus-planner-windows-x64.zip` y `nexus-planner-windows-arm64.zip`
+- `SHA256SUMS.txt`
+
+Para generarlos localmente:
 
 ```bash
 make dist          # dist/nexus-planner-linux-x86_64.tar.gz
