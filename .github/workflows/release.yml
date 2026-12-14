@@ -34,42 +34,6 @@ jobs:
       - name: Build embedded UI
         run: make web
 
-      - name: Package Linux
-        run: |
-          set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
-          for arch in x86_64 arm64; do
-            case "$arch" in
-              x86_64) goarch=amd64 ;;
-              arm64) goarch=arm64 ;;
-            esac
-            out="dist/nexus-planner-linux-$arch"
-            rm -rf "$out" && mkdir -p "$out/bin" "$out/scripts" "$out/docs" "$out/deploy"
-            GOOS=linux GOARCH=$goarch go build -trimpath -ldflags="-s -w -X nexus/internal/version.Version=$version" -o "$out/bin/nexusd" ./cmd/nexusd
-            cp scripts/install.sh "$out/scripts/"
-            cp docs/como-arrancar.md "$out/docs/"
-            cp README.md deploy/nexusd.service deploy/nexusd.env.example "$out/"
-            (cd "$out" && tar czf "../nexus-planner-linux-$arch.tar.gz" .)
-          done
-
-      - name: Package Windows
-        run: |
-          set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
-          for arch in x64 arm64; do
-            case "$arch" in
-              x64) goarch=amd64 ;;
-              arm64) goarch=arm64 ;;
-            esac
-            out="dist/nexus-planner-windows-$arch"
-            rm -rf "$out" && mkdir -p "$out/bin" "$out/scripts" "$out/docs" "$out/deploy"
-            GOOS=windows GOARCH=$goarch go build -trimpath -ldflags="-s -w -X nexus/internal/version.Version=$version" -o "$out/bin/nexusd.exe" ./cmd/nexusd
-            cp scripts/install.ps1 "$out/scripts/"
-            cp docs/como-arrancar.md "$out/docs/"
-            cp README.md deploy/nexusd.service deploy/nexusd.env.example "$out/"
-            (cd "$out" && zip -qr "../nexus-planner-windows-$arch.zip" .)
-          done
-
       - name: Package desktop
         env:
           GOTOOLCHAIN: go1.27.3
@@ -85,26 +49,17 @@ jobs:
 
       - name: Checksums
         run: |
-          cd dist
-          sha256sum nexus-planner-*.tar.gz nexus-planner-*.zip > SHA256SUMS.txt
-          cd desktop
-          sha256sum nexus-desktop-*.tar.gz nexus-desktop-*.zip nexus-desktop_*.deb nexus-desktop-*.rpm > SHA256SUMS.desktop.txt
+          cd dist/desktop
+          sha256sum nexus-desktop-*.tar.gz nexus-desktop-*.zip > SHA256SUMS.desktop.txt
 
       - name: Publish
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/nexus-planner-linux-x86_64.tar.gz
-            dist/nexus-planner-linux-arm64.tar.gz
-            dist/nexus-planner-windows-x64.zip
-            dist/nexus-planner-windows-arm64.zip
-            dist/SHA256SUMS.txt
-            dist/desktop/nexus-desktop-*-linux-amd64-portable.tar.gz
             dist/desktop/nexus-desktop-*-linux-amd64.tar.gz
-            dist/desktop/nexus-desktop_*_amd64.deb
-            dist/desktop/nexus-desktop-*-1.x86_64.rpm
-            dist/desktop/nexus-desktop-*-windows-amd64-portable.zip
+            dist/desktop/nexus-desktop-*-linux-amd64-portable.tar.gz
             dist/desktop/nexus-desktop-*-windows-amd64.tar.gz
+            dist/desktop/nexus-desktop-*-windows-amd64-portable.zip
             dist/desktop/update-linux-amd64.json
             dist/desktop/update-windows-amd64.json
             dist/desktop/SHA256SUMS.desktop.txt
