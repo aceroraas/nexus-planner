@@ -18,7 +18,9 @@ func TestShellView(t *testing.T) {
 	if !tt.HasText("Actualizar") {
 		t.Fatalf("la vista no muestra la acción de actualizar: %q", tt.Texts())
 	}
-	if !tt.HasText("Conectando con nexusd") {
+	// Sin daemon en 127.0.0.1:8080 la carga puede fallar antes del primer
+	// frame: vale "Conectando…" o ya "Sin conexión…", ambos son el estado.
+	if !tt.HasText("Conectando con nexusd") && !tt.HasText("Sin conexión con nexusd") {
 		t.Fatalf("la vista no muestra el estado de conexión: %q", tt.Texts())
 	}
 }

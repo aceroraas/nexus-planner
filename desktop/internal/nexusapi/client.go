@@ -363,7 +363,7 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return &APIError{Status: res.StatusCode, Detail: errorDetail(res.Body)}
 	}
-	if out == nil {
+	if out == nil || res.StatusCode == http.StatusNoContent {
 		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 1<<20))
 		return nil
 	}

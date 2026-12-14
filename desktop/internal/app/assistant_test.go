@@ -1,0 +1,169 @@
+package app
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"nexus/desktop/internal/nexusapi"
+)
+
+// fakeAssistantNexusd serves home plus a stateful global assistant: sending
+// starts a running job that completes after a couple of job polls and
+// appends the reply, like the real background turn.
+func fakeAssistantNexusd(t *testing.T) (*httptest.Server, func() string) {
+	t.Helper()
+	var mu sync.Mutex
+	messages := []map[string]any{
+		{"id": "m1", "role": "user", "content": "¿qué corre hoy?", "actions": "[]", "created_at": "2026-12-13T10:00:00Z"},
+		{"id": "m2", "role": "assistant", "content": "Un run esperando aprobación.", "actions": `[{"type":"x","ok":true,"detail":"revisé los runs"}]`, "created_at": "2026-12-13T10:00:05Z"},
+	}
+	jobStatus := "idle"
+	jobPolls := 0
+	perms := []map[string]any{
+		{"id": "perm1", "sessionID": "ses1", "action": "bash", "resources": []string{"go test ./..."}, "message": "correr tests"},
+	}
+	decision := ""
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/health":
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "service": "nexusd"})
+		case "GET /api/opencode/status":
+			_ = json.NewEncoder(w).Encode(map[string]any{"running": true, "version": "1.2.3"})
+		case "GET /api/projects":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{
+				{"id": "p1", "name": "Nexus Planner", "path": "/tmp/nexus"},
+			}})
+		case "GET /api/projects/p1/runs":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{}})
+		case "GET /api/assistant/global/messages":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": messages})
+		case "POST /api/assistant/global/messages":
+			var in struct {
+				Text string `json:"text"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&in)
+			user := map[string]any{"id": "m3", "role": "user", "content": in.Text, "actions": "[]", "created_at": "2026-12-13T10:01:00Z"}
+			messages = append(messages, user)
+			jobStatus, jobPolls = "running", 0
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"user": user,
+				"job":  map[string]any{"id": "j1", "status": "running"},
+			})
+		case "DELETE /api/assistant/global/messages":
+			if jobStatus == "running" {
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "el asistente está respondiendo"})
+				return
+			}
+			messages = []map[string]any{}
+			jobStatus = "idle"
+			w.WriteHeader(http.StatusNoContent)
+		case "GET /api/assistant/global/job":
+			if jobStatus == "running" {
+				jobPolls++
+				if jobPolls >= 3 {
+					jobStatus = "completed"
+					messages = append(messages, map[string]any{
+						"id": "m4", "role": "assistant", "content": "Plan armado en tres pasos.",
+						"actions": "[]", "created_at": "2026-12-13T10:01:20Z",
+					})
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"job": map[string]any{"id": "j1", "status": jobStatus}})
+		case "GET /api/assistant/global/permissions":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": perms})
+		case "POST /api/assistant/global/permissions/perm1":
+			var in struct {
+				Decision string `json:"decision"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&in)
+			decision = in.Decision
+			perms = []map[string]any{}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	return server, func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return decision
+	}
+}
+
+func TestAssistantFlowSendPermissionAndClear(t *testing.T) {
+	server, decision := fakeAssistantNexusd(t)
+	defer server.Close()
+
+	a := New(nexusapi.New(server.URL, "nexus", ""))
+	a.pollInterval = 20 * time.Millisecond
+	a.watchInterval = time.Hour // el watcher se prueba aparte, sin interferir
+	tt := ui.NewTester(a.View, 1280, 1800)
+
+	waitText(t, tt, "Nexus Planner")
+	if err := tt.Click("Asistente"); err != nil {
+		t.Fatalf("click asistente desde Inicio: %v", err)
+	}
+	waitText(t, tt, "Asistente global")
+	waitText(t, tt, "¿qué corre hoy?")
+	waitText(t, tt, "Un run esperando aprobación.")
+	waitText(t, tt, "✓ revisé los runs")
+	waitText(t, tt, "Permiso pendiente")
+	waitText(t, tt, "Acción: bash")
+
+	if err := tt.Click("Permitir una vez"); err != nil {
+		t.Fatalf("click permitir: %v", err)
+	}
+	waitText(t, tt, "Permiso concedido una vez.")
+	if decision() != "once" {
+		t.Fatalf("decision enviada = %q", decision())
+	}
+
+	if err := tt.Click("Ej.: armá un plan para cerrar el P0 del desktop"); err != nil {
+		t.Fatalf("click textarea: %v", err)
+	}
+	tt.Type("armá un plan")
+	if err := tt.Click("Enviar mensaje"); err != nil {
+		t.Fatalf("click enviar: %v", err)
+	}
+	// El job corre en segundo plano; el polling de la pantalla trae la
+	// respuesta sin tocar nada.
+	waitText(t, tt, "Plan armado en tres pasos.")
+	waitText(t, tt, "Último turno completado.")
+
+	if err := tt.Click("Limpiar historial"); err != nil {
+		t.Fatalf("click limpiar: %v", err)
+	}
+	waitText(t, tt, "¿Limpiar todo el historial del asistente?")
+	if err := tt.Click("Sí, limpiar historial"); err != nil {
+		t.Fatalf("click confirmar limpiar: %v", err)
+	}
+	waitText(t, tt, "Historial limpio.")
+	waitText(t, tt, "Todavía no hay mensajes.")
+}
+
+func TestAssistantOfflineIsClear(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	url := server.URL
+	server.Close()
+
+	a := New(nexusapi.New(url, "nexus", ""))
+	a.watchInterval = time.Hour
+	tt := ui.NewTester(a.View, 1280, 1200)
+
+	waitText(t, tt, "Sin conexión con nexusd")
+	if err := tt.Click("Asistente"); err != nil {
+		t.Fatalf("asistente debe ser accesible desde Inicio aun sin conexión: %v", err)
+	}
+	waitText(t, tt, "Asistente global")
+	waitText(t, tt, "No pude cargar el asistente")
+	waitText(t, tt, "Reintentar")
+}
