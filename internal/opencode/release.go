@@ -3,8 +3,10 @@ package opencode
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -18,6 +20,13 @@ type Release struct {
 	URL         string `json:"html_url"`
 	PublishedAt string `json:"published_at"`
 }
+
+// ErrReleaseCheck is what callers (and the UI) see when the update check
+// fails for any reason: GitHub rate limit, no releases, network down. The
+// technical detail stays in the daemon log, not on screen.
+var ErrReleaseCheck = errors.New("no se pudo comprobar si hay actualizaciones de opencode")
+
+const latestReleaseURL = "https://api.github.com/repos/anomalyco/opencode/releases/latest"
 
 var releaseCache struct {
 	mu  sync.Mutex
@@ -34,34 +43,39 @@ func LatestRelease(ctx context.Context) (Release, error) {
 	if time.Since(releaseCache.at) < time.Hour && (releaseCache.err != nil || releaseCache.rel.Tag != "") {
 		return releaseCache.rel, releaseCache.err
 	}
+	rel, err := fetchLatestRelease(ctx, latestReleaseURL)
+	releaseCache.at = time.Now()
+	releaseCache.rel = rel
+	releaseCache.err = err
+	return rel, err
+}
+
+func fetchLatestRelease(ctx context.Context, url string) (Release, error) {
 	callCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(callCtx, http.MethodGet, "https://api.github.com/repos/anomalyco/opencode/releases/latest", nil)
+	req, err := http.NewRequestWithContext(callCtx, http.MethodGet, url, nil)
 	if err != nil {
-		releaseCache.err = err
-		return Release{}, err
+		slog.Default().Warn("opencode.update_check_failed", "err", err)
+		return Release{}, ErrReleaseCheck
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "nexus-planner")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		releaseCache.err = err
-		return Release{}, err
+		slog.Default().Warn("opencode.update_check_failed", "err", err)
+		return Release{}, ErrReleaseCheck
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		releaseCache.err = fmt.Errorf("github releases: HTTP %d", resp.StatusCode)
-		return Release{}, releaseCache.err
+		slog.Default().Warn("opencode.update_check_failed", "err", fmt.Errorf("github releases: HTTP %d", resp.StatusCode))
+		return Release{}, ErrReleaseCheck
 	}
 	var rel Release
 	if err := json.Unmarshal(raw, &rel); err != nil {
-		releaseCache.err = err
-		return Release{}, err
+		slog.Default().Warn("opencode.update_check_failed", "err", err)
+		return Release{}, ErrReleaseCheck
 	}
-	releaseCache.at = time.Now()
-	releaseCache.rel = rel
-	releaseCache.err = nil
 	return rel, nil
 }
 

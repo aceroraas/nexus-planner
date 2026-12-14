@@ -126,8 +126,9 @@ export function HomePage({
               {update.update_available ? `nueva ${update.latest}` : `última ${update.latest}`}
             </span>
           )}
-          {update?.error && <span className="muted">update check: {update.error}</span>}
-          {updateError && <span className="muted">update check: {updateError}</span>}
+          {(update?.error || updateError) && (
+            <span className="muted">No se pudo comprobar si hay actualizaciones de opencode</span>
+          )}
         </div>
         <div className="opencode-actions">
           {status?.running && (
