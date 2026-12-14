@@ -8,7 +8,7 @@
 
 **Nexus Planner is a local control plane for opencode.** The task is the goal; the plan is the rail. Each step runs in its own opencode session, with its own model, effort, skills and acceptance criteria, inheriting defaults from the plan unless you override them. opencode executes; Nexus orders, triggers and shows. Agentic, heuristic, quasi-deterministic.
 
-Un plano de control mínimo sobre **opencode**: proyectos, planner tipo ClickUp,
+Un plano de control mínimo sobre **opencode**: proyectos, planner tipo tickets o treas,
 planes por pasos y runs con sesiones reales del agente.
 
 Nexus no reimplementa el agente. opencode ejecuta; Nexus ordena, dispara y
