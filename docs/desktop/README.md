@@ -1,11 +1,15 @@
 # Nexus Desktop
 
-- **Estado:** P0 completo en código. Hecho: Inicio + Proyecto + Plan + Run
-  (lectura y control), Nuevo proyecto con folder picker nativo, editores
-  de tarea y plan, asistente global, bandeja y notificaciones, ajustes con
-  keyring del sistema, arranque de `nexusd` (detección sin duplicar
-  daemon) y portable/instalador con el daemon empaquetado, sobre la API
-  HTTP, con tests sin ventana. Pendiente: verificación manual del
+- **Estado:** P0 completo en código y P1 en curso (entrega 1: secretos,
+  skills y MCP). Hecho: Inicio + Proyecto + Plan + Run (lectura y
+  control), Nuevo proyecto con folder picker nativo, editores de tarea y
+  plan, asistente global, bandeja y notificaciones, ajustes con keyring
+  del sistema, arranque de `nexusd` (detección sin duplicar daemon),
+  portable/instalador con el daemon empaquetado y las pantallas de
+  secretos globales/de proyecto, skills global/proyecto y MCP global,
+  sobre la API HTTP, con tests sin ventana. Pendiente: el resto del P1
+  (Telegram/Alertas, automatizaciones/disparadores, permisos, bandeja
+  con aprobaciones, ruteo `nexus://`) y la verificación manual del
   instalador en Windows real y de la ventana en Linux.
 - **Decisión:** extender Nexus con un cliente de escritorio nativo, local.
 - **Núcleo:** `nexusd`, SQLite, runner, asistente y API quedan como están.
@@ -73,9 +77,16 @@ Ver [arquitectura](architecture.md).
 
 ### P1 — paridad de configuración
 
-- Secretos globales y de proyecto.
-- Skills global/proyecto.
-- MCP global.
+- ~~Secretos globales y de proyecto.~~ (entrega 1: nombres con badge y
+  búsqueda, alta/actualización con prefijo automático y valor
+  enmascarado, borrado con confirmación; los globales se editan solo
+  desde Secretos globales.)
+- ~~Skills global/proyecto.~~ (entrega 1: catálogo con selector de
+  alcance, búsqueda y detalle; la API es de solo lectura, crear/editar
+  sigue en el asistente con el pedido armado.)
+- ~~MCP global.~~ (entrega 1: config + estado runtime, formulario
+  local/remoto con validación, valores sensibles enmascarados, borrado
+  con confirmación; sin opencode la config igual se edita.)
 - Telegram global y Alertas por proyecto.
 - Automatizaciones y Disparadores.
 - Permisos por proyecto.
@@ -164,5 +175,8 @@ El detalle está en [arquitectura](architecture.md#instalación-y-actualización
 5. ~~Portable e instalador (daemon como recurso).~~ Scripts de
    empaquetado para Linux y Windows, portable verificado en carpeta
    limpia; falta la prueba manual del instalador en Windows.
-6. P1: paridad de configuración y `nexus://` completo (el registro ya lo
-   hacen el instalador y la entrada `.desktop`; falta el ruteo).
+6. P1 en curso: secretos, skills y MCP hechos (entrega 1). Falta el
+   resto de la paridad de configuración (Telegram/Alertas,
+   automatizaciones/disparadores, permisos por proyecto, bandeja con
+   aprobaciones) y `nexus://` completo (el registro ya lo hacen el
+   instalador y la entrada `.desktop`; falta el ruteo).

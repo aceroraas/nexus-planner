@@ -10,8 +10,9 @@ P0 completo en código: Inicio + Proyecto + Plan + Run (lectura y control),
 Nuevo proyecto con folder picker nativo, editores de tarea y plan,
 asistente global, bandeja y notificaciones, ajustes con keyring, arranque
 de `nexusd` y empaquetado portable/instalador con el daemon incluido.
-Pendiente de verificación manual: instalar/desinstalar en Windows real y
-la ventana en el Linux del usuario.
+P1 en curso: secretos globales y de proyecto, skills global/proyecto y MCP
+global (entrega 1). Pendiente de verificación manual: instalar/desinstalar
+en Windows real y la ventana en el Linux del usuario.
 
 - **Inicio:** estado de conexión con `nexusd` y de opencode, lista de
   proyectos seleccionable. Sin conexión se ve claro, con reintento, y la app
@@ -121,6 +122,34 @@ la ventana en el Linux del usuario.
   `desktop/dist/` el portable de cada plataforma con el daemon junto al
   ejecutable, el instalador Windows de MyGo/NSIS y los paquetes Linux.
   Ver [Empaquetado](#empaquetado-portable-e-instalador).
+- **Secretos** (botón en el header; los de proyecto desde Proyecto):
+  lista solo de nombres con badge global/proyecto y búsqueda, alta y
+  actualización con el prefijo `NEXUS_GLOBAL_`/`NEXUS_` agregado solo y
+  preview del nombre final, valor en campo enmascarado que nunca se
+  muestra de vuelta ni queda en pantalla tras guardar, y borrado con
+  confirmación. Los globales se ven dentro del proyecto (con el nombre
+  `NEXUS_*` con el que se usan) pero se editan y borran solo desde
+  Secretos globales. Guardar un nombre existente reemplaza su valor y lo
+  avisa.
+- **Skills** (botón en el header; las del proyecto desde Proyecto):
+  catálogo global o de un proyecto (selector de alcance), búsqueda por
+  nombre/descripción/path, badge global/proyecto y detalle con ID, path y
+  descripción. La API es de solo lectura: agregar o buscar con IA salta
+  al asistente con el pedido armado (busca antes de crear, con
+  `find-skills` si está), sin enviar nada solo. Sin opencode, el 503 se
+  muestra con reintento en vez de fingir un catálogo vacío.
+- **MCP** (botón en el header): servidores de la config global de
+  opencode con tipo, estado runtime (conectado/desconectado/sin estado,
+  incluidos los que opencode conoce pero no están en la config), comando
+  o URL y claves de environment/headers. Crear/editar con formulario
+  local (comando un argumento por línea + environment) o remoto (URL +
+  headers), activo/pausado, validación completa en español antes de
+  guardar (nombre, duplicado, URL, líneas `CLAVE=valor`) y borrado con
+  confirmación. Los valores sensibles llegan enmascarados (`••••`) y así
+  se reenvían: dejarlos conserva el valor, borrar la línea lo elimina.
+  Si opencode está caído, la config igual se ve y se edita, con el aviso
+  de que falta el estado. El nombre no se renombra editando: crear el
+  nuevo y quitar el viejo, como en la web.
 - Cliente API tipado con Basic Auth y errores claros en español.
 - Tests de cliente contra un `nexusd` falso y de navegación sin abrir
   ventana (Tester de Mygo).
