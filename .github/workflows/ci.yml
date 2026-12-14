@@ -37,6 +37,26 @@ jobs:
       - name: Build web
         run: make web
 
+      - name: Desktop tests
+        working-directory: desktop
+        env:
+          GOTOOLCHAIN: go1.27.3
+        run: go test -race ./...
+
+      - name: Desktop vet
+        working-directory: desktop
+        env:
+          GOTOOLCHAIN: go1.27.3
+        run: go vet ./...
+
+      - name: Desktop builds
+        working-directory: desktop
+        env:
+          GOTOOLCHAIN: go1.27.3
+        run: |
+          go build ./...
+          GOOS=windows GOARCH=amd64 go build ./...
+
       - name: Linux build
         run: go build -o /tmp/nexusd ./cmd/nexusd
 

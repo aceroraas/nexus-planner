@@ -83,8 +83,11 @@ esfuerzo, skills y criterio de aceptación.
 
 ## Instalación
 
-El primer release público es **`v0.1.0`**: daemon Go + UI web incluida en el
-binario. Linux x86_64/arm64 y Windows x64/arm64.
+El release actual es **`v0.1.1`**: parche visual del cliente desktop y sus
+primeros portables. El daemon Go + UI web incluida en el binario sigue siendo
+la base. Linux x86_64/arm64 y Windows x64/arm64.
+
+El primer release público fue `v0.1.0` (daemon + UI web).
 
 ### Un solo comando
 
@@ -127,7 +130,7 @@ Con Go/Node compila el árbol actual; si faltan, descarga el release del
 
 ### Paquetes
 
-Cada release publica:
+Cada release publica los paquetes del daemon:
 
 - `nexus-planner-linux-x86_64.tar.gz` y `nexus-planner-linux-arm64.tar.gz`
 - `nexus-planner-windows-x64.zip` y `nexus-planner-windows-arm64.zip`
@@ -138,6 +141,25 @@ Para generarlos localmente:
 ```bash
 make dist          # dist/nexus-planner-linux-x86_64.tar.gz
 make windows-dist  # dist/nexus-planner-windows-x64.zip
+```
+
+### Cliente desktop
+
+El release también publica portables del cliente nativo con `nexusd` incluido:
+
+- `nexus-desktop-<version>-linux-amd64-portable.tar.gz`
+- `nexus-desktop-<version>-windows-amd64-portable.zip`
+- `nexus-desktop_<version>_amd64.deb` y `nexus-desktop-<version>-1.x86_64.rpm`
+
+Linux: extraer y ejecutar `./nexus-desktop`; Windows: extraer y ejecutar
+`Nexus Desktop.exe`. La UI web sigue siendo la interfaz oficial; el desktop es
+un extra nativo. Ver [`desktop/README.md`](desktop/README.md) y el contrato de
+[UI nativa](docs/desktop/native-ui.md).
+
+Para empaquetarlo localmente:
+
+```bash
+bash desktop/scripts/package.sh --all
 ```
 
 El tarball de Linux se extrae y se ejecuta `bash scripts/install.sh`. El ZIP de
@@ -272,8 +294,9 @@ la base ni el puerto a Internet sin auth.
 Funcionando y verificado: proyecto → plan → run real con modelo/effort, skills,
 aprobación, sesión en vivo, asistente y Telegram.
 
-Pendiente: triggers cron/polling/API/evento, cliente desktop nativo (en
-progreso), Dokploy, Gmail/WhatsApp y prueba de audio real. El puente de permisos
+Pendiente: triggers cron/polling/API/evento, verificación manual del cliente
+desktop nativo en Windows (portables publicados en `v0.1.1`), Dokploy,
+Gmail/WhatsApp y prueba de audio real. El puente de permisos
 tool-level, MCP global, alertas por proyecto y triggers intervalo/webhook ya
 están implementados.
 
