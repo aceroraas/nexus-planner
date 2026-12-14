@@ -83,10 +83,9 @@ esfuerzo, skills y criterio de aceptación.
 
 ## Instalación
 
-El release actual es **`v0.2.0`**: una sola suite con daemon, UI web y desktop.
+El release actual es **`v0.2.1`**: una sola suite con daemon, UI web y desktop.
 La web es la interfaz oficial y siempre la sirve `nexusd`; el desktop es la
-entrada nativa cuando hay sesión gráfica. Linux x86_64/arm64 y Windows
-x64/arm64.
+entrada nativa cuando hay sesión gráfica. Linux x86_64/arm64 y Windows x64.
 
 El primer release público fue `v0.1.0` (daemon + UI web). `v0.1.1` fue el
 parche visual del desktop.
@@ -109,13 +108,18 @@ podés abrir **Nexus Desktop** desde el menú. El instalador es idempotente y
 actualizar es volver a ejecutarlo: reemplaza la versión anterior y conserva
 `nexus.db`, `master.key`, `nexusd.env`, ajustes y password.
 
-### Windows
+### Windows: suite completa
 
-El portable de la suite (`nexus-desktop-<version>-windows-amd64-portable.zip`)
-incluye `Nexus Desktop.exe` + `nexusd.exe`: extraer y ejecutar. Para un servidor
-sin escritorio, `scripts/install.ps1` instala el daemon y la web como tarea al
-iniciar sesión. La unificación del instalador Windows en un solo perfil queda
-para el próximo release.
+```powershell
+$s = "$env:TEMP\nexus-install.ps1"
+irm https://raw.githubusercontent.com/aceroraas/nexus-planner/main/scripts/install.ps1 -OutFile $s
+& $s -Repo aceroraas/nexus-planner
+```
+
+Instala `Nexus Desktop.exe` + `nexusd.exe` en `%LOCALAPPDATA%\Programs\Nexus Desktop`,
+registra la tarea `NexusPlanner` al iniciar sesión, crea el acceso del menú Inicio
+y deja la web disponible sin abrir el desktop. `-Uninstall` conserva los datos.
+También existe el portable de la suite para probar sin instalar.
 
 ### Desde un clone
 
@@ -136,14 +140,15 @@ bash desktop/scripts/package.sh --all
 La suite publica:
 
 - `nexus-desktop-<version>-linux-amd64.tar.gz` (firmada; instalador y updater)
-- `nexus-desktop-<version>-linux-amd64-portable.tar.gz`, `.deb` y `.rpm`
-- `nexus-desktop-<version>-windows-amd64-portable.zip` y el archivo de update
+- `nexus-desktop-<version>-linux-amd64-portable.tar.gz`
+- `nexus-desktop-<version>-windows-amd64.tar.gz` (firmada; updater)
+- `nexus-desktop-<version>-windows-amd64-portable.zip`
 - `update-linux-amd64.json`, `update-windows-amd64.json` (manifests firmados)
-- paquetes del daemon y `SHA256SUMS` / `SHA256SUMS.desktop.txt`
+- `SHA256SUMS.desktop.txt`
 
-La UI web no se actualiza aparte: va dentro de `nexusd`. El updater del desktop
-reemplaza la suite completa (daemon + web + desktop) y conserva los datos. Ver
-[`docs/releases/v0.2.0.md`](docs/releases/v0.2.0.md) y
+No se publican paquetes `.deb`/`.rpm` ni un perfil de daemon separado: la suite
+es el único perfil y el updater reemplaza daemon + web + desktop juntos, sin
+gestor de paquetes. Ver [`docs/releases/v0.2.1.md`](docs/releases/v0.2.1.md) y
 [`desktop/README.md`](desktop/README.md).
 
 ### Build manual

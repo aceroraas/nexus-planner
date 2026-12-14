@@ -169,11 +169,16 @@ borrarla.
 
 ### Instalador Windows
 
-MyGo genera `nexus-desktop-setup-<version>-amd64.exe` con NSIS. En Windows
-descarga NSIS solo si no está; en Linux necesita `makensis` instalado y,
-si falta, el script avisa y entrega solo el portable
-(`--require-installer` lo convierte en error). Verificado en el script
-NSIS que genera MyGo beta.13:
+El release usa `scripts/install.ps1` como instalador de suite: descarga el
+archivo firmado `nexus-desktop-<version>-windows-amd64.tar.gz`, verifica su
+SHA-256 contra `SHA256SUMS.desktop.txt`, instala desktop + `nexusd.exe` en
+`%LOCALAPPDATA%\Programs\Nexus Desktop`, registra la tarea `NexusPlanner` y el
+handler `nexus://`. Los datos quedan en `%LOCALAPPDATA%\NexusPlanner\data`.
+
+MyGo también puede generar `nexus-desktop-setup-<version>-amd64.exe` con NSIS
+para uso local (requiere `makensis` en Linux; en Windows MyGo lo descarga). Ese
+NSIS ya no se publica en el release. Verificado en el script NSIS de MyGo
+beta.13:
 
 - instala por usuario en `%LOCALAPPDATA%\Programs\Nexus Desktop`
   (`RequestExecutionLevel user`), sin admin, con página para elegir
@@ -238,8 +243,11 @@ Implementado en `v0.2.0`:
 - Una sola versión (`VERSION`) para todo el release; `/api/version` y la UI la
   muestran. Un cambio en daemon, web o desktop exige el próximo release de la
   suite.
-- Pendiente: unificar el instalador Windows en el mismo perfil y firmar el
-  instalador NSIS con certificado de código.
+- Windows ya usa `scripts/install.ps1` como suite: desktop + `nexusd.exe`,
+  tarea al iniciar sesión, acceso en el menú, handler `nexus://` y datos fuera.
+- Sin gestor de paquetes ni paquetes `.deb`/`.rpm` en el release; el instalador
+  de suite y el updater son el único canal. Firmar el instalador con
+  certificado de código queda pendiente.
 
 ## Compatibilidad con el núcleo
 

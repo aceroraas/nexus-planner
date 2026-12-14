@@ -35,7 +35,7 @@ compilar desde el código fuente:
 
 ## 2. Instalación
 
-El release actual es **`v0.2.0`**: una suite única con daemon, UI web y desktop.
+El release actual es **`v0.2.1`**: una suite única con daemon, UI web y desktop.
 La web es la interfaz oficial y funciona sin gráficos; el desktop es la entrada
 nativa cuando hay sesión gráfica. Una sola versión y un solo update.
 
@@ -60,12 +60,18 @@ gráficos, abrí **Nexus Desktop** desde el menú; usa el mismo daemon y los mis
 datos. Para actualizar, volvé a ejecutar el mismo comando: reemplaza la versión
 anterior y conserva `nexus.db`, `master.key`, `nexusd.env`, ajustes y password.
 
-### Windows
+### Windows: suite completa
 
-El portable de la suite
-(`nexus-desktop-<version>-windows-amd64-portable.zip`) incluye `Nexus Desktop.exe`
-y `nexusd.exe`: extraer y ejecutar. Para un servidor sin escritorio,
-`scripts/install.ps1` instala el daemon y la web como tarea al iniciar sesión.
+```powershell
+$s = "$env:TEMP\nexus-install.ps1"
+irm https://raw.githubusercontent.com/aceroraas/nexus-planner/main/scripts/install.ps1 -OutFile $s
+& $s -Repo aceroraas/nexus-planner
+```
+
+Instala `Nexus Desktop.exe` + `nexusd.exe`, registra la tarea `NexusPlanner` al
+iniciar sesión y deja la web disponible. `-Uninstall` conserva los datos. El
+instalador verifica el SHA-256 del archivo de la suite; el updater de la app
+verifica además la firma Ed25519.
 
 ### Desde un clone
 
@@ -85,16 +91,17 @@ NEXUS_SUITE_ARCHIVE=desktop/build/linux-amd64/nexus-desktop-0.2.0-linux-amd64.ta
 
 ### Paquetes
 
-La suite Linux publica:
+La suite publica:
 
 - `nexus-desktop-<version>-linux-amd64.tar.gz` (firmada; instalador/updater)
 - `nexus-desktop-<version>-linux-amd64-portable.tar.gz`
-- `nexus-desktop_<version>_amd64.deb`, `.rpm` y `PKGBUILD`
-- `nexus-desktop-<version>-windows-amd64-portable.zip` y el update firmado
+- `nexus-desktop-<version>-windows-amd64.tar.gz` (firmada; updater)
+- `nexus-desktop-<version>-windows-amd64-portable.zip`
 - `update-linux-amd64.json` y `update-windows-amd64.json`
+- `SHA256SUMS.desktop.txt`
 
-Además se publican los paquetes del daemon para servidores y
-`SHA256SUMS.txt` / `SHA256SUMS.desktop.txt`.
+No hay paquetes `.deb`/`.rpm` ni perfiles separados: sin gestor de paquetes, la
+suite se actualiza con el instalador o con el updater de la app.
 
 ### Build manual
 
@@ -717,13 +724,13 @@ cross-build de Windows en cada push o pull request.
 `.github/workflows/release.yml` se dispara con un tag:
 
 ```bash
-git tag v0.2.0
+git tag v0.2.1
 git push origin main --tags
 ```
 
 Publica en el release la suite firmada (desktop + daemon + web), los portables,
-los paquetes `.deb`/`.rpm`, los manifests `update-<target>.json`, los paquetes
-del daemon y los checksums. El tag debe coincidir con `VERSION`; el workflow lo
+los manifests `update-<target>.json` y los checksums. No usa gestores de
+paquetes. El tag debe coincidir con `VERSION`; el workflow lo
 verifica. El repositorio no
 versiona `data/`, `bin/`, `dist/` ni `web/dist/`, así que no se suben bases,
 secretos, tokens ni binarios compilados.

@@ -14,9 +14,9 @@
   automatizaciones de opencode, disparadores de Nexus y permisos
   guardados por proyecto, sobre la API HTTP, con tests sin ventana.
   P2 implementado en el cliente: command palette, mini ventana de run y
-  vigilancia opt-in de carpetas. P3 publicado en `v0.1.1`; P4 (suite única y updater firmado) en `v0.2.0`,
-  con contrato en [UI nativa](native-ui.md): instalador Linux de la suite,
-  versión única y actualizaciones firmadas. Pendiente: verificación manual del instalador en
+  vigilancia opt-in de carpetas. P3 publicado en `v0.1.1`; P4 (suite única y updater firmado) en `v0.2.0`, ampliado en `v0.2.1` con
+  el instalador Windows de suite. Contrato en [UI nativa](native-ui.md):
+  un solo perfil, versión única y actualizaciones firmadas. Pendiente: verificación manual del instalador en
   Windows real y de la ventana en Linux.
 - **Decisión:** extender Nexus con un cliente de escritorio nativo, local.
 - **Núcleo:** `nexusd`, SQLite, runner, asistente y API quedan como están.
@@ -146,10 +146,13 @@ Ver [arquitectura](architecture.md).
   versión visible en la UI.
 - Instalador Linux de la suite: daemon + web + desktop, servicio de usuario y
   entrada de menú. La web funciona sin gráficos; el desktop es opcional.
+- Instalador Windows de la suite: desktop + daemon, tarea al iniciar sesión,
+  acceso en el menú y handler `nexus://`. Sin gestor de paquetes.
 - Updater firmado de Mygo (Ed25519) con manifests `update-<target>.json`:
   reemplaza la suite completa, respalda datos y reinicia el daemon.
 - Los datos quedan fuera de la versión: `~/.nexus-planner/data` y
-  `~/.config/nexus-desktop`.
+  `~/.config/nexus-desktop` (Linux); `%LOCALAPPDATA%\NexusPlanner\data` y
+  `%AppData%\nexus-desktop` (Windows).
 
 ### P3 — identidad visual
 

@@ -19,8 +19,8 @@ verificación manual: instalar/desinstalar en Windows real y la ventana
 en el Linux del usuario. P2 completo en código: command palette (Ctrl+K)
 sobre proyectos, tareas, planes, runs, skills, MCP, secretos, Telegram y
 permisos, mini ventana always-on-top para seguir un run y vigilancia de
-carpetas por proyecto. P3 publicado en `v0.1.1`; `v0.2.0` lo convierte en suite única con
-updater firmado: identidad visual alineada a la UI web (tema, sidebar,
+carpetas por proyecto. P3 publicado en `v0.1.1`; `v0.2.0` lo convirtió en suite única con updater firmado; `v0.2.1` alinea
+Windows al mismo perfil: identidad visual alineada a la UI web (tema, sidebar,
 Home/Proyecto/Run). Pendiente de verificación manual del instalador NSIS en
 Windows y la ventana en el Linux del usuario.
 
@@ -295,14 +295,15 @@ bash desktop/scripts/package.sh --linux    # solo Linux
 powershell -ExecutionPolicy Bypass -File desktop\scripts\package.ps1
 ```
 
-Artefactos (versión 0.2.0). El release publica los portables y los paquetes
-Linux; el setup NSIS de Windows se genera localmente cuando hay NSIS y queda
-pendiente de verificación en Windows real:
+Artefactos (versión 0.2.1). El release publica la suite firmada y los portables;
+los `.deb`/`.rpm`/NSIS se pueden generar localmente pero ya no se publican: el
+único canal es el instalador de suite y el updater. Windows usa
+`scripts/install.ps1` (desktop + daemon + tarea), no un gestor de paquetes:
 
-- `nexus-desktop-0.2.0-windows-amd64-portable.zip`: carpeta
+- `nexus-desktop-0.2.1-windows-amd64-portable.zip`: carpeta
   `Nexus Desktop/` con `Nexus Desktop.exe`, `nexusd.exe`, icono, README y
   LICENSE. Sin instalar, sin admin; desinstalar es borrar la carpeta.
-- `nexus-desktop-setup-0.2.0-amd64.exe`: instalador NSIS que genera MyGo.
+- `nexus-desktop-setup-0.2.1-amd64.exe`: instalador NSIS que genera MyGo.
   Por usuario en `%LOCALAPPDATA%\Programs\Nexus Desktop`, sin admin, con
   acceso directo en el menú Inicio (y de escritorio opcional al final),
   entrada en Configuración > Aplicaciones, registro de `nexus://` y
@@ -311,18 +312,18 @@ pendiente de verificación en Windows real:
   (`%AppData%\nexus-desktop\settings.json`), la password del Credential
   Manager y la config de opencode quedan intactos. Sin firma de código,
   SmartScreen puede avisar la primera vez.
-- `nexus-desktop-0.2.0-linux-amd64-portable.tar.gz`: carpeta
+- `nexus-desktop-0.2.1-linux-amd64-portable.tar.gz`: carpeta
   `nexus-desktop/` con `nexus-desktop`, `nexusd`, icono, `.desktop`,
   README y LICENSE. Desinstalar es borrar la carpeta.
-- `nexus-desktop-0.2.0-linux-amd64.tar.gz` + `install.sh`: instalación
+- `nexus-desktop-0.2.1-linux-amd64.tar.gz` + `install.sh`: instalación
   por usuario de MyGo en `~/.local/nexus-desktop.app`, con entrada en el
   menú de aplicaciones (incluye el handler `nexus://`), comando
   `nexus-desktop` en `~/.local/bin` y `sh install.sh --uninstall`, que
   quita la app y conserva ajustes y datos.
-- `nexus-desktop_0.2.0_amd64.deb`, `nexus-desktop-0.2.0-1.x86_64.rpm` y
+- `nexus-desktop_0.2.1_amd64.deb`, `nexus-desktop-0.2.1-1.x86_64.rpm` y
   `PKGBUILD` (+ iconos PNG): paquetes de sistema que genera MyGo
   (`/opt/nexus-desktop`, depende solo de GTK 4; libsecret opcional para
-  el keyring). Desinstalar con el gestor de paquetes tampoco toca datos.
+  el keyring). Desinstalar cualquiera de esos paquetes tampoco toca datos.
 
 En Linux los datos quedan en `~/.nexus-planner/data` (la misma carpeta de
 la instalación clásica, así abre los proyectos existentes), los ajustes
