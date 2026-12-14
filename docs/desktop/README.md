@@ -125,7 +125,9 @@ Ver [arquitectura](architecture.md).
 ### P2 — extras nativos
 
 - Vigilancia de carpetas por proyecto.
-- Ventana mini de run siempre arriba.
+- Ventana mini de run siempre arriba, con poller propio, aprobación,
+  cancelar/reintentar y apertura del run completo. **Implementada en el
+  cliente.**
 - Command palette (Ctrl+K) sobre proyectos, tareas, planes, runs, skills y
   MCP, con acciones de navegación y ejecución. **Implementado en el cliente.**
 - Atajo global del sistema para abrir el asistente.

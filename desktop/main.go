@@ -81,6 +81,7 @@ func main() {
 		a.SetWindowVisibleFunc(func() bool {
 			return !win.IsDestroyed() && win.IsVisible() && win.IsFocused()
 		})
+		a.SetShowMainWindow(show)
 		if err := a.InstallTray(show, mygo.App.Quit); err != nil {
 			log.Printf("nexus-desktop: %v (sigo sin bandeja)", err)
 		}

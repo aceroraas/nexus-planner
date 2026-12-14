@@ -187,6 +187,14 @@ type App struct {
 
 	// palette is the command palette (Ctrl+K): pure UI over state + HTTP.
 	palette *command.State
+	// Mini ventana always-on-top para seguir un run mientras se trabaja en
+	// otra app. Tiene su propio poller y su propia señal.
+	miniMu     sync.Mutex
+	miniWindow *mygo.Window
+	miniCancel context.CancelFunc
+	miniRunID  string
+	miniState  *ui.Signal[miniRunState]
+	showMain   func()
 	// pickFolder shows the native directory dialog; tests replace it.
 	pickFolder func() (string, error)
 	// pickFile shows the native file dialog (nexusd binary); tests replace it.
@@ -291,7 +299,9 @@ func newConfiguredApp(client *nexusapi.Client, store settingsStore, kr keyring, 
 		triggerTarget:  ui.NewSignal(""),
 		triggerEvery:   ui.NewSignal("3600"),
 
-		palette: newCommandPalette(), setURL: ui.NewSignal(boot.Settings.URL),
+		palette:        newCommandPalette(),
+		miniState:      ui.NewSignalFunc(miniRunState{}, miniRunStateEqual),
+		setURL:         ui.NewSignal(boot.Settings.URL),
 		setUser:        ui.NewSignal(boot.Settings.Username),
 		setPassword:    ui.NewSignal(""),
 		setNexusdPath:  ui.NewSignal(boot.Settings.NexusdPath),
@@ -1220,6 +1230,7 @@ func (a *App) runView(st state) {
 				ui.PrimaryButton("Reintentar run").Disabled(st.busy).
 					OnClick(func() { a.retryRun(run.ID, "") })
 			}
+			ui.Button("Mini ventana").OnClick(func() { a.openMiniRun(run.ID) })
 		})
 		ui.Text(runMeta(run)).Style(small)
 		ui.Row().Style(rowGap).Children(func() {

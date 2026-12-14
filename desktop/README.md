@@ -18,8 +18,9 @@ aprobaciones/permisos y ruteo `nexus://` (entrega 3). Pendiente de
 verificación manual: instalar/desinstalar en Windows real y la ventana
 en el Linux del usuario. P2 iniciado: command palette (Ctrl+K) sobre
 proyectos, tareas, planes, runs, skills, MCP, secretos, Telegram y
-permisos; pendiente de verificación manual del instalador en Windows y la
-ventana en el Linux del usuario.
+permisos, y mini ventana always-on-top para seguir un run; pendiente de
+verificación manual del instalador en Windows y la ventana en el Linux del
+usuario.
 
 - **Inicio:** estado de conexión con `nexusd` y de opencode, lista de
   proyectos seleccionable. Sin conexión se ve claro, con reintento, y la app
@@ -38,6 +39,11 @@ ventana en el Linux del usuario.
   opencode se dice que no se pudieron leer en vez de fingir que no hay.
   Mientras el run está activo la pantalla se actualiza sola cada pocos
   segundos, permisos incluidos.
+- **Mini ventana de run** (botón en Run o command palette): ventana
+  always-on-top de 380×280 con su propio poller, estado, paso actual,
+  tokens/costo, aprobar/rechazar un paso pendiente, cancelar, reintentar,
+  abrir el run completo, minimizar y cerrar. Sigue el run aunque la ventana
+  principal cambie de pantalla.
 - **Nuevo proyecto:** botón en Inicio, diálogo nativo de carpeta
   (`mygo.Dialog.Open` con `Directory: true`), nombre detectado desde la
   carpeta, análisis vía API con preview de stack/carpetas clave/comandos,
