@@ -177,7 +177,10 @@ Start-ScheduledTask NexusPlanner
 ## Requisitos
 
 - Linux x86_64/arm64 o Windows x64/arm64.
-- `opencode` v2; el instalador lo instala si falta.
+- `opencode` v2; el instalador lo instala si falta. **Nexus lo requiere para
+  ejecutar**: sin opencode la UI/planner funciona, pero los runs y el
+  asistente fallan con el error controlado `opencode no disponible` (el
+  daemon no se cae). Instalalo o configurá `NEXUS_OPENCODE_URL` y reiniciá.
 - `curl` en Linux; PowerShell 5.1+ en Windows.
 - Go 1.26+ y Node 22+ solo para compilar desde fuente.
 
@@ -198,6 +201,8 @@ make test       # Go -race + build de la UI
 | `NEXUS_OPENCODE_URL` | — | Servidor opencode existente |
 | `NEXUS_OPENCODE_PASSWORD` | — | Password Basic del servidor |
 | `NEXUS_OPENCODE_PORT` | `4098` | Puerto del servidor privado |
+| `NEXUS_OPENCODE_BIN` | `opencode` | Binario de opencode a lanzar |
+| `NEXUS_LOG_LEVEL` | `info` | `debug`, `info`, `warn` o `error` |
 | `NEXUS_DEFAULT_MODEL` | — | Modelo por defecto de los pasos |
 | `NEXUS_STEP_TIMEOUT` | `1800` | Timeout por paso, en segundos |
 | `NEXUS_AUTH_USER` | `nexus` | Usuario de Basic Auth |
@@ -225,7 +230,9 @@ la base ni el puerto a Internet sin auth.
 
 ## Seguridad
 
-- Basic Auth protege todo el daemon cuando `NEXUS_AUTH_PASSWORD` está definido.
+- Basic Auth protege todo el daemon cuando `NEXUS_AUTH_PASSWORD` está definido,
+  incluido el webhook `POST /api/hooks/{token}`: el llamador externo necesita
+  las credenciales Basic además del token del trigger.
 - Las sesiones piden permiso para `shell`, `edit`, `write` y `webfetch`, salvo
   que el proyecto tenga una política de **Permitir siempre** para esa tool.
 - `opencode` queda en loopback.

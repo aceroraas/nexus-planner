@@ -4,6 +4,12 @@ Nexus Planner es un daemon Go con UI web que ordena proyectos, tareas, planes,
 runs y aprobaciones sobre **opencode**. Nexus no reemplaza a opencode: opencode
 ejecuta las sesiones; Nexus las planifica, dispara, muestra y audita.
 
+**Nexus requiere opencode para ejecutar.** Sin opencode el daemon arranca
+igual y la UI/planner funciona (proyectos, planes, tareas, secretos), pero
+ningún run, tarea directa/repetitiva ni el asistente puede ejecutar: quedan
+fallidos con el error controlado `opencode no disponible` y el daemon sigue
+vivo. Instalá opencode o configurá `NEXUS_OPENCODE_URL` y reiniciá Nexus.
+
 ```
 Nexus (Go + SQLite + React)  ──HTTP──►  opencode serve (127.0.0.1:4098)
         │
@@ -125,7 +131,7 @@ Eso hace:
 3. `go build -o bin/nexusd ./cmd/nexusd`.
 
 El binario resultante **incluye la UI**. No necesita `web/dist` ni Node en
-runtime. Pesa ~18 MB.
+runtime. Pesa ~20 MB.
 
 ```bash
 NEXUS_ADDR=127.0.0.1:8080 \
@@ -560,8 +566,17 @@ Proyecto → **Triggers**.
 Implementado:
 
 - **Intervalo**: 5m, 15m, 1h, 6h, 1d.
-- **Webhook**: URL propia por trigger, con copia al portapapeles.
+- **Webhook**: URL propia por trigger (`POST /api/hooks/{token}`), con copia
+  al portapapeles.
 - Destino: plan o tarea directa.
+
+El webhook **también requiere Basic Auth** cuando el daemon tiene password
+(`NEXUS_AUTH_PASSWORD`, que el instalador siempre genera): el token del
+trigger no reemplaza las credenciales. El llamador externo debe mandar ambas:
+
+```bash
+curl -X POST -u nexus:LA_PASSWORD http://IP:8080/api/hooks/EL_TOKEN
+```
 
 Pendiente: cron, polling, llamada API y eventos.
 
@@ -811,8 +826,10 @@ Matá el proceso viejo y arrancá el servicio.
 
 ### opencode no detectado
 
-El instalador lo comprueba primero y lo instala si falta. Si el daemon no lo
-encuentra:
+El instalador lo comprueba primero y lo instala si falta. Sin opencode el
+daemon y la UI/planner funcionan, pero los runs (manuales, directos,
+repetitivos, por webhook) y el asistente fallan con `opencode no disponible`
+sin tumbar el daemon. Si el daemon no lo encuentra:
 
 ```bash
 opencode --version
@@ -905,7 +922,9 @@ Y en el navegador: `Ctrl+Shift+R`.
 
 ## 10. Seguridad
 
-- Basic Auth protege todo el daemon.
+- Basic Auth protege todo el daemon cuando hay password, incluido el
+  webhook `POST /api/hooks/{token}`: además del token del trigger, el
+  llamador debe mandar las credenciales Basic.
 - No expongas 8080 a Internet sin HTTPS/VPN.
 - `opencode` queda en loopback (`127.0.0.1:4098`).
 - Las sesiones piden permiso para shell/edit/write/webfetch.
@@ -922,8 +941,6 @@ Y en el navegador: `Ctrl+Shift+R`.
 
 - Triggers: intervalo y webhook. Faltan cron, polling, llamada API y eventos.
 - Apps propias de Nexus: pendientes.
-- Permisos tool-level por Telegram: la UI ya los resuelve; falta el aviso/acción
-  en el bot.
 - Audio real de Telegram: el camino existe, falta probarlo con notas de voz.
 - Automations: requieren opencode 2.5+.
 - Análisis de runs: manual, no automático.
@@ -936,14 +953,21 @@ Y en el navegador: `Ctrl+Shift+R`.
 
 ```
 cmd/nexusd/              daemon
+desktop/                 cliente desktop nativo (Mygo, en progreso)
+internal/analyzer/       análisis local de carpeta para el brief
 internal/api/            HTTP + auth + SSE/polling
 internal/assistant/      asistente global y análisis
+internal/config/         variables de entorno
+internal/mcpconfig/      config global de MCP de opencode
 internal/opencode/       cliente de opencode, modelos, MCP, automations
+internal/permissions/    permisos tool-level (UI y Telegram)
 internal/planner/        SQLite, proyectos, planes, tareas, runs
+internal/presence/       presencia de la UI para avisos
 internal/runner/         ejecución de pasos y sesiones
 internal/scheduler/      tareas recurrentes y triggers
 internal/telegram/       bot global y alertas
 internal/vault/          AES-256-GCM
+internal/webui/          UI React embebida en el binario
 web/                     React + Vite
 deploy/                  systemd y env de ejemplo
 ```

@@ -14,7 +14,7 @@ dev:
 web:
 	cd web && npm run build
 	mkdir -p internal/webui/dist
-	cp -a web/dist/. internal/webui/dist/
+	cp -R web/dist/. internal/webui/dist/
 
 build: web
 	$(GO) build -o bin/nexusd ./cmd/nexusd

@@ -24,6 +24,10 @@ async function errorFromResponse(res: Response): Promise<ApiError> {
     message = 'No tenés permiso para hacer esta operación.'
   } else if (status === 409) {
     message = body.error || 'La operación no se puede completar ahora mismo.'
+  } else if (status === 503 && body.error?.toLowerCase().includes('opencode')) {
+    message = 'opencode no está disponible. Nexus lo necesita para ejecutar: instalalo o configurá NEXUS_OPENCODE_URL y reiniciá Nexus. El planner sigue funcionando.'
+  } else if (status === 503 && body.error) {
+    message = body.error
   } else if (status >= 500) {
     message = `El servidor devolvió un error (${status}).`
   } else {
