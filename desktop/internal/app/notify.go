@@ -25,6 +25,11 @@ type runSnapshot struct {
 	// against the first.
 	WaitingStepID string
 	FinishedKey   string // finished_at stamp, part of the dedupe key
+	// Permissions are the asks opencode is waiting on for this run
+	// (GET /api/runs/{id}/permissions, only polled for active runs).
+	// A run blocked on a permission still says "running", so without
+	// this the tray would look busy instead of needing a decision.
+	Permissions []nexusapi.PermissionRequest
 }
 
 func snapshotRuns(project nexusapi.Project, runs []nexusapi.Run) []runSnapshot {
@@ -153,12 +158,35 @@ func (d *eventDetector) observe(runs []runSnapshot, job nexusapi.AssistantJob, p
 	}
 	d.jobStatus, d.jobID = job.Status, job.ID
 
+	// New permission asks inside runs: click opens that exact run,
+	// where Permitir una vez / siempre / Rechazar live.
+	for _, run := range runs {
+		for _, perm := range run.Permissions {
+			key := "run:" + run.ID + ":" + perm.ID
+			if d.permSeen[key] {
+				continue
+			}
+			d.permSeen[key] = true
+			body := fmt.Sprintf("«%s» (%s) pide permiso", run.Title, run.ProjectName)
+			if perm.Action != "" {
+				body += " para " + perm.Action
+			}
+			body += ". Decidilo en el run."
+			emit(notifyEvent{
+				Key:   "run-perm:" + run.ID + ":" + perm.ID,
+				Title: "Nexus: permiso pendiente", Body: body,
+				RunID: run.ID, Project: run.ProjectID,
+			})
+		}
+	}
+
 	// New assistant permission asks.
 	for _, perm := range perms {
-		if d.permSeen[perm.ID] {
+		key := "assistant:" + perm.ID
+		if d.permSeen[key] {
 			continue
 		}
-		d.permSeen[perm.ID] = true
+		d.permSeen[key] = true
 		body := "El asistente pide permiso"
 		if perm.Action != "" {
 			body += " para " + perm.Action
@@ -171,32 +199,72 @@ func (d *eventDetector) observe(runs []runSnapshot, job nexusapi.AssistantJob, p
 	return events
 }
 
+// pendingItem is one decision waiting for the person, as a tray menu
+// entry that opens the exact screen where it is decided.
+type pendingItem struct {
+	Label     string
+	RunID     string // empty = assistant permission
+	ProjectID string
+}
+
 // trayStatus is everything the tray icon, tooltip and menu show.
+// Approvals (human gates) and Permissions (opencode asks, in runs and in
+// the assistant) are counted apart: they are decided in different places
+// and the menu lists each one.
 type trayStatus struct {
 	Connected        bool
 	ActiveRuns       int
-	WaitingApprovals int // runs waiting_approval + assistant permissions
+	Approvals        int // runs waiting_approval
+	Permissions      int // run permission asks + assistant permission asks
 	AssistantRunning bool
-	// FirstWaitingRunID/ProjectID let the menu open the exact run that is
-	// waiting; empty when only assistant permissions are pending.
-	FirstWaitingRunID     string
-	FirstWaitingProjectID string
+	Pending          []pendingItem // capped for the menu; counts stay exact
 }
+
+// PendingTotal is every decision waiting, gates plus permission asks.
+func (st trayStatus) PendingTotal() int { return st.Approvals + st.Permissions }
+
+const maxTrayPendingItems = 6
 
 func summarizeTray(connected bool, runs []runSnapshot, job nexusapi.AssistantJob, perms []nexusapi.PermissionRequest) trayStatus {
 	st := trayStatus{Connected: connected, AssistantRunning: job.Running()}
+	add := func(item pendingItem) {
+		if len(st.Pending) < maxTrayPendingItems {
+			st.Pending = append(st.Pending, item)
+		}
+	}
 	for _, run := range runs {
 		switch {
 		case run.Status == "waiting_approval":
-			st.WaitingApprovals++
-			if st.FirstWaitingRunID == "" {
-				st.FirstWaitingRunID, st.FirstWaitingProjectID = run.ID, run.ProjectID
-			}
+			st.Approvals++
+			add(pendingItem{
+				Label:     "Aprobación: «" + run.Title + "» (" + run.ProjectName + ")",
+				RunID:     run.ID,
+				ProjectID: run.ProjectID,
+			})
 		case runActive(run.Status):
 			st.ActiveRuns++
 		}
+		for _, perm := range run.Permissions {
+			st.Permissions++
+			label := "Permiso"
+			if perm.Action != "" {
+				label += " " + perm.Action
+			}
+			add(pendingItem{
+				Label:     label + ": «" + run.Title + "» (" + run.ProjectName + ")",
+				RunID:     run.ID,
+				ProjectID: run.ProjectID,
+			})
+		}
 	}
-	st.WaitingApprovals += len(perms)
+	for _, perm := range perms {
+		st.Permissions++
+		label := "Permiso del asistente"
+		if perm.Action != "" {
+			label += " (" + perm.Action + ")"
+		}
+		add(pendingItem{Label: label})
+	}
 	return st
 }
 
@@ -206,8 +274,11 @@ func (st trayStatus) line() string {
 		return "Sin conexión con nexusd"
 	}
 	parts := []string{}
-	if st.WaitingApprovals > 0 {
-		parts = append(parts, fmt.Sprintf("%d aprobación(es) pendiente(s)", st.WaitingApprovals))
+	if st.Approvals > 0 {
+		parts = append(parts, fmt.Sprintf("%d aprobación(es) pendiente(s)", st.Approvals))
+	}
+	if st.Permissions > 0 {
+		parts = append(parts, fmt.Sprintf("%d permiso(s) pendiente(s)", st.Permissions))
 	}
 	if st.ActiveRuns > 0 {
 		parts = append(parts, fmt.Sprintf("%d run(s) activo(s)", st.ActiveRuns))
@@ -224,8 +295,12 @@ func (st trayStatus) line() string {
 // signature changes only when the visible tray state changes, so the menu
 // is rebuilt on change instead of every watcher tick.
 func (st trayStatus) signature() string {
-	return fmt.Sprintf("%t|%d|%d|%t|%s", st.Connected, st.ActiveRuns,
-		st.WaitingApprovals, st.AssistantRunning, st.FirstWaitingRunID)
+	labels := make([]string, len(st.Pending))
+	for i, item := range st.Pending {
+		labels[i] = item.Label + "|" + item.RunID
+	}
+	return fmt.Sprintf("%t|%d|%d|%d|%t|%s", st.Connected, st.ActiveRuns,
+		st.Approvals, st.Permissions, st.AssistantRunning, strings.Join(labels, ";"))
 }
 
 // iconKind picks the tray icon color: error, attention, busy or idle.
@@ -233,7 +308,7 @@ func (st trayStatus) iconKind() string {
 	switch {
 	case !st.Connected:
 		return "error"
-	case st.WaitingApprovals > 0:
+	case st.PendingTotal() > 0:
 		return "attention"
 	case st.ActiveRuns > 0 || st.AssistantRunning:
 		return "busy"

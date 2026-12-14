@@ -10,11 +10,13 @@ P0 completo en código: Inicio + Proyecto + Plan + Run (lectura y control),
 Nuevo proyecto con folder picker nativo, editores de tarea y plan,
 asistente global, bandeja y notificaciones, ajustes con keyring, arranque
 de `nexusd` y empaquetado portable/instalador con el daemon incluido.
-P1 en curso: secretos globales y de proyecto, skills global/proyecto y MCP
-global (entrega 1); Telegram global, alertas y canales legacy por
-proyecto, automatizaciones de opencode y disparadores de Nexus
-(entrega 2). Pendiente de verificación manual: instalar/desinstalar
-en Windows real y la ventana en el Linux del usuario.
+P1 completo en código: secretos globales y de proyecto, skills
+global/proyecto y MCP global (entrega 1); Telegram global, alertas y
+canales legacy por proyecto, automatizaciones de opencode y
+disparadores de Nexus (entrega 2); permisos por proyecto, bandeja con
+aprobaciones/permisos y ruteo `nexus://` (entrega 3). Pendiente de
+verificación manual: instalar/desinstalar en Windows real y la ventana
+en el Linux del usuario.
 
 - **Inicio:** estado de conexión con `nexusd` y de opencode, lista de
   proyectos seleccionable. Sin conexión se ve claro, con reintento, y la app
@@ -28,8 +30,11 @@ en Windows real y la ventana en el Linux del usuario.
 - **Run:** el carril con estado por paso, modelo usado, tokens/costo cuando
   la API los trae, error y salida resumida. Acciones según estado: cancelar,
   reintentar (run completo o desde un paso fallido) y aprobar/rechazar un
-  paso en espera. Mientras el run está activo la pantalla se actualiza sola
-  cada pocos segundos.
+  paso en espera. Los **permisos pendientes de opencode** del run se
+  responden acá (Permitir una vez / Permitir siempre / Rechazar); sin
+  opencode se dice que no se pudieron leer en vez de fingir que no hay.
+  Mientras el run está activo la pantalla se actualiza sola cada pocos
+  segundos, permisos incluidos.
 - **Nuevo proyecto:** botón en Inicio, diálogo nativo de carpeta
   (`mygo.Dialog.Open` con `Directory: true`), nombre detectado desde la
   carpeta, análisis vía API con preview de stack/carpetas clave/comandos,
@@ -62,9 +67,11 @@ en Windows real y la ventana en el Linux del usuario.
   falla. Todavía sin adjuntos, modelo/effort ni Markdown renderizado:
   el contenido va como texto y las acciones del asistente se listan.
 - **Bandeja** (Mygo `NewTray`): icono con color por estado (reposo,
-  run activo, aprobación pendiente, sin conexión), tooltip con el
-  estado y menú Abrir Nexus / Asistente / Aprobaciones pendientes (N)
-  / Salir. El ítem de aprobaciones abre el run exacto que espera (o el
+  run activo, decisión pendiente en ámbar, sin conexión), tooltip con
+  el estado —aprobaciones y permisos contados por separado, incluidos
+  los pedidos dentro de runs activos— y menú Abrir Nexus / Asistente /
+  cada decisión pendiente como ítem («Aprobación: …», «Permiso shell:
+  …») / Ajustes / Salir. Cada ítem abre el run exacto que espera (o el
   asistente si el permiso es suyo); no decide desde el menú. En Linux
   es StatusNotifierItem: necesita un panel que lo muestre (KDE, waybar,
   quickshell o la extensión AppIndicator en GNOME); si no hay host, la
@@ -72,16 +79,19 @@ en Windows real y la ventana en el Linux del usuario.
   notificación. Cerrar la ventana sigue saliendo de la app: cerrar a
   bandeja queda para Ajustes.
 - **Notificaciones nativas** (Mygo `NewNotification`): run completado,
-  fallido o cancelado, aprobación de paso pendiente, permiso del
-  asistente y respuesta del asistente. El click abre el run o el
-  asistente exactos. Sin duplicados (cada evento notifica una vez, la
-  primera observación es línea base y no reproduce historia) y sin
-  notificar lo que ya estás mirando. En Linux van al servicio del
-  escritorio (`org.freedesktop.Notifications`, sesión D-Bus); en
-  Windows, globos/toasts del área de notificación. El watcher lee la
-  API existente cada 10 s (proyectos + runs por proyecto + job y
-  permisos del asistente) y reporta presencia (`/api/presence`) para
-  que el daemon no duplique la respuesta por Telegram.
+  fallido o cancelado, aprobación de paso pendiente, permiso pendiente
+  (de un run o del asistente) y respuesta del asistente. El click abre
+  el run o el asistente exactos. Sin duplicados (cada evento notifica
+  una vez, la primera observación es línea base y no reproduce
+  historia) y sin notificar lo que ya estás mirando **con la ventana
+  visible y enfocada**: si está oculta en la bandeja, notifica igual.
+  En Linux van al servicio del escritorio
+  (`org.freedesktop.Notifications`, sesión D-Bus); en Windows,
+  globos/toasts del área de notificación. El watcher lee la API
+  existente cada 10 s (proyectos + runs por proyecto + permisos de los
+  runs activos + job y permisos del asistente) y reporta presencia
+  (`/api/presence`) para que el daemon no duplique la respuesta por
+  Telegram.
 - **Ajustes** (botón en el header y en la bandeja): URL y usuario de
   nexusd, password en campo enmascarado que se guarda en el **keyring
   del sistema** (Mygo `Secrets`: Secret Service en Linux —GNOME
@@ -182,6 +192,23 @@ en Windows real y la ventana en el Linux del usuario.
   Editar un disparador no existe en la API —solo el PATCH de
   `enabled`—: para cambiarlo se borra y se crea otro, y la pantalla lo
   dice.
+- **Permisos del proyecto** (desde Proyecto): políticas «Permitir
+  siempre» guardadas (herramienta + efecto) con revocado confirmado y
+  estados de carga/vacío/error con reintento. La API solo permite
+  listar y revocar —no crear ni editar a mano, y no guarda la fecha— y
+  la pantalla lo dice. Al revocar, la próxima vez se vuelve a
+  preguntar.
+- **Enlaces `nexus://`**: `projects/<id>`, `projects/<id>/permisos`,
+  `plans/<id>`, `tasks/<id>` (su editor en su proyecto), `runs/<id>`,
+  `assistant`, `settings` y `home`, con alias en español. Instancia
+  única: con la app abierta el enlace llega a esa ventana y navega a la
+  pantalla exacta; lanzada desde un enlace aterriza ahí directo. Un
+  enlace inválido o a algo borrado muestra un error claro y no navega.
+  El handler lo registran el instalador, la entrada `.desktop` y la
+  propia app en cada arranque (el portable también). Proyecto, Plan,
+  Run y Permisos tienen botón **Copiar enlace nexus://**. Probar en
+  Linux: `xdg-open nexus://runs/<id>` o
+  `nexus-desktop nexus://projects/<id>`.
 - Cliente API tipado con Basic Auth y errores claros en español.
 - Tests de cliente contra un `nexusd` falso y de navegación sin abrir
   ventana (Tester de Mygo).
@@ -268,9 +295,10 @@ en `~/.config/nexus-desktop/settings.json`, la password en el keyring
 `~/.config/autostart/`. Nada de eso se pisa al instalar, actualizar o
 desinstalar el desktop, y la config de opencode no se toca nunca.
 
-`nexus://` queda registrado por el instalador y la entrada `.desktop`,
-pero abrir un link todavía solo lanza la app: el ruteo a proyecto/plan/run
-es P1.
+`nexus://` queda registrado por el instalador, la entrada `.desktop` y
+la propia app en cada arranque; abrir un link navega a la pantalla
+exacta (proyecto, permisos, plan, tarea, run, asistente, ajustes o
+inicio), también con la app ya abierta.
 
 Sin empaquetar, `go tool mygo build -platform windows/amd64` sigue
 funcionando, pero sin el `nexusd` staged el resultado no lleva daemon.

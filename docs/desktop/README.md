@@ -1,18 +1,20 @@
 # Nexus Desktop
 
-- **Estado:** P0 completo en código y P1 en curso (entrega 1: secretos,
+- **Estado:** P0 y P1 completos en código (P1 entrega 1: secretos,
   skills y MCP; entrega 2: Telegram/alertas, automatizaciones y
-  disparadores). Hecho: Inicio + Proyecto + Plan + Run (lectura y
-  control), Nuevo proyecto con folder picker nativo, editores de tarea y
-  plan, asistente global, bandeja y notificaciones, ajustes con keyring
-  del sistema, arranque de `nexusd` (detección sin duplicar daemon),
+  disparadores; entrega 3: permisos por proyecto, bandeja con
+  aprobaciones/permisos y ruteo `nexus://`). Hecho: Inicio + Proyecto +
+  Plan + Run (lectura y control, con permisos pendientes del run),
+  Nuevo proyecto con folder picker nativo, editores de tarea y plan,
+  asistente global, bandeja y notificaciones, ajustes con keyring del
+  sistema, arranque de `nexusd` (detección sin duplicar daemon),
   portable/instalador con el daemon empaquetado y las pantallas de
   secretos globales/de proyecto, skills global/proyecto, MCP global,
   Telegram global, alertas y canales legacy por proyecto,
-  automatizaciones de opencode y disparadores de Nexus, sobre la API
-  HTTP, con tests sin ventana. Pendiente: el resto del P1 (permisos,
-  bandeja con aprobaciones, ruteo `nexus://`) y la verificación manual del
-  instalador en Windows real y de la ventana en Linux.
+  automatizaciones de opencode, disparadores de Nexus y permisos
+  guardados por proyecto, sobre la API HTTP, con tests sin ventana.
+  Pendiente: P2 y la verificación manual del instalador en Windows real
+  y de la ventana en Linux.
 - **Decisión:** extender Nexus con un cliente de escritorio nativo, local.
 - **Núcleo:** `nexusd`, SQLite, runner, asistente y API quedan como están.
 - **Cliente:** app Mygo nativa para Windows primero; Linux y macOS después.
@@ -104,9 +106,21 @@ Ver [arquitectura](architecture.md).
   crear, activar/pausar, borrar con confirmación y copiar la URL
   secreta del webhook. Editar un disparador no existe en la API: se
   borra y se crea otro, y la pantalla lo dice.)
-- Permisos por proyecto.
-- Bandeja con estados y aprobaciones pendientes.
-- `nexus://` completo.
+- ~~Permisos por proyecto.~~ (entrega 3: políticas «Permitir siempre»
+  guardadas con revocado confirmado; la API solo permite listar y
+  revocar —crear/editar a mano y la fecha no existen— y la pantalla lo
+  dice. Los pedidos pendientes se responden en el run: una vez, siempre
+  o rechazar.)
+- ~~Bandeja con estados y aprobaciones pendientes.~~ (entrega 3:
+  aprobaciones y permisos contados por separado —incluidos los pedidos
+  dentro de runs activos—, icono ámbar cuando algo espera decisión,
+  menú con cada decisión pendiente abriendo el run exacto o el
+  asistente, notificaciones sin duplicar y sin suprimir cuando la
+  ventana está oculta o sin foco, presencia reportada al daemon.)
+- ~~`nexus://` completo.~~ (entrega 3: ver
+  [Enlaces `nexus://`](#enlaces-nexus); instancia única que recibe los
+  enlaces de lanzamientos posteriores y registro del handler en cada
+  arranque, además del instalador y la entrada `.desktop`.)
 
 ### P2 — extras nativos
 
@@ -190,9 +204,38 @@ El detalle está en [arquitectura](architecture.md#instalación-y-actualización
 5. ~~Portable e instalador (daemon como recurso).~~ Scripts de
    empaquetado para Linux y Windows, portable verificado en carpeta
    limpia; falta la prueba manual del instalador en Windows.
-6. P1 en curso: secretos, skills y MCP hechos (entrega 1) y
-   Telegram/alertas, automatizaciones y disparadores hechos
-   (entrega 2). Falta el resto de la paridad de configuración
-   (permisos por proyecto, bandeja con aprobaciones) y `nexus://`
-   completo (el registro ya lo hacen el
-   instalador y la entrada `.desktop`; falta el ruteo).
+6. ~~P1 completo~~: secretos, skills y MCP (entrega 1);
+   Telegram/alertas, automatizaciones y disparadores (entrega 2);
+   permisos por proyecto, bandeja con aprobaciones/permisos y ruteo
+   `nexus://` (entrega 3). Sigue el P2 (extras nativos) y la
+   verificación manual en Windows/Linux.
+
+## Enlaces `nexus://`
+
+Formas canónicas (las que copia el botón **Copiar enlace nexus://** de
+Proyecto, Plan, Run y Permisos):
+
+| Enlace | Abre |
+|---|---|
+| `nexus://projects/<id>` | el proyecto |
+| `nexus://projects/<id>/permisos` | permisos guardados del proyecto |
+| `nexus://plans/<id>` | el plan (carril) |
+| `nexus://tasks/<id>` | la tarea en su editor, dentro de su proyecto |
+| `nexus://runs/<id>` | el run (aprobaciones y permisos ahí) |
+| `nexus://assistant` | asistente global |
+| `nexus://settings` | ajustes |
+| `nexus://home` (o `nexus://`) | inicio |
+
+Se aceptan alias en español (`proyectos`, `planes`, `tareas`,
+`asistente`, `ajustes`, `inicio`). Un enlace inválido, o que apunta a
+algo que ya no existe, muestra un error claro y no navega. Con la app ya
+abierta, el enlace llega a esa instancia (instancia única) y trae la
+ventana al frente; lanzada desde un enlace, aterriza directo en la
+pantalla exacta. El handler lo registran el instalador de Windows, la
+entrada `.desktop` de Linux y la propia app en cada arranque (así el
+portable también queda registrado para el usuario).
+
+Probar en Linux, con la app instalada o corriendo:
+`xdg-open nexus://runs/<id-de-un-run>` o
+`nexus-desktop nexus://projects/<id>`; el ID sale de copiar el enlace
+desde la pantalla correspondiente.

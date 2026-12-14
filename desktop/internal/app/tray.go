@@ -18,10 +18,12 @@ import (
 //   - Bandeja: mygo.NewTray existe en Linux (StatusNotifierItem sobre
 //     D-Bus; necesita un panel que lo muestre — KDE Plasma, waybar,
 //     quickshell o la extensión AppIndicator en GNOME) y en Windows
-//     (área de notificación). Menú con estado, Abrir, Asistente,
-//     aprobaciones pendientes y Salir; el tooltip y el color del icono
-//     siguen el estado. En Linux el título junto al icono no se muestra
-//     (es de macOS) y Bounds viene vacío: no se usa.
+//     (área de notificación). Menú con estado (aprobaciones y permisos
+//     contados por separado), Abrir, Asistente, cada decisión pendiente
+//     como ítem que abre el run exacto (o el asistente), Ajustes y
+//     Salir; el tooltip y el color del icono siguen el estado: ámbar
+//     cuando algo espera decisión. En Linux el título junto al icono no
+//     se muestra (es de macOS) y Bounds viene vacío: no se usa.
 //   - Notificaciones: mygo.NewNotification + Show; en Linux van al
 //     servicio del escritorio (org.freedesktop.Notifications, necesita
 //     sesión D-Bus), en Windows son globos/toasts del área de
@@ -30,8 +32,9 @@ import (
 //     igual se muestra, así que no se finge control de eso.
 //
 // Nada de esto toca el núcleo: el watcher lee la API HTTP existente
-// (proyectos, runs por proyecto, job y permisos del asistente) con un
-// polling prudente y la detección/dedupe vive en notify.go.
+// (proyectos, runs por proyecto, permisos de los runs activos, job y
+// permisos del asistente) con un polling prudente, reporta presencia
+// (/api/presence) y la detección/dedupe vive en notify.go.
 
 // platformHooks are the native side effects, replaced in tests.
 type platformHooks struct {
@@ -144,26 +147,49 @@ func (a *App) traySnapshot() trayStatus {
 
 // trayMenu builds the menu for one status. Click handlers run on the main
 // thread; they only navigate through post()/loaders, never ui.Current.
+// Each pending decision is its own item opening the exact run (or the
+// assistant) where it is decided; the menu never decides blind.
 func (a *App) trayMenu(st trayStatus) *mygo.Menu {
-	approvals := "Aprobaciones pendientes"
-	if st.WaitingApprovals > 0 {
-		approvals = fmt.Sprintf("Aprobaciones pendientes (%d)", st.WaitingApprovals)
-	}
-	return mygo.NewMenu([]*mygo.MenuItem{
+	items := []*mygo.MenuItem{
 		{Label: "Nexus Desktop — " + st.line(), Disabled: true},
 		mygo.Separator(),
 		{Label: "Abrir Nexus", Click: func(*mygo.MenuItem, *mygo.Window) { a.showAnd(nil) }},
 		{Label: "Asistente", Click: func(*mygo.MenuItem, *mygo.Window) {
 			a.showAnd(func() { a.openAssistant() })
 		}},
-		{Label: approvals, Disabled: st.WaitingApprovals == 0, Click: func(*mygo.MenuItem, *mygo.Window) {
-			a.openPendingApproval()
-		}},
-		{Label: "Ajustes", Click: func(*mygo.MenuItem, *mygo.Window) {
+	}
+	if !st.Connected {
+		items = append(items, &mygo.MenuItem{
+			Label: "Sin conexión con nexusd", Disabled: true,
+		})
+	} else if st.PendingTotal() == 0 {
+		items = append(items, &mygo.MenuItem{
+			Label: "Sin aprobaciones ni permisos pendientes", Disabled: true,
+		})
+	} else {
+		items = append(items, mygo.Separator())
+		for _, pending := range st.Pending {
+			pending := pending
+			items = append(items, &mygo.MenuItem{
+				Label: pending.Label,
+				Click: func(*mygo.MenuItem, *mygo.Window) { a.openPending(pending) },
+			})
+		}
+		if hidden := st.PendingTotal() - len(st.Pending); hidden > 0 {
+			first := st.Pending[0]
+			items = append(items, &mygo.MenuItem{
+				Label: fmt.Sprintf("…y %d decisión(es) más", hidden),
+				Click: func(*mygo.MenuItem, *mygo.Window) { a.openPending(first) },
+			})
+		}
+	}
+	items = append(items,
+		mygo.Separator(),
+		&mygo.MenuItem{Label: "Ajustes", Click: func(*mygo.MenuItem, *mygo.Window) {
 			a.showAnd(func() { a.openSettings() })
 		}},
 		mygo.Separator(),
-		{Label: "Salir", Click: func(*mygo.MenuItem, *mygo.Window) {
+		&mygo.MenuItem{Label: "Salir", Click: func(*mygo.MenuItem, *mygo.Window) {
 			a.mu.Lock()
 			quit := a.hooks.quit
 			a.mu.Unlock()
@@ -171,6 +197,23 @@ func (a *App) trayMenu(st trayStatus) *mygo.Menu {
 				quit()
 			}
 		}},
+	)
+	return mygo.NewMenu(items)
+}
+
+// openPending goes to the exact place that decides: the run that waits
+// for approval or permission, or the assistant for its own asks.
+func (a *App) openPending(item pendingItem) {
+	if item.RunID == "" {
+		a.showAnd(func() { a.openAssistant() })
+		return
+	}
+	runID, projectID := item.RunID, item.ProjectID
+	a.showAnd(func() {
+		if projectID != "" {
+			a.post(func(s *state) { s.projectID = projectID })
+		}
+		a.openRun(runID)
 	})
 }
 
@@ -184,25 +227,6 @@ func (a *App) showAnd(navigate func()) {
 	if navigate != nil {
 		navigate()
 	}
-}
-
-// openPendingApproval goes to the exact place that decides: the waiting
-// run if there is one, otherwise the assistant permissions. Approving
-// from the menu itself would duplicate the run/assistant logic, so the
-// menu navigates instead of deciding blind.
-func (a *App) openPendingApproval() {
-	st := a.traySnapshot()
-	if st.FirstWaitingRunID != "" {
-		runID, projectID := st.FirstWaitingRunID, st.FirstWaitingProjectID
-		a.showAnd(func() {
-			if projectID != "" {
-				a.post(func(s *state) { s.projectID = projectID })
-			}
-			a.openRun(runID)
-		})
-		return
-	}
-	a.showAnd(func() { a.openAssistant() })
 }
 
 // trayIconPNG draws a 32x32 status dot: gray idle, blue busy, amber
@@ -280,7 +304,19 @@ func (a *App) watchOnce() {
 		if err != nil {
 			continue // one broken project must not blind the watcher
 		}
-		runs = append(runs, snapshotRuns(project, projectRuns)...)
+		snaps := snapshotRuns(project, projectRuns)
+		for i := range snaps {
+			if snaps[i].Status != "running" && snaps[i].Status != "waiting_approval" {
+				continue // solo los activos pueden estar bloqueados en un permiso
+			}
+			// Sin opencode esto responde 503: se ignora y el run queda
+			// sin permisos conocidos en este tick, sin inventar un cero
+			// tranquilizador en notificaciones (no se emite nada).
+			if perms, err := a.client.RunPermissions(ctx, snaps[i].ID); err == nil {
+				snaps[i].Permissions = perms
+			}
+		}
+		runs = append(runs, snaps...)
 	}
 	job, _ := a.client.GlobalAssistantJob(ctx)
 	perms, _ := a.client.GlobalAssistantPermissions(ctx)
@@ -312,6 +348,15 @@ func (a *App) watchOnce() {
 // already looking at the exact screen (that run, or the assistant). The
 // event is still marked notified by the detector, so it never replays.
 func (a *App) suppressNotification(ev notifyEvent) bool {
+	a.mu.Lock()
+	visibleFn := a.hooks.windowVisible
+	a.mu.Unlock()
+	if visibleFn != nil && !visibleFn() {
+		// La ventana está oculta o sin foco (bandeja, otro escritorio):
+		// aunque la pantalla interna sea esa, la persona no la está
+		// mirando y la notificación sí hace falta.
+		return false
+	}
 	st := a.snapshot()
 	if ev.RunID != "" {
 		return st.screen == screenRun && st.run.ID == ev.RunID

@@ -182,8 +182,10 @@ NSIS que genera MyGo beta.13:
 - entrada en Configuración > Aplicaciones y desinstalador
   (`Uninstall.exe`) que borra solo la carpeta de la app, accesos y claves
   de registro propias (incluida la entrada de arranque al iniciar sesión);
-- registra `nexus://` en `HKCU\Software\Classes\nexus` (el ruteo del link
-  a proyecto/plan/run es P1; hoy solo lanza la app);
+- registra `nexus://` en `HKCU\Software\Classes\nexus` (el ruteo a
+  proyecto/plan/tarea/run/asistente/ajustes es del desktop, P1 entrega
+  3, con instancia única; la app además re-registra el handler en cada
+  arranque, así el portable también queda registrado);
 - no toca los datos (`%LOCALAPPDATA%\NexusPlanner\data`), los ajustes
   (`%AppData%\nexus-desktop\settings.json`), la password del Credential
   Manager ni la config de opencode, al instalar, actualizar ni

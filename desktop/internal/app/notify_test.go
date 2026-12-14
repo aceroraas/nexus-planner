@@ -85,14 +85,28 @@ func TestEventDetectorAssistantJobAndPermissions(t *testing.T) {
 }
 
 func TestTrayStatusSummaryAndMenu(t *testing.T) {
-	runs := []runSnapshot{runSnap("r1", "running", ""), runSnap("r2", "waiting_approval", "s1"), runSnap("r3", "completed", "")}
+	r1 := runSnap("r1", "running", "")
+	r1.Permissions = []nexusapi.PermissionRequest{{ID: "req1", Action: "shell"}}
+	runs := []runSnapshot{r1, runSnap("r2", "waiting_approval", "s1"), runSnap("r3", "completed", "")}
 	st := summarizeTray(true, runs, nexusapi.AssistantJob{Status: "running"},
-		[]nexusapi.PermissionRequest{{ID: "perm1"}})
-	if st.ActiveRuns != 1 || st.WaitingApprovals != 2 || !st.AssistantRunning || st.FirstWaitingRunID != "r2" {
+		[]nexusapi.PermissionRequest{{ID: "perm1", Action: "edit"}})
+	// Aprobaciones y permisos se cuentan por separado: 1 gate, 2 permisos
+	// (uno en el run r1, uno del asistente), 3 decisiones en total.
+	if st.ActiveRuns != 1 || st.Approvals != 1 || st.Permissions != 2 || st.PendingTotal() != 3 ||
+		!st.AssistantRunning || len(st.Pending) != 3 {
 		t.Fatalf("resumen bandeja = %+v", st)
 	}
-	if st.iconKind() != "attention" || !strings.Contains(st.line(), "aprobación") {
+	if st.iconKind() != "attention" || !strings.Contains(st.line(), "aprobación") ||
+		!strings.Contains(st.line(), "permiso") {
 		t.Fatalf("línea/icono = %q %q", st.line(), st.iconKind())
+	}
+	// Cada ítem pendiente sabe a qué run exacto navega (el del asistente, a ninguno).
+	byRun := map[string]bool{}
+	for _, item := range st.Pending {
+		byRun[item.RunID] = true
+	}
+	if !byRun["r1"] || !byRun["r2"] || !byRun[""] {
+		t.Fatalf("ítems pendientes = %+v", st.Pending)
 	}
 	if got := summarizeTray(false, nil, nexusapi.AssistantJob{}, nil); got.iconKind() != "error" ||
 		!strings.Contains(got.line(), "Sin conexión") {
@@ -108,7 +122,7 @@ func TestTrayStatusSummaryAndMenu(t *testing.T) {
 		labels = append(labels, item.Label)
 	}
 	joined := strings.Join(labels, "|")
-	for _, want := range []string{"Abrir Nexus", "Asistente", "Aprobaciones pendientes (2)", "Salir"} {
+	for _, want := range []string{"Abrir Nexus", "Asistente", "Aprobación:", "Permiso shell:", "Permiso del asistente (edit)", "Ajustes", "Salir"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("menú bandeja sin %q: %q", want, joined)
 		}
@@ -191,5 +205,57 @@ func TestWatcherNotifiesOnceAndUpdatesTray(t *testing.T) {
 	a.watchOnce()
 	if len(notified) != 1 {
 		t.Fatalf("mirando el run no debe notificar: %+v", notified)
+	}
+}
+
+// Permisos dentro de un run: el detector avisa una vez por pedido, la
+// bandeja los cuenta y el click lleva a ese run.
+func TestEventDetectorRunPermissions(t *testing.T) {
+	d := newEventDetector()
+	idle := nexusapi.AssistantJob{Status: "idle"}
+	run := runSnap("r1", "running", "")
+	run.Permissions = []nexusapi.PermissionRequest{{ID: "req1", Action: "shell"}}
+
+	// Baseline: un permiso que ya esperaba al arrancar no notifica,
+	// pero la bandeja sí lo cuenta.
+	if events := d.observe([]runSnapshot{run}, idle, nil); len(events) != 0 {
+		t.Fatalf("baseline permiso de run: %+v", events)
+	}
+	if st := summarizeTray(true, []runSnapshot{run}, idle, nil); st.Permissions != 1 ||
+		st.PendingTotal() != 1 || st.iconKind() != "attention" {
+		t.Fatalf("bandeja con permiso de run = %+v", st)
+	}
+
+	// Pedido nuevo tras el baseline: notifica una vez, con el run exacto.
+	run.Permissions = append(run.Permissions, nexusapi.PermissionRequest{ID: "req2", Action: "edit"})
+	events := d.observe([]runSnapshot{run}, idle, nil)
+	if len(events) != 1 || events[0].RunID != "r1" || !strings.Contains(events[0].Body, "edit") {
+		t.Fatalf("permiso nuevo de run: %+v", events)
+	}
+	if events := d.observe([]runSnapshot{run}, idle, nil); len(events) != 0 {
+		t.Fatalf("mismo permiso no duplica: %+v", events)
+	}
+}
+
+// Sin foco no se suprime: mirar la pantalla interna no alcanza si la
+// ventana está oculta en la bandeja.
+func TestSuppressNotificationNeedsFocus(t *testing.T) {
+	a := New(nexusapi.New("http://127.0.0.1:1", "nexus", ""))
+	a.post(func(st *state) { st.screen, st.run.ID = screenRun, "r1" })
+	ev := notifyEvent{Key: "k", RunID: "r1"}
+
+	if !a.suppressNotification(ev) {
+		t.Fatal("sin hook de visibilidad, la pantalla manda (tests)")
+	}
+	a.hooks.windowVisible = func() bool { return false }
+	if a.suppressNotification(ev) {
+		t.Fatal("ventana oculta/sin foco: debe notificar igual")
+	}
+	a.hooks.windowVisible = func() bool { return true }
+	if !a.suppressNotification(ev) {
+		t.Fatal("mirando ese run con foco: no debe notificar")
+	}
+	if a.suppressNotification(notifyEvent{Key: "k2", RunID: "otro"}) {
+		t.Fatal("otro run no se suprime")
 	}
 }
