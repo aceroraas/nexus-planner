@@ -24,6 +24,14 @@ func fakeNexusd(t *testing.T) *httptest.Server {
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{
 				{"id": "p1", "name": "Nexus Planner", "path": "/home/raas/nexus-planner"},
 			}})
+		case "GET /api/skills":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{
+				{"id": "s1", "name": "testing", "description": "Cómo probar cambios", "path": "/skills/testing/SKILL.md"},
+			}})
+		case "GET /api/opencode/mcps":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{
+				{"name": "engram", "status": map[string]string{"status": "connected"}},
+			}})
 		case "GET /api/projects/p1":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"project": map[string]any{"id": "p1", "name": "Nexus Planner", "path": "/home/raas/nexus-planner"},
