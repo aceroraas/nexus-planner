@@ -14,9 +14,9 @@
   automatizaciones de opencode, disparadores de Nexus y permisos
   guardados por proyecto, sobre la API HTTP, con tests sin ventana.
   P2 implementado en el cliente: command palette, mini ventana de run y
-  vigilancia opt-in de carpetas. P3 implementado: identidad visual de la UI
-  web (tema, sidebar, Inicio/Proyecto/Run), con contrato en
-  [UI nativa](native-ui.md). Pendiente: verificación manual del instalador en
+  vigilancia opt-in de carpetas. P3 implementado y publicado en `v0.1.1` (parche visual del desktop), con
+  contrato en [UI nativa](native-ui.md) y portables Linux/Windows en el
+  release. Pendiente: verificación manual del instalador en
   Windows real y de la ventana en Linux.
 - **Decisión:** extender Nexus con un cliente de escritorio nativo, local.
 - **Núcleo:** `nexusd`, SQLite, runner, asistente y API quedan como están.
