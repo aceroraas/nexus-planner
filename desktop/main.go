@@ -29,10 +29,10 @@ func main() {
 	mygo.App.WhenReady(func() {
 		mygo.NewWindow(mygo.WindowOptions{
 			Title:     "Nexus Desktop",
-			Width:     1100,
-			Height:    720,
-			MinWidth:  900,
-			MinHeight: 600,
+			Width:     1280,
+			Height:    820,
+			MinWidth:  1080,
+			MinHeight: 720,
 			StateKey:  "main",
 			Content:   ui.View(a.View),
 		})
