@@ -251,10 +251,10 @@ Implementado en `v0.2.0`; Windows alineado en `v0.2.1`:
   de suite y el updater son el único canal.
 - La firma es Ed25519. La pública está en `desktop/mygo.json` y
   `scripts/install.sh`; la privada vive en el secreto de CI
-  `MYGO_UPDATER_PRIVATE_KEY` y en copias offline fuera del repo
-  (`~/.config/mygo/update-keys/` y `~/nexus-signing-keys/`, 600). Nunca se
-  commitea. Si se pierde, los instalados no aceptan releases nuevos: hay que
-  rotar la pública y publicar un release de reinstalación manual.
+  `MYGO_UPDATER_PRIVATE_KEY` y en copias offline **fuera del repositorio**,
+  con permisos restringidos. Nunca se commitea. Si se pierde, los instalados
+  no aceptan releases nuevos: hay que rotar la pública y publicar un release
+  de reinstalación manual.
 - Firmar el instalador con certificado de código queda pendiente.
 
 ## Atajo, logs e imágenes

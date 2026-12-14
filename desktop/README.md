@@ -293,8 +293,8 @@ se valida con `go test` y `go build` (incluido cross-compile a Windows).
 
 - **Ajustes → Actualizaciones** consulta el manifest del último release.
 - La pública está en `mygo.json` y `scripts/install.sh`; la privada en el
-  secreto de CI `MYGO_UPDATER_PRIVATE_KEY` y en `~/.config/mygo/update-keys/`
-  más la copia `~/nexus-signing-keys/README.txt` (600). No se commitea.
+  secreto de CI `MYGO_UPDATER_PRIVATE_KEY` y en copias offline **fuera del
+  repositorio**, con permisos restringidos. No se commitea.
 - El update reemplaza el directorio completo de la app (desktop + `nexusd` +
   web) y conserva datos, ajustes y keyring. Antes de instalar respalda
   `nexus.db`, `master.key` y `nexusd.env`.
