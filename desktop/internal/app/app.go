@@ -1,7 +1,9 @@
 // Package app holds the native client's state and screens: Inicio, Proyecto,
 // Plan, Run, Nuevo proyecto, the task/plan editors, the global assistant,
 // Ajustes (connection, daemon start, keyring) and the P1 configuration
-// screens (secretos globales y de proyecto, skills, MCP global), plus tray
+// screens (secretos globales y de proyecto, skills, MCP global, Telegram
+// global, alertas y canales legacy por proyecto, automatizaciones de
+// opencode y disparadores de Nexus), plus tray
 // and notifications, over the nexusd API. The daemon stays the source of
 // truth; this package only renders what the API returns and sends actions.
 package app
@@ -19,6 +21,7 @@ import (
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -37,6 +40,9 @@ const (
 	screenSecrets // globales, o de proyecto si secretsProjectID != ""
 	screenSkills
 	screenMCP
+	screenTelegram        // bots globales
+	screenProjectTelegram // alertas del proyecto + canales legacy
+	screenAutomations     // automatizaciones de opencode + disparadores
 )
 
 type state struct {
@@ -94,6 +100,36 @@ type state struct {
 	mcpDraft           *mcpDraft
 	confirmMCPName     string // MCP esperando confirmación de borrado
 
+	// P1 entrega 2: Telegram global, alertas/legacy por proyecto,
+	// automatizaciones y disparadores. Las secciones de una pantalla
+	// cargan y fallan por separado (automatizaciones caídas no esconden
+	// los disparadores, legacy caído no esconde las alertas).
+	telegramChannels     []nexusapi.TelegramChannel
+	telegramDraft        *telegramDraft
+	confirmTelegramID    string
+	confirmTelegramName  string
+	alertsProjectID      string
+	alertsProjectName    string
+	alertsDraft          *alertsDraft
+	alertsSaved          nexusapi.ProjectTelegram // último cargado/guardado, para el dirty
+	alertsLoaded         bool
+	alertsBotErr         string // no se pudo leer el bot global para el estado
+	legacyChannels       []nexusapi.LegacyChannel
+	legacyErr            string
+	confirmLegacyID      string
+	autoProjectID        string
+	autoProjectName      string
+	automations          []nexusapi.Automation
+	automationsAvailable bool
+	automationsDetail    string // detalle del daemon si available es false
+	automationsErr       string
+	automationsLoading   bool
+	triggers             []nexusapi.Trigger
+	triggersErr          string
+	triggersLoading      bool
+	confirmTriggerID     string
+	confirmTriggerName   string
+
 	// Nuevo proyecto wizard.
 	newPath      string
 	analyzing    bool
@@ -122,10 +158,19 @@ type App struct {
 	skillsSearch  *ui.Signal[string]
 	skillsScope   *ui.Signal[string] // projectID, "" = global
 
+	// P1 entrega 2: formulario de disparador nuevo. El token del bot vive
+	// en telegramDraft (señal enmascarada), nunca en el estado de pantalla.
+	triggerName   *ui.Signal[string]
+	triggerKind   *ui.Signal[string] // "interval" | "webhook"
+	triggerTarget *ui.Signal[string] // "plan:<id>" | "task:<id>" | ""
+	triggerEvery  *ui.Signal[string] // segundos, como texto para el select
+
 	// pickFolder shows the native directory dialog; tests replace it.
 	pickFolder func() (string, error)
 	// pickFile shows the native file dialog (nexusd binary); tests replace it.
 	pickFile func() (string, error)
+	// copyText copies to the system clipboard (webhook URLs); tests replace it.
+	copyText func(string) error
 
 	// Ajustes/arranque: persisted non-secret settings, keyring, daemon
 	// manager. settingsMu guards settings/password/source across goroutines;
@@ -217,6 +262,10 @@ func newConfiguredApp(client *nexusapi.Client, store settingsStore, kr keyring, 
 		secretsSearch:  ui.NewSignal(""),
 		skillsSearch:   ui.NewSignal(""),
 		skillsScope:    ui.NewSignal(""),
+		triggerName:    ui.NewSignal(""),
+		triggerKind:    ui.NewSignal("interval"),
+		triggerTarget:  ui.NewSignal(""),
+		triggerEvery:   ui.NewSignal("3600"),
 		setURL:         ui.NewSignal(boot.Settings.URL),
 		setUser:        ui.NewSignal(boot.Settings.Username),
 		setPassword:    ui.NewSignal(""),
@@ -250,6 +299,12 @@ func newConfiguredApp(client *nexusapi.Client, store settingsStore, kr keyring, 
 				return "", err
 			}
 			return paths[0], nil
+		},
+		copyText: func(text string) error {
+			// Concealed: una URL de webhook lleva un token secreto y no
+			// debe quedar en el historial del portapapeles.
+			return mygo.Clipboard.Write(transfer.TextData(text),
+				mygo.ClipboardOptions{Concealed: true})
 		},
 	}
 	a.daemon = newDaemonManager(probeClient(client))
@@ -481,6 +536,20 @@ func (a *App) refresh() {
 		if st.mcpDraft == nil {
 			a.loadMCP()
 		}
+	case screenTelegram:
+		if st.telegramDraft == nil {
+			a.loadTelegram()
+		}
+	case screenProjectTelegram:
+		// Con cambios de alertas sin guardar no se recarga el formulario;
+		// los canales legacy sí se pueden refrescar igual.
+		if !a.alertsDirty(st) {
+			a.loadProjectTelegram()
+		} else {
+			a.loadLegacyChannels()
+		}
+	case screenAutomations:
+		a.loadAutomationsScreen()
 	case screenNewProject, screenTaskEditor, screenPlanEditor:
 		// Nothing to reload: editor drafts are local until saved. Refreshing
 		// must never throw away unsaved edits.
@@ -736,6 +805,9 @@ func (a *App) header() {
 				if st.screen != screenMCP {
 					ui.Button("MCP").OnClick(func() { a.openMCP() })
 				}
+				if st.screen != screenTelegram {
+					ui.Button("Telegram").OnClick(func() { a.openTelegram() })
+				}
 			}
 			if st.screen != screenSettings {
 				ui.Button("Ajustes").OnClick(func() { a.openSettings() })
@@ -811,6 +883,12 @@ func (a *App) content(st state) {
 		a.skillsView(st)
 	case screenMCP:
 		a.mcpView(st)
+	case screenTelegram:
+		a.telegramView(st)
+	case screenProjectTelegram:
+		a.projectTelegramView(st)
+	case screenAutomations:
+		a.automationsView(st)
 	}
 }
 
@@ -939,6 +1017,11 @@ func (a *App) projectView(st state) {
 			projectID, projectName := detail.Project.ID, detail.Project.Name
 			ui.Button("Secretos del proyecto").OnClick(func() { a.openProjectSecrets(projectID, projectName) })
 			ui.Button("Skills del proyecto").OnClick(func() { a.openProjectSkills(projectID) })
+		})
+		ui.Row().Style(rowGap).Children(func() {
+			projectID, projectName := detail.Project.ID, detail.Project.Name
+			ui.Button("Alertas de Telegram").OnClick(func() { a.openProjectTelegram(projectID, projectName) })
+			ui.Button("Automatizaciones y disparadores").OnClick(func() { a.openAutomations(projectID, projectName) })
 		})
 		if detail.Project.Path != "" {
 			ui.Text(detail.Project.Path).Style(small)

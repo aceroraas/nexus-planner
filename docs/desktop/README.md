@@ -1,15 +1,17 @@
 # Nexus Desktop
 
 - **Estado:** P0 completo en código y P1 en curso (entrega 1: secretos,
-  skills y MCP). Hecho: Inicio + Proyecto + Plan + Run (lectura y
+  skills y MCP; entrega 2: Telegram/alertas, automatizaciones y
+  disparadores). Hecho: Inicio + Proyecto + Plan + Run (lectura y
   control), Nuevo proyecto con folder picker nativo, editores de tarea y
   plan, asistente global, bandeja y notificaciones, ajustes con keyring
   del sistema, arranque de `nexusd` (detección sin duplicar daemon),
   portable/instalador con el daemon empaquetado y las pantallas de
-  secretos globales/de proyecto, skills global/proyecto y MCP global,
-  sobre la API HTTP, con tests sin ventana. Pendiente: el resto del P1
-  (Telegram/Alertas, automatizaciones/disparadores, permisos, bandeja
-  con aprobaciones, ruteo `nexus://`) y la verificación manual del
+  secretos globales/de proyecto, skills global/proyecto, MCP global,
+  Telegram global, alertas y canales legacy por proyecto,
+  automatizaciones de opencode y disparadores de Nexus, sobre la API
+  HTTP, con tests sin ventana. Pendiente: el resto del P1 (permisos,
+  bandeja con aprobaciones, ruteo `nexus://`) y la verificación manual del
   instalador en Windows real y de la ventana en Linux.
 - **Decisión:** extender Nexus con un cliente de escritorio nativo, local.
 - **Núcleo:** `nexusd`, SQLite, runner, asistente y API quedan como están.
@@ -87,8 +89,21 @@ Ver [arquitectura](architecture.md).
 - ~~MCP global.~~ (entrega 1: config + estado runtime, formulario
   local/remoto con validación, valores sensibles enmascarados, borrado
   con confirmación; sin opencode la config igual se edita.)
-- Telegram global y Alertas por proyecto.
-- Automatizaciones y Disparadores.
+- ~~Telegram global y Alertas por proyecto.~~ (entrega 2: bots globales
+  con token enmascarado que nunca se muestra —solo `token_set`—,
+  activar/pausar/borrar con confirmación y estado honesto de chat
+  vinculado; alertas por proyecto con los defaults del daemon y línea
+  de estado que dice si saldrían y a qué chat; canales legacy por
+  proyecto rotulados sin uso —el bot solo pollea los globales— con
+  borrado para limpiarlos. Cambiar token/chat de un bot activo avisa
+  que hay que pausarlo y activarlo o reiniciar `nexusd`.)
+- ~~Automatizaciones y Disparadores.~~ (entrega 2: automatizaciones de
+  opencode con pausar/activar/ejecutar y estado claro en español si el
+  opencode es viejo —`available:false`— o está caído, sin esconder los
+  disparadores; disparadores de Nexus por intervalo o webhook con
+  crear, activar/pausar, borrar con confirmación y copiar la URL
+  secreta del webhook. Editar un disparador no existe en la API: se
+  borra y se crea otro, y la pantalla lo dice.)
 - Permisos por proyecto.
 - Bandeja con estados y aprobaciones pendientes.
 - `nexus://` completo.
@@ -175,8 +190,9 @@ El detalle está en [arquitectura](architecture.md#instalación-y-actualización
 5. ~~Portable e instalador (daemon como recurso).~~ Scripts de
    empaquetado para Linux y Windows, portable verificado en carpeta
    limpia; falta la prueba manual del instalador en Windows.
-6. P1 en curso: secretos, skills y MCP hechos (entrega 1). Falta el
-   resto de la paridad de configuración (Telegram/Alertas,
-   automatizaciones/disparadores, permisos por proyecto, bandeja con
-   aprobaciones) y `nexus://` completo (el registro ya lo hacen el
+6. P1 en curso: secretos, skills y MCP hechos (entrega 1) y
+   Telegram/alertas, automatizaciones y disparadores hechos
+   (entrega 2). Falta el resto de la paridad de configuración
+   (permisos por proyecto, bandeja con aprobaciones) y `nexus://`
+   completo (el registro ya lo hacen el
    instalador y la entrada `.desktop`; falta el ruteo).

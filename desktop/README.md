@@ -11,7 +11,9 @@ Nuevo proyecto con folder picker nativo, editores de tarea y plan,
 asistente global, bandeja y notificaciones, ajustes con keyring, arranque
 de `nexusd` y empaquetado portable/instalador con el daemon incluido.
 P1 en curso: secretos globales y de proyecto, skills global/proyecto y MCP
-global (entrega 1). Pendiente de verificación manual: instalar/desinstalar
+global (entrega 1); Telegram global, alertas y canales legacy por
+proyecto, automatizaciones de opencode y disparadores de Nexus
+(entrega 2). Pendiente de verificación manual: instalar/desinstalar
 en Windows real y la ventana en el Linux del usuario.
 
 - **Inicio:** estado de conexión con `nexusd` y de opencode, lista de
@@ -150,6 +152,36 @@ en Windows real y la ventana en el Linux del usuario.
   Si opencode está caído, la config igual se ve y se edita, con el aviso
   de que falta el estado. El nombre no se renombra editando: crear el
   nuevo y quitar el viejo, como en la web.
+- **Telegram** (botón en el header): bots globales con estado honesto
+  (activo/pausado, token configurado o falta, chat vinculado o esperando
+  el primer mensaje que lo vincula), conectar/editar con token en campo
+  enmascarado que nunca se muestra de vuelta —la API solo expone
+  `token_set`; en edición, vacío conserva el guardado—, chat ID opcional,
+  activar/pausar y borrado con confirmación. Si cambiás el token o el
+  chat de un bot activo, avisa que hay que pausarlo y activarlo (o
+  reiniciar `nexusd`) para que el bot que escucha mensajes tome el
+  cambio.
+- **Alertas de Telegram** (desde Proyecto): activar/desactivar, chat
+  propio o global y avisos de completado/fallo/aprobación/avance, con
+  los defaults del daemon (todo activado, chat global) y una línea de
+  estado en vivo que dice si las alertas saldrían y a qué chat —o por
+  qué no: sin bot global activo, sin chat vinculado, sin destino—.
+  Debajo, los **canales legacy** del proyecto rotulados sin uso: el bot
+  actual solo pollea los bots globales, así que esos canales no reciben
+  ni envían nada; solo se pueden borrar para limpiarlos.
+- **Automatizaciones y disparadores** (desde Proyecto), separados
+  porque son cosas distintas. Automatizaciones de opencode: lista con
+  horario, estado, ejecuciones, última/próxima y salida resumida, con
+  pausar/activar/ejecutar ahora; crearlas o editarlas sigue en opencode.
+  Si el opencode es viejo (`available:false`) o está caído, se muestra
+  ese estado en español con reintento y los disparadores siguen
+  visibles. Disparadores de Nexus: intervalo o webhook hacia un plan o
+  una tarea directa, crear con validación, activar/pausar, borrado con
+  confirmación y URL del webhook con botón para copiarla (marcada
+  confidencial en el portapapeles donde la plataforma lo soporta).
+  Editar un disparador no existe en la API —solo el PATCH de
+  `enabled`—: para cambiarlo se borra y se crea otro, y la pantalla lo
+  dice.
 - Cliente API tipado con Basic Auth y errores claros en español.
 - Tests de cliente contra un `nexusd` falso y de navegación sin abrir
   ventana (Tester de Mygo).

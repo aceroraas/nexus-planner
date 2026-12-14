@@ -386,6 +386,14 @@ restricciones de PiP.
 - Probar bot/chat.
 - Deep link a la conversación de Telegram (P2).
 
+**Hecho (P1 entrega 2):** lista de bots globales con estado honesto
+(activo/pausado, `token_set`, chat vinculado o esperando el primer
+mensaje), conectar/editar con token enmascarado que nunca se muestra
+(vacío al editar conserva el guardado), chat opcional, activar/pausar y
+borrado con confirmación. Sin «probar bot/chat»: la API no lo ofrece.
+Cambiar token/chat de un bot activo avisa pausar/activar o reiniciar
+`nexusd`. Deep link sigue P2.
+
 **Prioridad:** P1.
 
 ---
@@ -513,6 +521,13 @@ restricciones de PiP.
 - Link a opencode.
 - Notificación de fallo (P2).
 
+**Hecho (P1 entrega 2):** lista con horario, estado, ejecuciones,
+última/próxima y salida resumida; pausar/activar/ejecutar ahora;
+refrescar. Con opencode viejo (`available:false`) o caído se muestra el
+estado en español con el detalle del daemon y reintento, sin esconder
+los disparadores. Sin crear/editar (sigue en opencode) y sin link a
+opencode.
+
 **Prioridad:** P1.
 
 ---
@@ -537,6 +552,13 @@ restricciones de PiP.
 - Copiar URL con un click.
 - Confirmación de borrado.
 - Notificación si un disparador falla (P2).
+
+**Hecho (P1 entrega 2):** lista con tipo, destino, estado,
+último/próximo run y URL de webhook completa con copiar (portapapeles
+confidencial); activar/pausar con el PATCH de `enabled`; borrado con
+confirmación; formulario nombre/tipo/destino (plan o tarea directa)/
+intervalo con validación en español. Editar no existe en la API: la
+pantalla dice que se borra y se crea otro.
 
 **Prioridad:** P1.
 
@@ -585,6 +607,12 @@ restricciones de PiP.
 - Probar aviso.
 - Estado de vinculación del bot.
 - Sin autofill.
+
+**Hecho (P1 entrega 2):** panel con switches y chat propio/global,
+defaults del daemon visibles y línea de estado en vivo (si saldrían las
+alertas y a qué chat, o por qué no). Sin «probar aviso»: la API no lo
+ofrece. En la misma pantalla, los canales legacy del proyecto rotulados
+sin uso —el bot solo pollea los globales— con borrado para limpiarlos.
 
 **Prioridad:** P1.
 
