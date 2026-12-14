@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -37,6 +38,16 @@ func main() {
 		logger.Error("data_dir", "err", err)
 		os.Exit(1)
 	}
+	pidPath := filepath.Join(cfg.DataDir, "nexusd.pid")
+	pid := strconv.Itoa(os.Getpid())
+	if err := os.WriteFile(pidPath, []byte(pid), 0o600); err != nil {
+		logger.Warn("pid_file", "err", err)
+	}
+	defer func() {
+		if b, err := os.ReadFile(pidPath); err == nil && string(b) == pid {
+			_ = os.Remove(pidPath)
+		}
+	}()
 	store, err := planner.Open(filepath.Join(cfg.DataDir, "nexus.db"))
 	if err != nil {
 		logger.Error("open planner store", "err", err)
@@ -113,6 +124,7 @@ func main() {
 		AuthUser:  cfg.AuthUser,
 		AuthPass:  cfg.AuthPassword,
 		Logger:    logger,
+		Quit:      stop,
 	})
 
 	errCh := make(chan error, 1)

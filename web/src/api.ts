@@ -1,4 +1,4 @@
-import type { AssistantJob, AssistantMessage, AutomationInfo, Channel, MCPConfig, MCPInfo, TriggerInfo, TelegramChannel, ModelInfo, OpenCodeProject, OpencodeStatus, OpencodeUpdate, PageContext, Plan, Project, ProjectBrief, ProjectTelegram, PermissionRequest, PromptFile, Run, SecretMeta, SessionMessage, SkillInfo, Step, Task } from './types'
+import type { AssistantJob, AssistantMessage, AutomationInfo, Channel, MCPConfig, MCPInfo, TriggerInfo, TelegramChannel, ModelInfo, OpenCodeProject, OpencodeStatus, OpencodeUpdate, PageContext, Plan, Project, ProjectBrief, ProjectTelegram, PermissionRequest, PromptFile, Run, SecretMeta, SessionMessage, SkillInfo, Step, Task, VersionInfo } from './types'
 import { ApiError } from './errors'
 
 type ErrorBody = { error?: string; detail?: string }
@@ -63,6 +63,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   status: (signal?: AbortSignal) => request<OpencodeStatus>('/api/opencode/status', { signal }),
+  version: () => request<VersionInfo>('/api/version'),
   presence: (visible: boolean, clientId: string) => request<void>('/api/presence', { method: 'POST', body: JSON.stringify({ visible, client_id: clientId }) }),
   opencodeProjects: () => request<{ data: OpenCodeProject[] }>('/api/opencode/projects'),
   mcps: (projectId?: string) => request<{ data: MCPInfo[] }>(`/api/opencode/mcps${projectId ? `?project_id=${projectId}` : ''}`),

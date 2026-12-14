@@ -49,6 +49,7 @@ type probeFunc func(ctx context.Context) (probeResult, string)
 // daemonProcess is a nexusd we started. Tests use a fake.
 type daemonProcess interface {
 	Done() <-chan error // receives the exit error once
+	Terminate() error   // ask for a graceful exit
 	Kill() error
 	OutputTail() string // last output lines, for diagnostics
 }
@@ -71,6 +72,28 @@ func newDaemonManager(probe probeFunc) *daemonManager {
 		start:   startRealDaemon,
 		timeout: 20 * time.Second,
 		poll:    300 * time.Millisecond,
+	}
+}
+
+// terminateChild stops the daemon this desktop started, first gracefully
+// and then by force, without touching a daemon owned by a service.
+func (m *daemonManager) terminateChild() {
+	m.mu.Lock()
+	child := m.child
+	m.child = nil
+	m.mu.Unlock()
+	if child == nil {
+		return
+	}
+	_ = child.Terminate()
+	select {
+	case <-child.Done():
+	case <-time.After(5 * time.Second):
+		_ = child.Kill()
+		select {
+		case <-child.Done():
+		case <-time.After(2 * time.Second):
+		}
 	}
 }
 
@@ -419,6 +442,12 @@ type realDaemonProcess struct {
 }
 
 func (p *realDaemonProcess) Done() <-chan error { return p.done }
+func (p *realDaemonProcess) Terminate() error {
+	if p.cmd.Process == nil {
+		return nil
+	}
+	return terminateProcess(p.cmd.Process)
+}
 func (p *realDaemonProcess) Kill() error {
 	if p.cmd.Process == nil {
 		return nil

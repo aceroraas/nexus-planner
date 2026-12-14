@@ -195,11 +195,14 @@ NSIS que genera MyGo beta.13:
 
 El mismo build de MyGo produce, además del portable:
 
-- `nexus-desktop-<version>-linux-amd64.tar.gz` + `install.sh`: instala
-  por usuario en `~/.local/nexus-desktop.app`, entrada `.desktop` en
-  `~/.local/share/applications` (con handler `nexus://`), comando
-  `nexus-desktop` en `~/.local/bin`; `sh install.sh --uninstall` quita la
-  app y conserva ajustes y datos;
+- `nexus-desktop-<version>-linux-amd64.tar.gz` (firmada): es el archivo
+  de la suite que usa el instalador y el updater; contiene desktop +
+  `nexusd` + `.mygo-files`;
+- `scripts/install.sh` (raíz): instala la suite en
+  `~/.local/nexus-desktop.app`, registra el servicio `nexusd` con
+  `ExecStart` en ese directorio, crea la entrada `.desktop` y el comando
+  `~/.local/bin/nexus-desktop`; la web queda disponible sin gráficos y
+  `--uninstall` conserva datos y ajustes;
 - `.deb`, `.rpm` y `PKGBUILD`: instalan en `/opt/nexus-desktop`, dependen
   solo de GTK 4.14+ (`linux.webview: false` en `mygo.json`: la UI es
   nativa y no arrastra WebKitGTK), libsecret opcional para el keyring.
@@ -223,12 +226,20 @@ pisa eso ni la config de opencode.
 
 ### Updates
 
-- Mygo updater con manifiesto firmado Ed25519.
-- GitHub Releases como origen.
-- Firma del instalador con certificado de código.
-- Actualización del cliente y del `nexusd` embebido juntos.
-- Versionado: cliente y daemon declaran compatibilidad. Si la API cambia, el
-  cliente muestra “actualizá el daemon” en lugar de fallar raro.
+Implementado en `v0.2.0`:
+
+- Mygo updater con manifiesto firmado Ed25519 (`updates.github`), archivos
+  `update-<target>.json` y archivos firmados en el release.
+- GitHub Releases como origen por defecto; `updates.url`/S3 como alternativa.
+- La suite se actualiza entera: desktop + `nexusd` embebido + web. Antes de
+  instalar se respaldan `nexus.db`, `master.key` y `nexusd.env`; se detiene el
+  servicio/tarea, se reemplaza el directorio y se vuelve a arrancar. Si falla,
+  Mygo hace rollback.
+- Una sola versión (`VERSION`) para todo el release; `/api/version` y la UI la
+  muestran. Un cambio en daemon, web o desktop exige el próximo release de la
+  suite.
+- Pendiente: unificar el instalador Windows en el mismo perfil y firmar el
+  instalador NSIS con certificado de código.
 
 ## Compatibilidad con el núcleo
 

@@ -84,6 +84,14 @@ type state struct {
 	settingsDiag string
 	daemonBusy   bool // starting nexusd from Ajustes/Inicio
 
+	// Actualizaciones firmadas de la suite (daemon + web + desktop).
+	updateChecking   bool
+	updateAvailable  string
+	updateNotes      string
+	updateErr        string
+	updateInstalling bool
+	updateProgress   int
+
 	// P1 configuración: secretos, skills y MCP. configLoading es propio
 	// (no st.loading) para que buscar/filtrar no desmonte la pantalla y
 	// para mostrar resultados parciales, como en la web.
@@ -258,6 +266,11 @@ type App struct {
 	presenceID    string
 	pollInterval  time.Duration // tests lo acortan; 0 = 3s
 	watchInterval time.Duration // tests lo acortan; 0 = 10s
+
+	// Actualización firmada de Mygo: el Update pendiente se guarda acá,
+	// fuera del state serializable.
+	updateMu      sync.Mutex
+	pendingUpdate *mygo.Update
 }
 
 var (
@@ -384,6 +397,7 @@ func (a *App) Start() {
 		a.started = true
 		a.mu.Unlock()
 		a.loadHome()
+		go a.checkForUpdateQuiet()
 		if link := a.takePendingLink(); link != nil {
 			// Lanzada desde un nexus://: aterriza en la pantalla exacta,
 			// no en Inicio.

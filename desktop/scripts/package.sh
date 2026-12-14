@@ -110,7 +110,7 @@ stage_nexusd() { # $1=GOOS $2=nombre del binario
   mkdir -p "$dir"
   info "compilando nexusd $1/amd64"
   (cd "$ROOT_DIR" && CGO_ENABLED=0 GOOS="$1" GOARCH=amd64 \
-    "$GO" build -trimpath -ldflags "-s -w" -o "$out" ./cmd/nexusd)
+    "$GO" build -trimpath -ldflags "-s -w -X nexus/internal/version.Version=$VERSION" -o "$out" ./cmd/nexusd)
   STAGED+=("$out")
 }
 
@@ -192,6 +192,23 @@ if [[ "$PLATFORMS" == *windows* ]]; then
     die "MyGo no generó $INSTALLER porque makensis (NSIS) no está disponible. En Linux: instalá el paquete nsis y reintentá. En Windows: corré desktop/scripts/package.ps1 y MyGo descarga NSIS solo."
   else
     warn "sin instalador Windows: falta makensis (NSIS) en esta máquina. El portable .zip sí quedó listo. Para el instalador: instalá NSIS (paquete nsis en Linux) o corré desktop/scripts/package.ps1 en Windows, donde MyGo lo descarga solo."
+  fi
+fi
+
+# Manifests firmados y archivo de update de Windows para Mygo Updater.
+# El archivo de Linux ya es el mismo que se copió como install archive.
+for target in linux-amd64 windows-amd64; do
+  build="$DESKTOP_DIR/build/$target"
+  manifest="$build/update-$target.json"
+  if [[ -f "$manifest" ]]; then
+    cp "$manifest" "$OUT_DIR/update-$target.json"
+  fi
+done
+if [[ "$PLATFORMS" == *windows* ]]; then
+  upd="nexus-desktop-$VERSION-windows-amd64.tar.gz"
+  if [[ -f "$DESKTOP_DIR/build/windows-amd64/$upd" ]]; then
+    cp "$DESKTOP_DIR/build/windows-amd64/$upd" "$OUT_DIR/$upd"
+    ARTIFACTS+=("$upd")
   fi
 fi
 

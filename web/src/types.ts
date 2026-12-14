@@ -319,3 +319,5 @@ export type ProjectTelegram = {
   notify_approval: boolean
   notify_progress: boolean
 }
+
+export type VersionInfo = { service: string; version: string }

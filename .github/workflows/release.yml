@@ -25,6 +25,9 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
 
+      - name: Check suite version
+        run: test "$(cat VERSION)" = "${GITHUB_REF_NAME#v}"
+
       - name: Install web dependencies
         run: npm ci --prefix web
 
@@ -34,6 +37,7 @@ jobs:
       - name: Package Linux
         run: |
           set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
           for arch in x86_64 arm64; do
             case "$arch" in
               x86_64) goarch=amd64 ;;
@@ -41,7 +45,7 @@ jobs:
             esac
             out="dist/nexus-planner-linux-$arch"
             rm -rf "$out" && mkdir -p "$out/bin" "$out/scripts" "$out/docs" "$out/deploy"
-            GOOS=linux GOARCH=$goarch go build -trimpath -ldflags="-s -w" -o "$out/bin/nexusd" ./cmd/nexusd
+            GOOS=linux GOARCH=$goarch go build -trimpath -ldflags="-s -w -X nexus/internal/version.Version=$version" -o "$out/bin/nexusd" ./cmd/nexusd
             cp scripts/install.sh "$out/scripts/"
             cp docs/como-arrancar.md "$out/docs/"
             cp README.md deploy/nexusd.service deploy/nexusd.env.example "$out/"
@@ -51,6 +55,7 @@ jobs:
       - name: Package Windows
         run: |
           set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
           for arch in x64 arm64; do
             case "$arch" in
               x64) goarch=amd64 ;;
@@ -58,7 +63,7 @@ jobs:
             esac
             out="dist/nexus-planner-windows-$arch"
             rm -rf "$out" && mkdir -p "$out/bin" "$out/scripts" "$out/docs" "$out/deploy"
-            GOOS=windows GOARCH=$goarch go build -trimpath -ldflags="-s -w" -o "$out/bin/nexusd.exe" ./cmd/nexusd
+            GOOS=windows GOARCH=$goarch go build -trimpath -ldflags="-s -w -X nexus/internal/version.Version=$version" -o "$out/bin/nexusd.exe" ./cmd/nexusd
             cp scripts/install.ps1 "$out/scripts/"
             cp docs/como-arrancar.md "$out/docs/"
             cp README.md deploy/nexusd.service deploy/nexusd.env.example "$out/"
@@ -68,7 +73,15 @@ jobs:
       - name: Package desktop
         env:
           GOTOOLCHAIN: go1.27.3
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
         run: bash desktop/scripts/package.sh --all --version "${GITHUB_REF_NAME#v}" --skip-web --skip-installer --out dist/desktop
+
+      - name: Check update manifests
+        run: |
+          set -euo pipefail
+          test -f dist/desktop/update-linux-amd64.json
+          test -f dist/desktop/update-windows-amd64.json
+          test -f dist/desktop/nexus-desktop-${GITHUB_REF_NAME#v}-windows-amd64.tar.gz
 
       - name: Checksums
         run: |
@@ -91,4 +104,7 @@ jobs:
             dist/desktop/nexus-desktop_*_amd64.deb
             dist/desktop/nexus-desktop-*-1.x86_64.rpm
             dist/desktop/nexus-desktop-*-windows-amd64-portable.zip
+            dist/desktop/nexus-desktop-*-windows-amd64.tar.gz
+            dist/desktop/update-linux-amd64.json
+            dist/desktop/update-windows-amd64.json
             dist/desktop/SHA256SUMS.desktop.txt

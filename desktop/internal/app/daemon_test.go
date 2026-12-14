@@ -22,6 +22,7 @@ func newFakeProcess(tail string) *fakeProcess {
 	return &fakeProcess{done: make(chan error, 1), tail: tail}
 }
 func (p *fakeProcess) Done() <-chan error { return p.done }
+func (p *fakeProcess) Terminate() error   { p.killed.Store(true); return nil }
 func (p *fakeProcess) Kill() error        { p.killed.Store(true); return nil }
 func (p *fakeProcess) OutputTail() string { return p.tail }
 

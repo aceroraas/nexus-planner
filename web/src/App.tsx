@@ -27,6 +27,7 @@ export function App() {
   const [projectsError, setProjectsError] = useState<string | null>(null)
   const [status, setStatus] = useState<OpencodeStatus | null>(null)
   const [statusLoaded, setStatusLoaded] = useState(false)
+  const [nexusVersion, setNexusVersion] = useState('')
   const [statusError, setStatusError] = useState(false)
   const bootstrapped = useRef(false)
   const loadSeq = useRef(0)
@@ -44,7 +45,7 @@ export function App() {
 
   const load = useCallback(async () => {
     const seq = ++loadSeq.current
-    const [list, oc] = await Promise.allSettled([api.projects(), api.status()])
+    const [list, oc, ver] = await Promise.allSettled([api.projects(), api.status(), api.version()])
     if (seq !== loadSeq.current) return
     if (list.status === 'fulfilled') {
       setProjects(list.value.data)
@@ -53,6 +54,7 @@ export function App() {
       // Keep the last good list on screen instead of pretending there are 0 projects.
       setProjectsError(friendlyError(list.reason))
     }
+    if (ver.status === 'fulfilled') setNexusVersion(ver.value.version)
     setProjectsLoaded(true)
     if (oc.status === 'fulfilled') {
       setStatus(oc.value)
@@ -277,6 +279,7 @@ export function App() {
                     ? `opencode ${status.version}`
                     : 'opencode offline'}
             </strong>
+            <small>Nexus {nexusVersion || '…'}</small>
             <small>
               {!statusLoaded
                 ? 'consultando estado…'
