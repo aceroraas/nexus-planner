@@ -698,7 +698,7 @@ Cerrar a bandeja no existe todavía (cerrar la ventana sale de la app).
 
 ## 24. Command palette / búsqueda global
 
-**Estado:** implementado en desktop: `Ctrl+K` o **Buscar…** en el header.
+**Estado:** implementado en desktop: `Ctrl+K` o **Buscar…** en la sidebar.
 
 **Para qué:** navegar y actuar sin mouse.
 

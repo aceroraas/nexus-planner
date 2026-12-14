@@ -4,6 +4,24 @@ Contrato de diseño para el cliente Mygo. No es una copia pixel a pixel del web
 UI: es la misma identidad y el mismo modelo mental, con las ventajas de una app
 de escritorio.
 
+## Estado (P3)
+
+Implementado en el cliente con la identidad de la UI web:
+
+- Tema de ventana con los tokens de este documento (`Context.SetTheme`), así
+  botones, inputs, scrollbars y la command palette siguen la paleta.
+- Shell con sidebar de 264 px (marca, Nuevo proyecto, Buscar/Ctrl+K, accesos
+  P1, proyectos con path y estado, Ajustes y estado de nexusd/opencode).
+- Inicio, Proyecto y Run rediseñados: headers, paneles, chips, badges, KPIs y
+  track horizontal. Las pantallas P1 heredan tema y componentes.
+- Los editores con borrador esconden la navegación lateral.
+
+Capturas: [Inicio](screenshots/home.png), [Proyecto](screenshots/project.png),
+[Run](screenshots/run.png).
+
+Pendiente de esta iteración: inspector lateral, barra de estado inferior
+completa, menú nativo y pulido fino de formularios/tablas P1.
+
 ## Dirección
 
 **Control room para opencode.** Técnico, denso, tranquilo y legible. La persona
@@ -52,11 +70,14 @@ está operando runs, planes y permisos; no mirando una landing.
 └───────────────┴───────────────────────────────┴──────────────┘
 ```
 
-- Sidebar colapsable; en 1080 px se colapsa a iconos.
-- Inspector resizable; se oculta si no hay contexto.
+- Sidebar de 264 px (implementada); colapsable a iconos en ventanas angostas
+  (pendiente). En P3 la navegación lateral se oculta en editores con borrador.
+- Inspector resizable (pendiente); se oculta si no hay contexto.
 - Contenido máximo legible: 1100 px para texto, tablas full width.
 - Navegación por teclado: `Ctrl+1..9`, `F6`, `Ctrl+K`.
-- Breadcrumb en pantallas profundas: Proyecto / Plan / Run.
+- Breadcrumb en pantallas profundas: Proyecto / Plan / Run (header con path).
+- Estado de nexusd/opencode al pie de la sidebar (implementado); la barra
+  inferior con runs/permisos/red queda pendiente.
 
 ## Tokens
 
@@ -102,7 +123,7 @@ Reglas:
   - 14 px: cuerpo;
   - 16 px: subtítulos;
   - 20 px: títulos de panel;
-  - 28 px: título de pantalla.
+  - 32–38 px: título de pantalla.
 - Peso: 400 cuerpo, 500 énfasis, 600 títulos.
 - Interlineado 1.45–1.55.
 
@@ -111,7 +132,7 @@ Reglas:
 - Base 4/8 px.
 - Padding de panel: 16–20 px.
 - Gap de listas: 8–12 px.
-- Radio: 8 px controles, 12 px cards, 16 px modales.
+- Radio: 10 px controles, 14 px cards, 16 px modales.
 - Sombra solo para overlays; no para cards.
 
 ## Componentes

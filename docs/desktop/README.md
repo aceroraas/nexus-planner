@@ -14,8 +14,10 @@
   automatizaciones de opencode, disparadores de Nexus y permisos
   guardados por proyecto, sobre la API HTTP, con tests sin ventana.
   P2 implementado en el cliente: command palette, mini ventana de run y
-  vigilancia opt-in de carpetas. Pendiente: verificación manual del
-  instalador en Windows real y de la ventana en Linux.
+  vigilancia opt-in de carpetas. P3 implementado: identidad visual de la UI
+  web (tema, sidebar, Inicio/Proyecto/Run), con contrato en
+  [UI nativa](native-ui.md). Pendiente: verificación manual del instalador en
+  Windows real y de la ventana en Linux.
 - **Decisión:** extender Nexus con un cliente de escritorio nativo, local.
 - **Núcleo:** `nexusd`, SQLite, runner, asistente y API quedan como están.
 - **Cliente:** app Mygo nativa para Windows primero; Linux y macOS después.
@@ -138,6 +140,19 @@ Ver [arquitectura](architecture.md).
 - Audio del sistema para el asistente.
 - Auto-update firmado con deltas.
 
+### P3 — identidad visual
+
+- Tema nativo con los tokens de la UI web (`web/src/styles.css`): fondo,
+  paneles, bordes, acento lima, cian, estados y radios.
+- Sidebar de 264 px con marca, Nuevo proyecto, Buscar/Ctrl+K, navegación P1,
+  proyectos y estado de nexusd/opencode.
+- Inicio, Proyecto y Run rediseñados: headers, paneles, chips, badges, KPIs y
+  track de run.
+- Capturas: [Inicio](screenshots/home.png), [Proyecto](screenshots/project.png),
+  [Run](screenshots/run.png).
+- Pendiente: inspector lateral, barra inferior completa, menú nativo y pulido
+  fino de formularios/tablas P1.
+
 ## Qué no se toca
 
 - El esquema SQLite.
@@ -214,8 +229,8 @@ El detalle está en [arquitectura](architecture.md#instalación-y-actualización
 6. ~~P1 completo~~: secretos, skills y MCP (entrega 1);
    Telegram/alertas, automatizaciones y disparadores (entrega 2);
    permisos por proyecto, bandeja con aprobaciones/permisos y ruteo
-   `nexus://` (entrega 3). Sigue el P2 (extras nativos) y la
-   verificación manual en Windows/Linux.
+   `nexus://` (entrega 3). P2 (extras nativos) y P3 (identidad visual)
+   implementados. Sigue la verificación manual en Windows/Linux.
 
 ## Enlaces `nexus://`
 
