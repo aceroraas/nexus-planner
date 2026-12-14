@@ -7,3 +7,9 @@
 /dist/
 /internal/webui/dist/*
 !/internal/webui/dist/.gitkeep
+# Desktop packaging: build output, artifacts and the staged nexusd binary
+# (desktop/scripts/package.sh|ps1) are never committed.
+/desktop/build/
+/desktop/dist/
+/desktop/resources/*/nexusd
+/desktop/resources/*/nexusd.exe
