@@ -2,9 +2,9 @@
 
 - **Estado:** P0 en curso. Hecho: Inicio + Proyecto + Plan + Run (lectura y
   control), Nuevo proyecto con folder picker nativo, editores de tarea y
-  plan, asistente global, bandeja y notificaciones, sobre la API HTTP,
-  con tests sin ventana. Faltan del P0: ajustes, arranque de `nexusd`,
-  keyring e instalador.
+  plan, asistente global, bandeja y notificaciones, ajustes con keyring
+  del sistema y arranque de `nexusd` (detección sin duplicar daemon),
+  sobre la API HTTP, con tests sin ventana. Falta del P0: instalador.
 - **Decisión:** extender Nexus con un cliente de escritorio nativo, local.
 - **Núcleo:** `nexusd`, SQLite, runner, asistente y API quedan como están.
 - **Cliente:** app Mygo nativa para Windows primero; Linux y macOS después.
@@ -137,5 +137,8 @@ El detalle está en [arquitectura](architecture.md#instalación-y-actualización
 3. ~~Inicio + Proyecto + Plan + Run~~ (lectura y control), ~~Nuevo
    proyecto con folder picker~~, ~~editores de tarea/plan~~ y
    ~~asistente global + bandeja/notificaciones~~.
-4. Sigue ajustes y arranque de `nexusd` (con keyring).
-5. Cerrar con portable e instalador verificados.
+4. ~~Ajustes y arranque de `nexusd` (con keyring).~~ La password vive en
+   el keyring vía Mygo `Secrets` (Secret Service en Linux) con fallback
+   honesto a `NEXUS_AUTH_PASSWORD`; el arranque sonda health primero y
+   nunca duplica daemon ni mata procesos ajenos.
+5. Cerrar con portable e instalador verificados (daemon como recurso).

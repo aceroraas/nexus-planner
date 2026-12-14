@@ -81,8 +81,10 @@ Cliente desktop (Mygo) ── HTTP local ──> daemon ──> opencode
   modelo/effort visible, skills y secretos por nombre, validación y
   borrado con confirmación) y asistente global con bandeja y
   notificaciones nativas (estado, aprobaciones pendientes, click al
-  run/asistente exacto, sin duplicados); cliente API tipado y tests
-  sin ventana. Faltan del P0: ajustes, arranque de `nexusd`, keyring e
+  run/asistente exacto, sin duplicados), ajustes con diagnóstico,
+  password en el keyring del sistema (fallback a entorno), arranque de
+  `nexusd` sin duplicar daemon y toggles de bandeja/notificaciones/
+  autostart; cliente API tipado y tests sin ventana. Falta del P0:
   instalador; después deep links y watcher de carpetas.
 - [ ] Vigilancia de carpetas por proyecto (P2).
 - [ ] Command palette, mini ventana de run always-on-top y terminal/logs (P2).

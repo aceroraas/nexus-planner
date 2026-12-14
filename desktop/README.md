@@ -8,7 +8,8 @@ no importa ni duplica el núcleo. El plan completo está en
 
 P0 en curso: Inicio + Proyecto + Plan + Run (lectura y control), Nuevo
 proyecto con folder picker nativo, editores de tarea y plan, asistente
-global, bandeja y notificaciones.
+global, bandeja y notificaciones, ajustes con keyring y arranque de
+`nexusd`. Falta del P0: instalador/portable.
 
 - **Inicio:** estado de conexión con `nexusd` y de opencode, lista de
   proyectos seleccionable. Sin conexión se ve claro, con reintento, y la app
@@ -76,13 +77,51 @@ global, bandeja y notificaciones.
   API existente cada 10 s (proyectos + runs por proyecto + job y
   permisos del asistente) y reporta presencia (`/api/presence`) para
   que el daemon no duplique la respuesta por Telegram.
+- **Ajustes** (botón en el header y en la bandeja): URL y usuario de
+  nexusd, password en campo enmascarado que se guarda en el **keyring
+  del sistema** (Mygo `Secrets`: Secret Service en Linux —GNOME
+  Keyring, KWallet, KeePassXC vía libsecret—, Credential Manager en
+  Windows, Keychain en macOS), binario `nexusd` y carpeta de datos
+  elegibles con diálogos nativos, toggles reales de bandeja,
+  notificaciones, arranque automático del daemon y abrir al iniciar
+  sesión (Mygo `SetOpenAtLogin`: XDG autostart en Linux, entrada Run en
+  Windows), y diagnóstico en vivo: estado de nexusd (conectado / 401 /
+  puerto ocupado por otro proceso / sin respuesta), opencode, binario
+  detectado, carpeta de datos, fuente de la password y ruta del archivo
+  de ajustes. Guardar aplica en caliente, sin reiniciar.
+- **Primer arranque / sin conexión:** Inicio ofrece **Iniciar nexusd**.
+  Primero sonda health: si el daemon ya corre —o responde 401, o el
+  puerto lo ocupa otro proceso— no inicia otro ni mata nada. Solo si no
+  responde busca el binario (ruta configurada → junto a la app/recursos
+  → `PATH` → instalación estándar `~/.local/bin/nexusd` o
+  `%LOCALAPPDATA%\NexusPlanner\bin\nexusd.exe`) y lo inicia como hijo
+  desacoplado con `NEXUS_ADDR` de la URL (solo loopback),
+  `NEXUS_DATA_DIR` (default: la carpeta de la instalación estándar,
+  `~/.nexus-planner/data`, así abre la misma base que el servicio),
+  auth de Ajustes y los `NEXUS_OPENCODE_*` del `nexusd.env` existente.
+  Espera health con timeout de 20 s; si el hijo muere o no responde, lo
+  detiene (solo al que inició) y el error incluye el final de
+  `<datos>/nexusd.log` con secretos redactados. Si arranca, queda
+  corriendo aunque cierres el desktop: los runs siguen.
+- **Password:** precedencia `NEXUS_AUTH_PASSWORD` del entorno > keyring
+  > `nexusd.env` de la carpeta de datos (adoptada solo para la sesión al
+  iniciar el daemon; guardarla en el keyring es un botón explícito) >
+  sin password. En una instalación nueva, al iniciar el daemon se
+  genera una password y se guarda en el keyring antes de arrancar; sin
+  keyring disponible no se inventa un archivo en texto plano: arranca
+  sin password solo en loopback y el aviso lo dice. Nunca hay password
+  en el archivo de ajustes, en logs ni en la URL.
+- **Persistencia:** ajustes no secretos en
+  `os.UserConfigDir()/nexus-desktop/settings.json` (`~/.config/...` en
+  Linux, `%AppData%\...` en Windows), escritura atómica, `0600`.
 - Cliente API tipado con Basic Auth y errores claros en español.
 - Tests de cliente contra un `nexusd` falso y de navegación sin abrir
   ventana (Tester de Mygo).
 
-Todavía no hay: ajustes, arranque automático de `nexusd`, keyring ni
-instalador. Son las siguientes
-entregas del P0. En los editores, el selector de modelo es el select
+Todavía no hay instalador ni portable (siguiente entrega del P0, con el
+daemon empaquetado como recurso). Cerrar la ventana sigue saliendo de la
+app —no hay cerrar-a-bandeja todavía— y el log del daemon iniciado desde
+acá (`<datos>/nexusd.log`) solo se trunca al arrancar si supera 1 MiB. En los editores, el selector de modelo es el select
 nativo (scroll y teclado), todavía sin buscador, y reordenar pasos es
 con botones subir/bajar, sin drag & drop.
 
@@ -92,7 +131,8 @@ con botones subir/bajar, sin drag & drop.
 - Mygo `v1.0.0-beta.13`.
 - Para ejecutar la ventana en Linux: GTK 4.14+ y sesión gráfica.
 - En Windows no hace falta WebView2: es UI nativa.
-- Un `nexusd` corriendo y alcanzable (ver variables abajo).
+- Un `nexusd` corriendo, o el binario alcanzable para que el desktop lo
+  inicie desde Inicio/Ajustes (ver variables abajo).
 
 ## Desarrollo
 
@@ -114,13 +154,18 @@ GOTOOLCHAIN=go1.27.3 go tool mygo build -platform windows/amd64
 ```
 
 El instalador y los recursos se generan en `desktop/build/windows-amd64/`.
-El daemon se empaqueta como recurso en un paso posterior del P0.
+El daemon se empaqueta como recurso en la entrega del instalador; hasta
+entonces el arranque usa el binario configurado, el de `PATH` o el de la
+instalación estándar.
 
 ## Variables
 
+Mandan sobre lo guardado en Ajustes, solo para ese lanzamiento:
+
 - `NEXUS_URL`: default `http://127.0.0.1:8080`.
 - `NEXUS_AUTH_USER`: default `nexus`.
-- `NEXUS_AUTH_PASSWORD`: password de Basic Auth.
-
-La password se guardará en el keyring del sistema en una entrega posterior;
-por ahora se lee del entorno.
+- `NEXUS_AUTH_PASSWORD`: password de Basic Auth; manda sobre el keyring.
+  Es el fallback cuando el equipo no tiene keyring (en Linux: libsecret
+  + un Secret Service en la sesión).
+- `NEXUS_DATA_DIR`: carpeta de datos para un daemon iniciado desde acá.
+- `NEXUS_DESKTOP_NEXUSD_PATH`: ruta del binario `nexusd` a iniciar.
