@@ -1,6 +1,9 @@
 # Nexus Desktop
 
-- **Estado:** diseño pre-MVP.
+- **Estado:** P0 en curso. Primera entrega hecha: Inicio + Proyecto + Plan +
+  Run (lectura y control) sobre la API HTTP, con tests sin ventana. Faltan
+  del P0: nuevo proyecto con folder picker, editores, asistente, ajustes,
+  arranque de `nexusd`, keyring e instalador.
 - **Decisión:** extender Nexus con un cliente de escritorio nativo, local.
 - **Núcleo:** `nexusd`, SQLite, runner, asistente y API quedan como están.
 - **Cliente:** app Mygo nativa para Windows primero; Linux y macOS después.
@@ -128,8 +131,9 @@ El detalle está en [arquitectura](architecture.md#instalación-y-actualización
 
 ## Próximo paso
 
-1. Aprobar el alcance P0/P1/P2.
-2. Crear el esqueleto `cmd/nexus-desktop` con Mygo y la capa HTTP.
-3. Implementar primero Inicio + Nuevo proyecto + Proyecto + Plan + Run.
+1. ~~Aprobar el alcance P0/P1/P2.~~
+2. ~~Crear el esqueleto con Mygo y la capa HTTP.~~ (`desktop/`)
+3. ~~Inicio + Proyecto + Plan + Run~~ (lectura y control). Sigue Nuevo
+   proyecto con folder picker y los editores de tarea/plan.
 4. Recién después, Asistente y bandeja/notificaciones.
 5. Cerrar con portable e instalador verificados.

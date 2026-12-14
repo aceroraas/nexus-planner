@@ -3,11 +3,13 @@
 package nexusapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -25,11 +27,122 @@ type Health struct {
 	Time    time.Time `json:"time"`
 }
 
+// OpenCodeStatus mirrors GET /api/opencode/status.
+type OpenCodeStatus struct {
+	Running bool   `json:"running"`
+	URL     string `json:"url"`
+	Version string `json:"version,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
 type Project struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Path        string `json:"path"`
-	Description string `json:"description"`
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Path        string    `json:"path"`
+	Description string    `json:"description"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+type Task struct {
+	ID            string     `json:"id"`
+	ProjectID     string     `json:"project_id"`
+	Title         string     `json:"title"`
+	Description   string     `json:"description"`
+	Status        string     `json:"status"`
+	Priority      int        `json:"priority"`
+	DueAt         *time.Time `json:"due_at,omitempty"`
+	PlanID        *string    `json:"plan_id,omitempty"`
+	RepeatSeconds int        `json:"repeat_seconds"`
+	NextRunAt     *time.Time `json:"next_run_at,omitempty"`
+	LastRunAt     *time.Time `json:"last_run_at,omitempty"`
+	Mode          string     `json:"mode"`
+	DirectPrompt  string     `json:"direct_prompt"`
+	Directory     string     `json:"directory"`
+	Model         string     `json:"model"`
+	Effort        string     `json:"effort"`
+	Skills        []string   `json:"skills"`
+	Secrets       []string   `json:"secrets"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+}
+
+type Step struct {
+	ID        string   `json:"id"`
+	PlanID    string   `json:"plan_id"`
+	Position  int      `json:"position"`
+	Stage     string   `json:"stage"`
+	Title     string   `json:"title"`
+	Prompt    string   `json:"prompt"`
+	Directory string   `json:"directory"`
+	Model     string   `json:"model"`
+	Effort    string   `json:"effort"`
+	Skills    []string `json:"skills"`
+	Secrets   []string `json:"secrets"`
+	Approval  bool     `json:"approval"`
+}
+
+type Plan struct {
+	ID            string     `json:"id"`
+	ProjectID     string     `json:"project_id"`
+	Name          string     `json:"name"`
+	Description   string     `json:"description"`
+	Enabled       bool       `json:"enabled"`
+	Model         string     `json:"model"`
+	Effort        string     `json:"effort"`
+	Steps         []Step     `json:"steps"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+	LastRunID     string     `json:"last_run_id,omitempty"`
+	LastRunStatus string     `json:"last_run_status,omitempty"`
+	LastRunAt     *time.Time `json:"last_run_at,omitempty"`
+}
+
+type RunStep struct {
+	ID           string     `json:"id"`
+	RunID        string     `json:"run_id"`
+	StepID       string     `json:"step_id"`
+	Position     int        `json:"position"`
+	Stage        string     `json:"stage"`
+	Title        string     `json:"title"`
+	Prompt       string     `json:"prompt"`
+	Directory    string     `json:"directory"`
+	Model        string     `json:"model"`
+	Effort       string     `json:"effort"`
+	Skills       []string   `json:"skills"`
+	Secrets      []string   `json:"secrets"`
+	Approval     bool       `json:"approval"`
+	ModelUsed    string     `json:"model_used,omitempty"`
+	Status       string     `json:"status"`
+	SessionID    string     `json:"session_id,omitempty"`
+	Output       string     `json:"output,omitempty"`
+	Error        string     `json:"error,omitempty"`
+	InputTokens  int        `json:"input_tokens"`
+	OutputTokens int        `json:"output_tokens"`
+	CostUSD      float64    `json:"cost_usd"`
+	StartedAt    *time.Time `json:"started_at,omitempty"`
+	FinishedAt   *time.Time `json:"finished_at,omitempty"`
+}
+
+type Run struct {
+	ID         string     `json:"id"`
+	PlanID     string     `json:"plan_id"`
+	Title      string     `json:"title"`
+	TaskID     *string    `json:"task_id,omitempty"`
+	Status     string     `json:"status"`
+	Trigger    string     `json:"trigger"`
+	Error      string     `json:"error,omitempty"`
+	StartedAt  time.Time  `json:"started_at"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	Steps      []RunStep  `json:"steps"`
+}
+
+// ProjectDetail mirrors GET /api/projects/{id}: project, tasks and plans in
+// one response, exactly as the daemon serves them.
+type ProjectDetail struct {
+	Project Project `json:"project"`
+	Tasks   []Task  `json:"tasks"`
+	Plans   []Plan  `json:"plans"`
 }
 
 type APIError struct {
@@ -38,6 +151,20 @@ type APIError struct {
 }
 
 func (e *APIError) Error() string {
+	switch e.Status {
+	case http.StatusUnauthorized:
+		return "nexusd rechazó la autenticación: revisá NEXUS_AUTH_USER y NEXUS_AUTH_PASSWORD"
+	case http.StatusNotFound:
+		if e.Detail != "" {
+			return "no encontrado en nexusd: " + e.Detail
+		}
+		return "no encontrado en nexusd"
+	case http.StatusServiceUnavailable:
+		if e.Detail != "" {
+			return "servicio no disponible: " + e.Detail
+		}
+		return "servicio no disponible en nexusd"
+	}
 	if e.Detail == "" {
 		return fmt.Sprintf("nexusd respondió %d", e.Status)
 	}
@@ -61,24 +188,22 @@ func (c *Client) WithHTTP(client *http.Client) *Client {
 }
 
 func (c *Client) Health(ctx context.Context) (Health, error) {
-	var out struct {
-		Health
-		Data Health `json:"data"`
-	}
-	if err := c.get(ctx, "/api/health", &out); err != nil {
-		return Health{}, err
-	}
-	if out.Data.Status != "" {
-		return out.Data, nil
-	}
-	return out.Health, nil
+	var out Health
+	err := c.do(ctx, http.MethodGet, "/api/health", nil, &out)
+	return out, err
+}
+
+func (c *Client) OpenCodeStatus(ctx context.Context) (OpenCodeStatus, error) {
+	var out OpenCodeStatus
+	err := c.do(ctx, http.MethodGet, "/api/opencode/status", nil, &out)
+	return out, err
 }
 
 func (c *Client) Projects(ctx context.Context) ([]Project, error) {
 	var out struct {
 		Data []Project `json:"data"`
 	}
-	if err := c.get(ctx, "/api/projects", &out); err != nil {
+	if err := c.do(ctx, http.MethodGet, "/api/projects", nil, &out); err != nil {
 		return nil, err
 	}
 	if out.Data == nil {
@@ -87,28 +212,155 @@ func (c *Client) Projects(ctx context.Context) ([]Project, error) {
 	return out.Data, nil
 }
 
-func (c *Client) get(ctx context.Context, path string, out any) error {
-	if c.baseURL == "" {
-		return fmt.Errorf("falta la URL de nexusd")
+func (c *Client) Project(ctx context.Context, id string) (ProjectDetail, error) {
+	var out ProjectDetail
+	err := c.do(ctx, http.MethodGet, "/api/projects/"+url.PathEscape(id), nil, &out)
+	if out.Tasks == nil {
+		out.Tasks = []Task{}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	if out.Plans == nil {
+		out.Plans = []Plan{}
+	}
+	return out, err
+}
+
+func (c *Client) Tasks(ctx context.Context, projectID string) ([]Task, error) {
+	var out struct {
+		Data []Task `json:"data"`
+	}
+	path := "/api/tasks?project_id=" + url.QueryEscape(projectID)
+	if err := c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	if out.Data == nil {
+		out.Data = []Task{}
+	}
+	return out.Data, nil
+}
+
+func (c *Client) ProjectRuns(ctx context.Context, projectID string) ([]Run, error) {
+	var out struct {
+		Data []Run `json:"data"`
+	}
+	path := "/api/projects/" + url.PathEscape(projectID) + "/runs"
+	if err := c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	if out.Data == nil {
+		out.Data = []Run{}
+	}
+	return out.Data, nil
+}
+
+func (c *Client) Plan(ctx context.Context, id string) (Plan, error) {
+	var out Plan
+	err := c.do(ctx, http.MethodGet, "/api/plans/"+url.PathEscape(id), nil, &out)
+	if out.Steps == nil {
+		out.Steps = []Step{}
+	}
+	return out, err
+}
+
+func (c *Client) Run(ctx context.Context, id string) (Run, error) {
+	var out Run
+	err := c.do(ctx, http.MethodGet, "/api/runs/"+url.PathEscape(id), nil, &out)
+	if out.Steps == nil {
+		out.Steps = []RunStep{}
+	}
+	return out, err
+}
+
+// RunPlan starts a plan run. taskID may be empty for a manual run.
+func (c *Client) RunPlan(ctx context.Context, planID, taskID string) (Run, error) {
+	body := map[string]string{"trigger": "desktop"}
+	if taskID != "" {
+		body["task_id"] = taskID
+	}
+	var out Run
+	err := c.do(ctx, http.MethodPost, "/api/plans/"+url.PathEscape(planID)+"/run", body, &out)
+	return out, err
+}
+
+// RunTask starts a task, with its plan or as a direct run, as the daemon decides.
+func (c *Client) RunTask(ctx context.Context, taskID string) (Run, error) {
+	var out Run
+	err := c.do(ctx, http.MethodPost, "/api/tasks/"+url.PathEscape(taskID)+"/run", map[string]string{}, &out)
+	return out, err
+}
+
+func (c *Client) CancelRun(ctx context.Context, runID string) error {
+	return c.do(ctx, http.MethodPost, "/api/runs/"+url.PathEscape(runID)+"/cancel", map[string]string{}, nil)
+}
+
+// RetryRun retries a run, optionally from a specific step (empty lets the
+// daemon decide where to resume).
+func (c *Client) RetryRun(ctx context.Context, runID, stepID string) (Run, error) {
+	var out Run
+	body := map[string]string{"step_id": stepID}
+	err := c.do(ctx, http.MethodPost, "/api/runs/"+url.PathEscape(runID)+"/retry", body, &out)
+	return out, err
+}
+
+// ApproveStep answers a human approval gate: true approves, false rejects.
+func (c *Client) ApproveStep(ctx context.Context, runID, stepID string, approved bool) error {
+	body := map[string]bool{"approved": approved}
+	path := "/api/runs/" + url.PathEscape(runID) + "/steps/" + url.PathEscape(stepID) + "/approval"
+	return c.do(ctx, http.MethodPost, path, body, nil)
+}
+
+func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
+	if c.baseURL == "" {
+		return fmt.Errorf("falta la URL de nexusd: configurá NEXUS_URL")
+	}
+	var reader io.Reader
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reader = bytes.NewReader(encoded)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, reader)
 	if err != nil {
 		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	if c.username != "" || c.password != "" {
 		req.SetBasicAuth(c.username, c.password)
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
-		return err
+		return fmt.Errorf("no pude conectar con nexusd en %s: %w", c.baseURL, err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(res.Body, 8<<10))
-		return &APIError{Status: res.StatusCode, Detail: strings.TrimSpace(string(body))}
+		return &APIError{Status: res.StatusCode, Detail: errorDetail(res.Body)}
+	}
+	if out == nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 1<<20))
+		return nil
 	}
 	if err := json.NewDecoder(res.Body).Decode(out); err != nil {
 		return fmt.Errorf("respuesta inválida de nexusd: %w", err)
 	}
 	return nil
+}
+
+// errorDetail reads the daemon's {"error": ..., "detail": ...} shape, falling
+// back to the raw body for anything else.
+func errorDetail(body io.Reader) string {
+	raw, _ := io.ReadAll(io.LimitReader(body, 8<<10))
+	var parsed struct {
+		Error  string `json:"error"`
+		Detail string `json:"detail"`
+	}
+	if json.Unmarshal(raw, &parsed) == nil && (parsed.Error != "" || parsed.Detail != "") {
+		if parsed.Detail != "" && parsed.Error != "" {
+			return parsed.Error + " — " + parsed.Detail
+		}
+		return parsed.Error + parsed.Detail
+	}
+	return strings.TrimSpace(string(raw))
 }
