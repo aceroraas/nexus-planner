@@ -20,6 +20,7 @@ var (
 	iconStack      = lineIcon(`<path d="m12 3-9 5 9 5 9-5z"/><path d="m3 13 9 5 9-5"/><path d="m3 17 9 5 9-5"/>`)
 	iconPlugs      = lineIcon(`<path d="M9 3v6M15 3v6"/><path d="M6 9h12v3a6 6 0 0 1-12 0z"/><path d="M12 18v3"/>`)
 	iconSliders    = lineIcon(`<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="7" cy="17" r="2"/>`)
+	iconLogs       = lineIcon(`<path d="M5 5h14M5 9h14M5 13h9M5 17h11"/>`)
 	iconFolder     = lineIcon(`<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>`)
 	iconArrowRight = lineIcon(`<path d="M5 12h14M13 6l6 6-6 6"/>`)
 	iconCheck      = lineIcon(`<path d="M20 6 9 17l-5-5"/>`)
@@ -110,6 +111,7 @@ func (a *App) sidebarContent(st state) {
 	if st.updateAvailable != "" {
 		ui.Button("Actualizar a "+st.updateAvailable).Style(buttonSmall, buttonAccentGhost).OnClick(func() { a.openSettings() })
 	}
+	a.navItem("Logs", iconLogs, st.screen == screenLogs, !editor, func() { a.openLogs() }, "")
 	if st.screen != screenSettings {
 		a.navItem("Ajustes", iconSliders, st.screen == screenSettings, !editor, func() { a.openSettings() }, "")
 	}

@@ -4,7 +4,7 @@ Contrato de diseño para el cliente Mygo. No es una copia pixel a pixel del web
 UI: es la misma identidad y el mismo modelo mental, con las ventajas de una app
 de escritorio.
 
-## Estado (P3)
+## Estado (P3/P5)
 
 Implementado en el cliente con la identidad de la UI web:
 
@@ -15,6 +15,8 @@ Implementado en el cliente con la identidad de la UI web:
 - Inicio, Proyecto y Run rediseñados: headers, paneles, chips, badges, KPIs y
   track horizontal. Las pantallas P1 heredan tema y componentes.
 - Los editores con borrador esconden la navegación lateral.
+- P5: atajo global (`Ctrl+Shift+Space`), pantalla **Logs** sin terminal e
+  imágenes en asistente/tareas con almacenamiento en el núcleo.
 
 Capturas: [Inicio](screenshots/home.png), [Proyecto](screenshots/project.png),
 [Run](screenshots/run.png).
@@ -254,7 +256,7 @@ Reglas:
 - Atajos.
 - Actualizaciones: versión de suite y daemon, buscar, instalar y reiniciar.
   El update reemplaza desktop + daemon + web y conserva los datos.
-- Datos/logs.
+- Datos y logs de diagnóstico (sin terminal).
 
 ## Interacciones nativas
 
@@ -265,7 +267,7 @@ Reglas:
 | Tray | Estado, runs, permisos, abrir asistente |
 | Notificaciones | Run terminado/fallido, permiso, respuesta |
 | Deep links | `nexus://projects/:id`, `nexus://projects/:id/permisos`, `nexus://plans/:id`, `nexus://tasks/:id`, `nexus://runs/:id`, `nexus://assistant`, `nexus://settings`, `nexus://home` (ver docs/desktop/README.md) |
-| Global shortcut | Abrir asistente |
+| Global shortcut | Abrir asistente (`Ctrl+Shift+Space`; Wayland vía portal) |
 | Watch | Cambios de proyecto, refrescar brief |
 | Keychain | Password de Nexus, tokens |
 | Menús | Archivo, Editar, Ver, Ir, Ayuda |

@@ -20,7 +20,8 @@ skills, MCP, secretos, Telegram y permisos, mini ventana always-on-top
 para seguir un run y vigilancia de carpetas por proyecto. P3 publicado en
 `v0.1.1`; `v0.2.0` lo convirtió en suite única con updater firmado;
 `v0.2.1` alinea Windows al mismo perfil, con identidad visual de la UI
-web (tema, sidebar, Home/Proyecto/Run). Pendiente de verificación manual:
+web (tema, sidebar, Home/Proyecto/Run); `v0.3.0` suma atajo global, logs sin
+terminal e imágenes en asistente/tareas. Pendiente de verificación manual:
 instalador Windows de suite en Windows real y ventana en Linux.
 
 ## Identidad visual
@@ -66,9 +67,12 @@ Contrato y tokens: [`docs/desktop/native-ui.md`](../docs/desktop/native-ui.md).
   carpeta, análisis vía API con preview de stack/carpetas clave/comandos,
   brief editable hasta 2.000 caracteres y creación con navegación al
   proyecto. Si la carpeta ya es un proyecto, avisa y ofrece abrirlo.
-- **Editor de tarea** (Nueva/Editar desde Proyecto): objetivo, detalle /
-  criterios, estado, prioridad, vencimiento (AAAA-MM-DD), tipo con plan o
-  directa, repetición, plan asociado, instrucción directa, directorio,
+- **Editor de tarea** (Nueva/Editar desde Proyecto): imágenes adjuntas
+  (hasta 6, 8 MB, `image/*`) que el runner pasa a cada paso como
+  `PromptFile`; se guardan en `data/attachments` y se comparten con la web.
+  Objetivo, detalle / criterios, estado, prioridad, vencimiento
+  (AAAA-MM-DD), tipo con plan o directa, repetición, plan asociado,
+  instrucción directa, directorio,
   modelo/effort desde el catálogo de opencode, skills y secretos por
   nombre (nunca valores). Validación con todos los problemas a la vez,
   aviso al descartar cambios y borrado con confirmación (también borra
@@ -89,9 +93,19 @@ Contrato y tokens: [`docs/desktop/native-ui.md`](../docs/desktop/native-ui.md).
   el job en segundo plano, estado del turno, permisos pendientes con
   Permitir una vez / Permitir siempre / Rechazar, y limpiar historial
   con confirmación. La pantalla se refresca sola mientras el turno
-  corre; sin conexión se ve claro y el texto no se pierde si el envío
-  falla. Todavía sin adjuntos, modelo/effort ni Markdown renderizado:
-  el contenido va como texto y las acciones del asistente se listan.
+  corre; sin conexión se ve claro y el texto y las imágenes no se pierden
+  si el envío falla. Adjuntos de imágenes con selector nativo (hasta 6,
+  8 MB cada una); se guardan en el núcleo y se muestran como nombre. El
+  contenido va como texto y las acciones del asistente se listan.
+- **Atajo global** (Mygo `GlobalShortcut`): `Ctrl+Shift+Space`
+  (`Cmd+Shift+Space` en macOS) trae la ventana y abre el asistente desde
+  cualquier app. En Wayland lo bindea el desktop vía XDG portal; necesita
+  la suite instalada. En editores con borrador solo trae la ventana, sin
+  descartar cambios.
+- **Logs** (sidebar): últimas 250 líneas de `nexusd.log` o de
+  `journalctl --user -u nexusd`, con la salida de opencode cuando lo
+  arranca el daemon. Copiar con secretos enmascarados, refrescar y ver la
+  fuente. Sin terminal integrada.
 - **Bandeja** (Mygo `NewTray`): icono con color por estado (reposo,
   run activo, decisión pendiente en ámbar, sin conexión), tooltip con
   el estado —aprobaciones y permisos contados por separado, incluidos
@@ -122,7 +136,7 @@ Contrato y tokens: [`docs/desktop/native-ui.md`](../docs/desktop/native-ui.md).
   subsecuencia proyectos, tareas, planes, runs, skills, MCP, secretos,
   Telegram, permisos del proyecto y automatizaciones. Ejecuta acciones:
   Nuevo proyecto, Nueva tarea, Nuevo plan, Abrir asistente/Secretos/Skills/
-  MCP/Telegram/Ajustes, Inicio, Actualizar, Ejecutar plan, Alertas y
+  MCP/Telegram/Logs/Ajustes, Inicio, Actualizar, Ejecutar plan, Alertas y
   permisos del proyecto. Los skills/MCP se cargan al abrir la paleta y
   aparecen cuando responde la API. Flechas, Enter y Escape.
 - **Ajustes** (sidebar y bandeja): URL y usuario de
@@ -309,15 +323,15 @@ bash desktop/scripts/package.sh --linux    # solo Linux
 powershell -ExecutionPolicy Bypass -File desktop\scripts\package.ps1
 ```
 
-Artefactos (versión 0.2.1). El release publica la suite firmada y los portables;
+Artefactos (versión 0.3.0). El release publica la suite firmada y los portables;
 los `.deb`/`.rpm`/NSIS se pueden generar localmente pero ya no se publican: el
 único canal es el instalador de suite y el updater. Windows usa
 `scripts/install.ps1` (desktop + daemon + tarea), no un gestor de paquetes:
 
-- `nexus-desktop-0.2.1-windows-amd64-portable.zip`: carpeta
+- `nexus-desktop-0.3.0-windows-amd64-portable.zip`: carpeta
   `Nexus Desktop/` con `Nexus Desktop.exe`, `nexusd.exe`, icono, README y
   LICENSE. Sin instalar, sin admin; desinstalar es borrar la carpeta.
-- `nexus-desktop-setup-0.2.1-amd64.exe`: instalador NSIS que genera MyGo.
+- `nexus-desktop-setup-0.3.0-amd64.exe`: instalador NSIS que genera MyGo.
   Por usuario en `%LOCALAPPDATA%\Programs\Nexus Desktop`, sin admin, con
   acceso directo en el menú Inicio (y de escritorio opcional al final),
   entrada en Configuración > Aplicaciones, registro de `nexus://` y
@@ -326,14 +340,14 @@ los `.deb`/`.rpm`/NSIS se pueden generar localmente pero ya no se publican: el
   (`%AppData%\nexus-desktop\settings.json`), la password del Credential
   Manager y la config de opencode quedan intactos. Sin firma de código,
   SmartScreen puede avisar la primera vez.
-- `nexus-desktop-0.2.1-linux-amd64-portable.tar.gz`: carpeta
+- `nexus-desktop-0.3.0-linux-amd64-portable.tar.gz`: carpeta
   `nexus-desktop/` con `nexus-desktop`, `nexusd`, icono, `.desktop`,
   README y LICENSE. Desinstalar es borrar la carpeta.
-- `nexus-desktop-0.2.1-linux-amd64.tar.gz`: suite firmada que consumen
+- `nexus-desktop-0.3.0-linux-amd64.tar.gz`: suite firmada que consumen
   `scripts/install.sh` y el updater. El `install.sh` que genera MyGo en
   `desktop/dist/` queda como artefacto local: verifica GTK y no registra el
   servicio `nexusd`, así que no es el instalador de la suite.
-- `nexus-desktop_0.2.1_amd64.deb`, `nexus-desktop-0.2.1-1.x86_64.rpm` y
+- `nexus-desktop_0.3.0_amd64.deb`, `nexus-desktop-0.3.0-1.x86_64.rpm` y
   `PKGBUILD` (+ iconos PNG): paquetes de sistema que genera MyGo
   (`/opt/nexus-desktop`, depende solo de GTK 4; libsecret opcional para
   el keyring). Desinstalar cualquiera de esos paquetes tampoco toca datos.

@@ -273,6 +273,10 @@ func (s *Service) ReplyWithFiles(ctx context.Context, projectID, text string, fi
 	if err != nil {
 		return planner.AssistantMessage{}, planner.AssistantMessage{}, err
 	}
+	user.Attachments, err = s.savePromptAttachments(ctx, user.ID, files)
+	if err != nil {
+		return user, planner.AssistantMessage{}, err
+	}
 
 	sessionID, err := s.ensureSession(ctx, project)
 	if err != nil {
@@ -1540,6 +1544,10 @@ func (s *Service) GlobalReplyWithFiles(ctx context.Context, text string, files [
 	if err != nil {
 		return user, planner.AssistantMessage{}, err
 	}
+	user.Attachments, err = s.savePromptAttachments(ctx, user.ID, files)
+	if err != nil {
+		return user, planner.AssistantMessage{}, err
+	}
 	reply, err := s.globalTurn(ctx, text, files, nil)
 	return user, reply, err
 }
@@ -1561,6 +1569,11 @@ func (s *Service) StartGlobalReply(ctx context.Context, text string, files []ope
 		return planner.AssistantMessage{}, GlobalJob{}, err
 	}
 	user, err := s.store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "user", Content: text})
+	if err != nil {
+		s.endTurn()
+		return user, GlobalJob{}, err
+	}
+	user.Attachments, err = s.savePromptAttachments(ctx, user.ID, files)
 	if err != nil {
 		s.endTurn()
 		return user, GlobalJob{}, err

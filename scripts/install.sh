@@ -241,6 +241,7 @@ backup_data() {
   for f in nexus.db master.key nexusd.env; do
     [[ -f "$DATA_DIR/$f" ]] && cp -a "$DATA_DIR/$f" "$backup/$f"
   done
+  [[ -d "$DATA_DIR/attachments" ]] && cp -a "$DATA_DIR/attachments" "$backup/attachments"
   info "backup de datos en $backup"
 }
 

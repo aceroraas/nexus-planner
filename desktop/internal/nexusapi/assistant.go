@@ -12,12 +12,13 @@ import (
 // AssistantMessage mirrors one global assistant chat entry. Actions is the
 // daemon's JSON-encoded action list, kept as text exactly as served.
 type AssistantMessage struct {
-	ID        string    `json:"id"`
-	ProjectID string    `json:"project_id"`
-	Role      string    `json:"role"` // "user" | "assistant"
-	Content   string    `json:"content"`
-	Actions   string    `json:"actions"`
-	CreatedAt time.Time `json:"created_at"`
+	ID          string       `json:"id"`
+	ProjectID   string       `json:"project_id"`
+	Role        string       `json:"role"` // "user" | "assistant"
+	Content     string       `json:"content"`
+	Actions     string       `json:"actions"`
+	Attachments []Attachment `json:"attachments,omitempty"`
+	CreatedAt   time.Time    `json:"created_at"`
 }
 
 // AssistantAction is one entry of AssistantMessage.Actions once decoded.
@@ -88,14 +89,27 @@ func (c *Client) GlobalAssistantMessages(ctx context.Context) ([]AssistantMessag
 	return out.Data, nil
 }
 
+// PromptFile is one image attached to an assistant turn.
+type PromptFile struct {
+	URI  string `json:"uri"`
+	Name string `json:"name,omitempty"`
+}
+
 // SendGlobalAssistant posts one message and returns the stored user message
 // plus the background job that will produce the reply. The reply itself
 // arrives later in the history; poll GlobalAssistantJob meanwhile. A 409
 // means a turn is already running.
 func (c *Client) SendGlobalAssistant(ctx context.Context, text string) (AssistantMessage, AssistantJob, error) {
+	return c.SendGlobalAssistantWithFiles(ctx, text, nil)
+}
+
+func (c *Client) SendGlobalAssistantWithFiles(ctx context.Context, text string, files []PromptFile) (AssistantMessage, AssistantJob, error) {
+	if files == nil {
+		files = []PromptFile{}
+	}
 	body := map[string]any{
 		"text":  text,
-		"files": []any{},
+		"files": files,
 		"context": map[string]string{
 			"route": "/assistant",
 			"title": "Asistente (desktop)",

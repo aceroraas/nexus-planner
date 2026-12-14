@@ -82,6 +82,15 @@ func main() {
 			return !win.IsDestroyed() && win.IsVisible() && win.IsFocused()
 		})
 		a.SetShowMainWindow(show)
+		if err := mygo.GlobalShortcut.RegisterWith("CmdOrCtrl+Shift+Space", mygo.GlobalShortcutOptions{
+			ID:          "assistant",
+			Description: "Abrir el asistente de Nexus",
+		}, func() {
+			show()
+			a.OpenAssistantFromShortcut()
+		}); err != nil {
+			log.Printf("nexus-desktop: atajo global: %v", err)
+		}
 		if err := a.InstallTray(show, mygo.App.Quit); err != nil {
 			log.Printf("nexus-desktop: %v (sigo sin bandeja)", err)
 		}

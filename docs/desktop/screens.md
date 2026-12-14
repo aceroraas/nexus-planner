@@ -172,6 +172,8 @@ prioridad (P2).
 - Plan asociado.
 - Instrucción directa, directorio, modelo, esfuerzo.
 - Secretos y skills.
+- Imágenes adjuntas: hasta 6, 8 MB, `image/*`; se guardan en el núcleo y el
+  runner las pasa a cada paso. **Implementado en `v0.3.0`.**
 - Guardar/Cancelar.
 
 **Nativo:**
@@ -336,8 +338,9 @@ prioridad (P2).
 - Tarjetas de acciones con “Abrir” / “Ir a decidir”.
 - Permisos del asistente global en el chat.
 - Notificación nativa cuando termina si la ventana no está activa.
-- Atajo global para abrir el asistente (P1).
-- Voz/audio del sistema (P2).
+- Atajo global para abrir el asistente. **Implementado en `v0.3.0`.**
+- Imágenes adjuntas con preview, límite de tamaño y capacidad `image` del
+  modelo. **Implementado.**
 
 **Prioridad:** P0.
 
@@ -709,8 +712,8 @@ Cerrar a bandeja no existe todavía (cerrar la ventana sale de la app).
 - Buscar proyectos, planes, tareas, runs, skills, MCP, secretos, Telegram,
   permisos del proyecto y automatizaciones.
 - Acciones: nuevo proyecto, nueva tarea, nuevo plan, ejecutar plan, abrir
-  asistente, secretos, skills, MCP, Telegram, ajustes, alertas/permisos del
-  proyecto y automatizaciones.
+  asistente, secretos, skills, MCP, Telegram, logs, ajustes, alertas/permisos
+  del proyecto y automatizaciones.
 - Resultados con tipo y path.
 
 **Prioridad:** P2.
@@ -738,21 +741,22 @@ brief sin ejecutar runs automáticamente.
 
 ---
 
-## 26. Terminal / logs de opencode
+## 26. Logs
 
-**Ruta actual:** logs solo en el daemon; el run muestra sesión.
+**Ruta actual:** `/logs` (sidebar **Logs**). Sin terminal.
 
-**Para qué:** diagnosticar opencode y el daemon.
+**Para qué:** diagnosticar `nexusd` y opencode sin buscar archivos.
 
 **Nativo:**
 
-- Panel de logs con filtros.
-- Seguir en vivo.
-- Abrir carpeta de logs.
-- Copiar diagnóstico.
-- Terminal integrada (plugin Terminal de Mygo) para opencode, P2.
+- Últimas 250 líneas del archivo `nexusd.log` o de
+  `journalctl --user -u nexusd`.
+- Incluye stdout/stderr de opencode cuando lo arranca el daemon.
+- Copiar con secretos enmascarados.
+- Refrescar. Si el daemon/opencode es externo, se indica la fuente.
+- Sin terminal integrada: opencode ya tiene la suya.
 
-**Prioridad:** P2.
+**Prioridad:** implementado en `v0.3.0`.
 
 ---
 

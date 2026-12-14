@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -78,6 +79,7 @@ func New(d Deps) *Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/version", s.version)
+	mux.HandleFunc("GET /api/attachments/{id}", s.getAttachment)
 	mux.HandleFunc("POST /api/system/shutdown", s.shutdown)
 	mux.HandleFunc("GET /api/opencode/status", s.opencodeStatus)
 	mux.HandleFunc("GET /api/opencode/projects", s.opencodeProjects)
@@ -196,6 +198,86 @@ func (s *Server) version(w http.ResponseWriter, _ *http.Request) {
 
 // shutdown stops the daemon gracefully: the suite updater calls it before
 // replacing the app directory, then starts the new version.
+func (s *Server) getAttachment(w http.ResponseWriter, r *http.Request) {
+	meta, path, err := s.store.Attachment(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Content-Type", meta.MIME)
+	safeName := strings.NewReplacer("\r", "", "\n", "", `"`, "").Replace(meta.Name)
+	w.Header().Set("Content-Disposition", `inline; filename="`+safeName+`"`)
+	http.ServeContent(w, r, meta.Name, meta.CreatedAt, f)
+}
+
+func attachmentIDs(items []planner.Attachment) []string {
+	ids := make([]string, 0, len(items))
+	for _, a := range items {
+		if a.ID != "" {
+			ids = append(ids, a.ID)
+		}
+	}
+	return ids
+}
+
+func decodeImageDataURL(uri string) (string, []byte, error) {
+	if !strings.HasPrefix(uri, "data:") {
+		return "", nil, errors.New("la imagen debe ser un data URL")
+	}
+	rest := strings.TrimPrefix(uri, "data:")
+	parts := strings.SplitN(rest, ",", 2)
+	if len(parts) != 2 {
+		return "", nil, errors.New("data URL inválido")
+	}
+	header := parts[0]
+	payload := parts[1]
+	mime := strings.TrimSuffix(header, ";base64")
+	if !strings.HasSuffix(header, ";base64") {
+		return "", nil, errors.New("la imagen debe estar en base64")
+	}
+	data, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil {
+		return "", nil, errors.New("base64 inválido en la imagen")
+	}
+	return mime, data, nil
+}
+
+func (s *Server) resolveAttachments(ctx context.Context, input []planner.Attachment) ([]planner.Attachment, error) {
+	if len(input) > planner.MaxTaskAttachments() {
+		return nil, fmt.Errorf("una tarea puede tener hasta %d imágenes", planner.MaxTaskAttachments())
+	}
+	out := make([]planner.Attachment, 0, len(input))
+	for _, a := range input {
+		if a.ID != "" {
+			meta, _, err := s.store.Attachment(ctx, a.ID)
+			if err != nil {
+				return nil, fmt.Errorf("adjunto no encontrado")
+			}
+			out = append(out, meta)
+			continue
+		}
+		mime, data, err := decodeImageDataURL(a.Data)
+		if err != nil {
+			return nil, err
+		}
+		if err := planner.ValidateImageAttachment(a.Name, mime, data); err != nil {
+			return nil, err
+		}
+		meta, err := s.store.SaveAttachment(ctx, a.Name, mime, data)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, meta)
+	}
+	return out, nil
+}
+
 func (s *Server) shutdown(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	if s.quit != nil {
@@ -1283,11 +1365,23 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	if t.Status == "" {
 		t.Status = planner.TaskInbox
 	}
+	attachments, err := s.resolveAttachments(r.Context(), t.Attachments)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error(), "")
+		return
+	}
+	t.Attachments = attachments
 	out, err := s.store.CreateTask(r.Context(), t)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
+	ids := attachmentIDs(attachments)
+	if err := s.store.ReplaceTaskAttachments(r.Context(), out.ID, ids); err != nil {
+		s.fail(w, err)
+		return
+	}
+	out.Attachments = attachments
 	writeJSON(w, http.StatusCreated, out)
 }
 
@@ -1298,20 +1392,21 @@ func (s *Server) updateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Title         *string    `json:"title"`
-		Description   *string    `json:"description"`
-		Status        *string    `json:"status"`
-		Priority      *int       `json:"priority"`
-		DueAt         *time.Time `json:"due_at"`
-		PlanID        *string    `json:"plan_id"`
-		RepeatSeconds *int       `json:"repeat_seconds"`
-		Mode          *string    `json:"mode"`
-		DirectPrompt  *string    `json:"direct_prompt"`
-		Directory     *string    `json:"directory"`
-		Model         *string    `json:"model"`
-		Effort        *string    `json:"effort"`
-		Skills        *[]string  `json:"skills"`
-		Secrets       *[]string  `json:"secrets"`
+		Title         *string               `json:"title"`
+		Description   *string               `json:"description"`
+		Status        *string               `json:"status"`
+		Priority      *int                  `json:"priority"`
+		DueAt         *time.Time            `json:"due_at"`
+		PlanID        *string               `json:"plan_id"`
+		RepeatSeconds *int                  `json:"repeat_seconds"`
+		Mode          *string               `json:"mode"`
+		DirectPrompt  *string               `json:"direct_prompt"`
+		Directory     *string               `json:"directory"`
+		Model         *string               `json:"model"`
+		Effort        *string               `json:"effort"`
+		Skills        *[]string             `json:"skills"`
+		Secrets       *[]string             `json:"secrets"`
+		Attachments   *[]planner.Attachment `json:"attachments"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -1362,10 +1457,27 @@ func (s *Server) updateTask(w http.ResponseWriter, r *http.Request) {
 	if in.Secrets != nil {
 		t.Secrets = *in.Secrets
 	}
+	if in.Attachments != nil {
+		attachments, aerr := s.resolveAttachments(r.Context(), *in.Attachments)
+		if aerr != nil {
+			writeError(w, http.StatusBadRequest, aerr.Error(), "")
+			return
+		}
+		t.Attachments = attachments
+	}
 	out, err := s.store.UpdateTask(r.Context(), t)
 	if err != nil {
 		s.fail(w, err)
 		return
+	}
+	if in.Attachments != nil {
+		if err := s.store.ReplaceTaskAttachments(r.Context(), out.ID, attachmentIDs(t.Attachments)); err != nil {
+			s.fail(w, err)
+			return
+		}
+		out.Attachments = t.Attachments
+	} else if byTask, aerr := s.store.TaskAttachments(r.Context(), []string{out.ID}); aerr == nil {
+		out.Attachments = byTask[out.ID]
 	}
 	writeJSON(w, http.StatusOK, out)
 }

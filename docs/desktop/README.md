@@ -14,11 +14,12 @@
   automatizaciones de opencode, disparadores de Nexus y permisos
   guardados por proyecto, sobre la API HTTP, con tests sin ventana.
   P2 implementado en el cliente: command palette, mini ventana de run y
-  vigilancia opt-in de carpetas. P3 publicado en `v0.1.1`; P4 (suite única y updater firmado) en
-  `v0.2.0`, ampliado en `v0.2.1` con el instalador Windows de suite. Contrato en [UI nativa](native-ui.md):
-  un solo perfil, versión única y actualizaciones firmadas. Pendiente:
-  verificación manual del instalador Windows de suite en Windows real y de la
-  ventana en Linux.
+  vigilancia opt-in de carpetas. P3 publicado en `v0.1.1`; P4 (suite única y
+  updater firmado) en `v0.2.0`, ampliado en `v0.2.1` con el instalador Windows
+  de suite; P5 (atajo global, logs e imágenes) en `v0.3.0`. Contrato en
+  [UI nativa](native-ui.md): un solo perfil, versión única y actualizaciones
+  firmadas. Pendiente: verificación manual del instalador Windows de suite en
+  Windows real y de la ventana en Linux.
 - **Decisión:** extender Nexus con un cliente de escritorio nativo, local.
 - **Núcleo:** `nexusd`, SQLite, runner, asistente y API quedan como están.
 - **Cliente:** app Mygo nativa para Windows primero; Linux y macOS después.
@@ -136,11 +137,12 @@ Ver [arquitectura](architecture.md).
   cliente.**
 - Command palette (Ctrl+K) sobre proyectos, tareas, planes, runs, skills,
   MCP, secretos, Telegram, permisos y automatizaciones, con acciones de
-  navegación y ejecución. **Implementado en el cliente.**
-- Atajo global del sistema para abrir el asistente.
-- Terminal/logs de opencode.
-- Audio del sistema para el asistente.
-- Auto-update firmado con deltas.
+  navegación y ejecución, incluido **Logs**. **Implementado en el cliente.**
+- Atajo global del sistema para abrir el asistente. **Implementado en
+  `v0.3.0`.**
+- Logs de `nexusd`/opencode en el desktop, sin terminal. **Implementado en
+  `v0.3.0`.**
+- Auto-update firmado con deltas. **Implementado en `v0.2.0`.**
 
 ### P4 — suite única y actualizaciones
 
@@ -155,6 +157,19 @@ Ver [arquitectura](architecture.md).
 - Los datos quedan fuera de la versión: `~/.nexus-planner/data` y
   `~/.config/nexus-desktop` (Linux); `%LOCALAPPDATA%\NexusPlanner\data` y
   `%AppData%\nexus-desktop` (Windows).
+
+### P5 — atajo, logs e imágenes
+
+- Atajo global `Ctrl+Shift+Space` (`Cmd+Shift+Space` en macOS) que trae la
+  ventana y abre el asistente desde cualquier app. En Wayland lo bindea el
+  desktop vía XDG portal; requiere la suite instalada. **Implementado.**
+- Pantalla **Logs** en el desktop: archivo `nexusd.log` o
+  `journalctl --user -u nexusd`, con copia y redacción de secretos. Incluye la
+  salida de opencode cuando lo arranca el daemon. Sin terminal. **Implementado.**
+- Imágenes en el asistente global y en tareas, guardadas en el núcleo
+  (`data/attachments`, metadata en SQLite). El runner las pasa a cada paso como
+  `PromptFile`; web y desktop comparten el API y muestran los adjuntos.
+  **Implementado.** Límites: 6 imágenes, 8 MB cada una, solo `image/*`.
 
 ### P3 — identidad visual
 

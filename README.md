@@ -42,6 +42,14 @@ muestra.
 - Avisos de avance y permisos tool-level por Telegram con botones.
 - Asistente global (sin proyecto): conoce todos los proyectos, avisa de cuál habla y exige `project_id` en acciones.
 - Botón flotante global del asistente en todas las pantallas, con el mismo hilo que `/assistant` y contexto de la página actual (ruta, proyecto, plan o run).
+- Imágenes adjuntas en el asistente y en las tareas, gateadas por la capacidad
+  `image` del modelo cuando se conoce. Se guardan en el núcleo y se envían a
+  opencode como archivos; web y desktop comparten el mismo API.
+- Atajo global del desktop (`Ctrl+Shift+Space`; `Cmd+Shift+Space` en macOS) que
+  trae la ventana y abre el asistente desde cualquier app. No funciona en web.
+- Panel **Logs** en el desktop: últimas líneas de `nexusd`/opencode desde el
+  archivo del daemon o `journalctl`, con copia y redacción de secretos. Sin
+  terminal integrada.
 - Bot de Telegram global, uno o varios, contra el mismo asistente.
 - Análisis por run bajo demanda + chat con el asistente para mejorar el plan.
 - Panel de opencode con versión, última release, changelog, actualización, UI, CLI y pairing.
@@ -66,7 +74,8 @@ mismo binario: no necesita Node en runtime.
 - Proyectos con brief y análisis local de la carpeta.
 - Tareas, planes por pasos y runs con track, sesión en vivo y métricas.
 - Secretos, skills, MCP, Telegram, automatizaciones, disparadores y permisos.
-- Asistente global con contexto de la página y botón flotante.
+- Asistente global con contexto de la página, botón flotante e imágenes
+  adjuntas (hasta 6, 8 MB) en tareas y chat.
 
 ![Run de Nexus Planner con track de pasos, métricas y sesión de opencode](docs/screenshots/web-run.png)
 
@@ -83,7 +92,7 @@ esfuerzo, skills y criterio de aceptación.
 
 ## Instalación
 
-El release actual es **`v0.2.1`**: una sola suite con daemon, UI web y desktop.
+El release actual es **`v0.3.0`**: una sola suite con daemon, UI web y desktop.
 La web es la interfaz oficial y siempre la sirve `nexusd`; el desktop es la
 entrada nativa cuando hay sesión gráfica. Linux x86_64 y Windows x64.
 
@@ -148,7 +157,7 @@ La suite publica:
 
 No se publican paquetes `.deb`/`.rpm` ni un perfil de daemon separado: la suite
 es el único perfil y el updater reemplaza daemon + web + desktop juntos, sin
-gestor de paquetes. Ver [`docs/releases/v0.2.1.md`](docs/releases/v0.2.1.md) y
+gestor de paquetes. Ver [`docs/releases/v0.3.0.md`](docs/releases/v0.3.0.md) y
 [`desktop/README.md`](desktop/README.md).
 
 ### Build manual
@@ -298,9 +307,9 @@ Funcionando y verificado: proyecto → plan → run real con modelo/effort, skil
 aprobación, sesión en vivo, asistente y Telegram.
 
 Pendiente: triggers cron/polling/API/evento, verificación manual del instalador
-Windows de suite (`v0.2.1`), Dokploy, Gmail/WhatsApp y prueba de audio real. El puente de permisos
-tool-level, MCP global, alertas por proyecto y triggers intervalo/webhook ya
-están implementados.
+Windows de suite (`v0.3.0`), Dokploy y Gmail/WhatsApp. El puente de permisos
+tool-level, MCP global, alertas por proyecto, triggers intervalo/webhook,
+atajo global, logs e imágenes ya están implementados.
 
 Documentación completa: [`docs/como-arrancar.md`](docs/como-arrancar.md).
 

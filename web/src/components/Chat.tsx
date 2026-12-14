@@ -4,6 +4,7 @@ import { ArrowRight, Sparkle, User } from '@phosphor-icons/react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { AssistantActionResult, AssistantMessage } from '../types'
+import { attachmentURL } from '../api'
 
 export const ChatMessage = memo(function ChatMessage({ message, compact = false }: { message: AssistantMessage; compact?: boolean }) {
   const actions = parseActions(message.actions)
@@ -12,6 +13,19 @@ export const ChatMessage = memo(function ChatMessage({ message, compact = false 
     <div className={`chat-msg ${isUser ? 'user' : 'assistant'}`}>
       <span className="chat-avatar">{isUser ? <User size={14} /> : <Sparkle size={14} />}</span>
       <div className="chat-content">
+        {message.attachments && message.attachments.length > 0 && (
+          <div className="chat-attachments">
+            {message.attachments.map((a, index) => (
+              a.mime.startsWith('image/') ? (
+                <a key={index} href={a.data || attachmentURL(a.id ?? '')} target="_blank" rel="noreferrer">
+                  <img src={a.data || attachmentURL(a.id ?? '')} alt={a.name} loading="lazy" />
+                </a>
+              ) : (
+                <span key={index} className="attachment-chip">{a.name}</span>
+              )
+            ))}
+          </div>
+        )}
         <div className="chat-bubble markdown">
           <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown>
         </div>

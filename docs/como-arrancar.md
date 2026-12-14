@@ -35,7 +35,7 @@ compilar desde el código fuente:
 
 ## 2. Instalación
 
-El release actual es **`v0.2.1`**: una suite única con daemon, UI web y desktop.
+El release actual es **`v0.3.0`**: una suite única con daemon, UI web y desktop.
 La web es la interfaz oficial y funciona sin gráficos; el desktop es la entrada
 nativa cuando hay sesión gráfica. Una sola versión y un solo update.
 
@@ -84,8 +84,8 @@ bash scripts/install.sh
 El instalador de suite usa el release; para probar un build local:
 
 ```bash
-bash desktop/scripts/package.sh --all --version 0.2.1
-NEXUS_SUITE_ARCHIVE=desktop/build/linux-amd64/nexus-desktop-0.2.1-linux-amd64.tar.gz \
+bash desktop/scripts/package.sh --all --version 0.3.0
+NEXUS_SUITE_ARCHIVE=desktop/build/linux-amd64/nexus-desktop-0.3.0-linux-amd64.tar.gz \
   bash scripts/install.sh --no-service
 ```
 
@@ -374,8 +374,10 @@ Puede:
   nombres), disparadores, permisos y alertas; para el código usa las tools de
   opencode en la ruta del proyecto
 
-Los secretos y los tokens de Telegram no se crean ni se muestran por chat: el
-alta y el valor son humanos en la UI.
+El asistente acepta **imágenes adjuntas** (hasta 6, 8 MB cada una) en el
+asistente web y en el desktop cuando el modelo elegido declara capacidad
+`image`. Se guardan en `data/attachments` y se envían a opencode. No hay
+micrófono ni voz: se usa el dictado del sistema si hace falta.
 
 Las acciones exigen `project_id`; el asistente avisa sobre qué proyecto habla y
 pregunta si falta contexto.
@@ -583,6 +585,14 @@ editar el plan o pedirle al asistente que lo actualice antes de ejecutar.
   asociadas, incluidas las de intentos anteriores que hayan quedado
   registradas.
 
+### Imágenes en tareas
+
+En **Nueva/Editar tarea** podés adjuntar hasta **6 imágenes** de **8 MB** cada
+una (`image/*`). Se guardan en `data/attachments` y se envían como contexto a
+**cada paso** del plan o a la tarea directa. La web y el desktop comparten el
+mismo API; el modelo del paso debe aceptar imágenes o opencode puede rechazar
+el archivo. No se guardan en git ni en la carpeta del proyecto.
+
 ### Tareas repetitivas y directas
 
 - **Repetir** en una tarea: ejecuta su plan o instrucción cada intervalo.
@@ -616,7 +626,21 @@ En el run:
 
 ## 7. Operación
 
+### Atajo global
+
+`Ctrl+Shift+Space` (`Cmd+Shift+Space` en macOS) trae la ventana al frente y abre
+el asistente desde cualquier app, mientras Nexus está en la bandeja. En Wayland
+lo bindea el desktop vía XDG portal y puede pedir confirmación. La web no puede
+tener atajos globales.
+
 ### Logs
+
+En el desktop: **Logs** en la sidebar. Muestra las últimas 250 líneas del
+archivo `~/.nexus-planner/data/nexusd.log` o de
+`journalctl --user -u nexusd`, incluyendo la salida de opencode cuando lo
+arranca el daemon. Copia con secretos enmascarados. Sin terminal integrada.
+
+Para seguirlos en una terminal del sistema:
 
 ```bash
 journalctl --user -u nexusd -f
@@ -730,7 +754,7 @@ cross-build de Windows y sintaxis de instaladores en cada push o pull request.
 `.github/workflows/release.yml` se dispara con un tag:
 
 ```bash
-git tag v0.2.1
+git tag v0.3.0
 git push origin main --tags
 ```
 
@@ -893,7 +917,6 @@ Y en el navegador: `Ctrl+Shift+R`.
 
 - Triggers: intervalo y webhook. Faltan cron, polling, llamada API y eventos.
 - Apps propias de Nexus: pendientes.
-- Audio real de Telegram: el camino existe, falta probarlo con notas de voz.
 - Automations: requieren opencode 2.5+.
 - Análisis de runs: manual, no automático.
 - Windows: el binario y el instalador están generados y compilan, pero la

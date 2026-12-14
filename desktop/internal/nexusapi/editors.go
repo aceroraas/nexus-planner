@@ -124,21 +124,22 @@ func (c *Client) ProjectSecrets(ctx context.Context, projectID string) ([]Secret
 // absent, so an existing due date cannot be cleared through the API yet. The
 // editor blocks that case instead of pretending it saved.
 type TaskInput struct {
-	ProjectID     string     `json:"project_id,omitempty"`
-	Title         string     `json:"title"`
-	Description   string     `json:"description"`
-	Status        string     `json:"status"`
-	Priority      int        `json:"priority"`
-	DueAt         *time.Time `json:"due_at"`
-	PlanID        string     `json:"plan_id"`
-	RepeatSeconds int        `json:"repeat_seconds"`
-	Mode          string     `json:"mode"` // "plan" | "direct"
-	DirectPrompt  string     `json:"direct_prompt"`
-	Directory     string     `json:"directory"`
-	Model         string     `json:"model"`
-	Effort        string     `json:"effort"`
-	Skills        []string   `json:"skills"`
-	Secrets       []string   `json:"secrets"`
+	ProjectID     string       `json:"project_id,omitempty"`
+	Title         string       `json:"title"`
+	Description   string       `json:"description"`
+	Status        string       `json:"status"`
+	Priority      int          `json:"priority"`
+	DueAt         *time.Time   `json:"due_at"`
+	PlanID        string       `json:"plan_id"`
+	RepeatSeconds int          `json:"repeat_seconds"`
+	Mode          string       `json:"mode"` // "plan" | "direct"
+	DirectPrompt  string       `json:"direct_prompt"`
+	Directory     string       `json:"directory"`
+	Model         string       `json:"model"`
+	Effort        string       `json:"effort"`
+	Skills        []string     `json:"skills"`
+	Secrets       []string     `json:"secrets"`
+	Attachments   []Attachment `json:"attachments"`
 }
 
 func (in TaskInput) normalized() TaskInput {

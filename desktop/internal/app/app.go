@@ -39,6 +39,7 @@ const (
 	screenPlanEditor
 	screenAssistant
 	screenSettings
+	screenLogs
 	screenSecrets // globales, o de proyecto si secretsProjectID != ""
 	screenSkills
 	screenMCP
@@ -76,6 +77,7 @@ type state struct {
 
 	// Asistente global.
 	assistantMessages []nexusapi.AssistantMessage
+	assistantFiles    []nexusapi.Attachment
 	assistantJob      nexusapi.AssistantJob
 	assistantPerms    []nexusapi.PermissionRequest
 	confirmClear      bool
@@ -91,6 +93,11 @@ type state struct {
 	updateErr        string
 	updateInstalling bool
 	updateProgress   int
+
+	// Logs de diagnóstico (nexusd + opencode).
+	logsText   string
+	logsSource string
+	logsErr    string
 
 	// P1 configuración: secretos, skills y MCP. configLoading es propio
 	// (no st.loading) para que buscar/filtrar no desmonte la pantalla y
@@ -220,6 +227,8 @@ type App struct {
 	pickFile func() (string, error)
 	// copyText copies to the system clipboard (webhook URLs); tests replace it.
 	copyText func(string) error
+	// pickImages opens the native image picker; tests replace it.
+	pickImages func() ([]string, error)
 
 	// Ajustes/arranque: persisted non-secret settings, keyring, daemon
 	// manager. settingsMu guards settings/password/source across goroutines;
@@ -356,6 +365,13 @@ func newConfiguredApp(client *nexusapi.Client, store settingsStore, kr keyring, 
 				return "", err
 			}
 			return paths[0], nil
+		},
+		pickImages: func() ([]string, error) {
+			return mygo.Dialog.Open(mygo.OpenDialogOptions{
+				Title:    "Adjuntar imágenes",
+				Filters:  []mygo.FileFilter{{Name: "Imágenes", MIMETypes: []string{"image/*"}}},
+				Multiple: true,
+			})
 		},
 		copyText: func(text string) error {
 			// Concealed: una URL de webhook lleva un token secreto y no
@@ -602,6 +618,8 @@ func (a *App) refresh() {
 		a.openAssistant()
 	case screenSettings:
 		a.refreshSettingsDiag()
+	case screenLogs:
+		a.loadLogs()
 	case screenSecrets:
 		a.loadSecrets()
 	case screenSkills:
@@ -879,6 +897,8 @@ func (a *App) content(st state) {
 		a.assistantView(st)
 	case screenSettings:
 		a.settingsView(st)
+	case screenLogs:
+		a.logsView(st)
 	case screenSecrets:
 		a.secretsView(st)
 	case screenSkills:
@@ -1482,6 +1502,9 @@ func taskMeta(task nexusapi.Task) string {
 	}
 	if task.Effort != "" {
 		parts = append(parts, "effort "+task.Effort)
+	}
+	if len(task.Attachments) > 0 {
+		parts = append(parts, fmt.Sprintf("%d imagen(es)", len(task.Attachments)))
 	}
 	if len(task.Skills) > 0 {
 		parts = append(parts, "skills: "+strings.Join(task.Skills, ", "))
