@@ -1,0 +1,323 @@
+package app
+
+import (
+	"fmt"
+	"strings"
+
+	"nexus/desktop/internal/nexusapi"
+
+	"github.com/egoist/mygo/ui"
+)
+
+// ---- asistente global ----
+
+// openAssistant loads history, job and pending permissions together. Each
+// endpoint may fail on its own (sin opencode los permisos responden vacío,
+// sin daemon todo falla): whatever arrived is shown and the first error is
+// reported in Spanish instead of blanking the screen.
+func (a *App) openAssistant() {
+	a.post(func(st *state) {
+		st.screen, st.loading, st.err, st.notice = screenAssistant, true, "", ""
+		st.confirmClear = false
+	})
+	go func() {
+		ctx, cancel := apiCtx()
+		defer cancel()
+		messages, msgErr := a.client.GlobalAssistantMessages(ctx)
+		job, jobErr := a.client.GlobalAssistantJob(ctx)
+		perms, permErr := a.client.GlobalAssistantPermissions(ctx)
+		a.post(func(st *state) {
+			if st.screen != screenAssistant {
+				return
+			}
+			st.loading = false
+			if msgErr == nil {
+				st.assistantMessages = messages
+			}
+			if jobErr == nil {
+				st.assistantJob = job
+			}
+			if permErr == nil {
+				st.assistantPerms = perms
+			}
+			switch {
+			case msgErr != nil && jobErr != nil:
+				st.connected = false
+				st.err = "No pude cargar el asistente: " + msgErr.Error()
+			case msgErr != nil:
+				st.err = "No pude cargar el historial: " + msgErr.Error()
+			case jobErr != nil:
+				st.err = "No pude leer el estado del asistente: " + jobErr.Error()
+			case permErr != nil:
+				st.err = "No pude leer los permisos pendientes: " + permErr.Error()
+			default:
+				st.connected, st.err = true, ""
+			}
+		})
+	}()
+}
+
+// refreshAssistant is the prudent poll while the screen is visible: job and
+// permissions every tick, history only while a turn runs or just finished
+// (when the reply lands). It never overwrites an action error with silence
+// and keeps the last good state on transient failures.
+func (a *App) refreshAssistant() {
+	st := a.snapshot()
+	if st.screen != screenAssistant || st.busy || st.loading {
+		return
+	}
+	wasRunning := st.assistantJob.Running()
+	ctx, cancel := apiCtx()
+	defer cancel()
+	job, jobErr := a.client.GlobalAssistantJob(ctx)
+	perms, permErr := a.client.GlobalAssistantPermissions(ctx)
+	var messages []nexusapi.AssistantMessage
+	var msgErr error
+	if wasRunning || (jobErr == nil && job.Running()) {
+		messages, msgErr = a.client.GlobalAssistantMessages(ctx)
+	}
+	a.post(func(st *state) {
+		if st.screen != screenAssistant {
+			return
+		}
+		if jobErr == nil {
+			st.assistantJob = job
+			st.connected = true
+		}
+		if permErr == nil {
+			st.assistantPerms = perms
+		}
+		if messages != nil && msgErr == nil {
+			st.assistantMessages = messages
+		}
+	})
+}
+
+func (a *App) sendAssistant() {
+	text := strings.TrimSpace(a.assistantDraft.Peek())
+	st := a.snapshot()
+	if text == "" {
+		a.post(func(st *state) { st.err = "Escribí un mensaje antes de enviar." })
+		return
+	}
+	if st.busy || st.assistantJob.Running() {
+		return
+	}
+	a.post(func(st *state) {
+		st.busy, st.err, st.notice = true, "", ""
+		a.assistantDraft.Set("")
+	})
+	go func() {
+		ctx, cancel := apiCtx()
+		defer cancel()
+		user, job, err := a.client.SendGlobalAssistant(ctx, text)
+		a.post(func(st *state) {
+			st.busy = false
+			if err != nil {
+				// Give the text back so nothing typed is lost.
+				a.assistantDraft.Set(text)
+				st.err = "No pude enviar el mensaje: " + err.Error()
+				return
+			}
+			st.connected = true
+			st.assistantMessages = append(st.assistantMessages, user)
+			st.assistantJob = job
+			st.notice = "Mensaje enviado. El asistente está respondiendo…"
+		})
+	}()
+}
+
+func (a *App) replyAssistantPermission(requestID, decision string) {
+	if a.snapshot().busy {
+		return
+	}
+	a.post(func(st *state) { st.busy, st.err, st.notice = true, "", "" })
+	go func() {
+		ctx, cancel := apiCtx()
+		defer cancel()
+		err := a.client.ReplyGlobalAssistantPermission(ctx, requestID, decision)
+		var perms []nexusapi.PermissionRequest
+		var permErr error
+		if err == nil {
+			perms, permErr = a.client.GlobalAssistantPermissions(ctx)
+		}
+		a.post(func(st *state) {
+			st.busy = false
+			if err != nil {
+				st.err = "No pude responder el permiso: " + err.Error()
+				return
+			}
+			if permErr == nil {
+				st.assistantPerms = perms
+			} else {
+				kept := st.assistantPerms[:0]
+				for _, perm := range st.assistantPerms {
+					if perm.ID != requestID {
+						kept = append(kept, perm)
+					}
+				}
+				st.assistantPerms = kept
+			}
+			switch decision {
+			case nexusapi.PermissionAlways:
+				st.notice = "Permiso concedido siempre."
+			case nexusapi.PermissionReject:
+				st.notice = "Permiso rechazado."
+			default:
+				st.notice = "Permiso concedido una vez."
+			}
+		})
+	}()
+}
+
+func (a *App) clearAssistant() {
+	st := a.snapshot()
+	if st.busy || st.assistantJob.Running() {
+		return
+	}
+	a.post(func(st *state) { st.busy, st.err, st.notice, st.confirmClear = true, "", "", false })
+	go func() {
+		ctx, cancel := apiCtx()
+		defer cancel()
+		err := a.client.ClearGlobalAssistant(ctx)
+		a.post(func(st *state) {
+			st.busy = false
+			if err != nil {
+				st.err = "No pude limpiar el historial: " + err.Error()
+				return
+			}
+			st.assistantMessages = nil
+			st.assistantJob = nexusapi.AssistantJob{Status: "idle"}
+			st.notice = "Historial limpio. El asistente empieza de cero."
+		})
+	}()
+}
+
+func assistantJobLine(job nexusapi.AssistantJob) string {
+	switch job.Status {
+	case "running":
+		return "El asistente está respondiendo…"
+	case "completed":
+		return "Último turno completado."
+	case "failed":
+		if job.Error != "" {
+			return "El último turno falló: " + truncate(job.Error, 200)
+		}
+		return "El último turno falló."
+	default:
+		return "Asistente listo."
+	}
+}
+
+func (a *App) assistantView(st state) {
+	ui.Column().Style(section).Children(func() {
+		ui.Row().Style(rowGap).Children(func() {
+			ui.Button("← Inicio").OnClick(func() { a.loadHome() })
+			ui.Text("Asistente global").Style(head)
+			ui.Spacer()
+			if len(st.assistantMessages) > 0 && !st.confirmClear {
+				ui.Button("Limpiar historial").
+					Disabled(st.busy || st.assistantJob.Running()).
+					OnClick(func() { a.post(func(st *state) { st.confirmClear = true }) })
+			}
+		})
+		ui.Text("Conversá con Nexus: planes, tareas, skills y dudas de opencode. La respuesta llega en segundo plano; si salís de esta pantalla, te aviso con una notificación.").Style(muted)
+
+		if !st.connected {
+			ui.Text("Sin conexión con nexusd. Verificá que el daemon esté corriendo y tocá Reintentar.").Style(body)
+		}
+		ui.Text(assistantJobLine(st.assistantJob)).Style(body)
+
+		if st.confirmClear {
+			ui.Column().Style(card).Children(func() {
+				ui.Text("¿Limpiar todo el historial del asistente? También se reinicia su contexto de opencode.").Style(body)
+				ui.Row().Style(rowGap).Children(func() {
+					ui.PrimaryButton("Sí, limpiar historial").Disabled(st.busy).
+						OnClick(func() { a.clearAssistant() })
+					ui.Button("Cancelar").Disabled(st.busy).
+						OnClick(func() { a.post(func(st *state) { st.confirmClear = false }) })
+				})
+			})
+		}
+
+		for _, perm := range st.assistantPerms {
+			perm := perm
+			ui.Column().Style(card).Children(func() {
+				ui.Text("Permiso pendiente").Style(head)
+				ui.Text(permissionLine(perm)).Style(body)
+				ui.Row().Style(rowGap).Children(func() {
+					ui.PrimaryButton("Permitir una vez").Disabled(st.busy).
+						OnClick(func() { a.replyAssistantPermission(perm.ID, nexusapi.PermissionOnce) })
+					ui.Button("Permitir siempre").Disabled(st.busy).
+						OnClick(func() { a.replyAssistantPermission(perm.ID, nexusapi.PermissionAlways) })
+					ui.Button("Rechazar").Disabled(st.busy).
+						OnClick(func() { a.replyAssistantPermission(perm.ID, nexusapi.PermissionReject) })
+				})
+			})
+		}
+
+		if len(st.assistantMessages) == 0 {
+			ui.Text("Todavía no hay mensajes. Pedile que arme un plan, revise un proyecto o explique un error.").Style(body)
+		}
+		for _, msg := range st.assistantMessages {
+			msg := msg
+			ui.Column().Style(card).Children(func() {
+				who := "Asistente"
+				if msg.Role == "user" {
+					who = "Vos"
+				}
+				label := who
+				if !msg.CreatedAt.IsZero() {
+					label += " · " + msg.CreatedAt.Local().Format("2006-01-02 15:04")
+				}
+				ui.Text(label).Style(small)
+				ui.Text(truncate(msg.Content, 4000)).Style(body)
+				for _, act := range msg.DecodedActions() {
+					if act.Detail != "" {
+						mark := "✓"
+						if !act.OK {
+							mark = "✗"
+						}
+						ui.Text(fmt.Sprintf("%s %s", mark, truncate(act.Detail, 300))).Style(small)
+					}
+				}
+			})
+		}
+		if st.assistantJob.Running() {
+			ui.Text("Respondiendo… esta pantalla se actualiza sola.").Style(muted)
+		}
+
+		ui.Text("Tu mensaje").Style(head)
+		ui.TextArea(a.assistantDraft).Placeholder("Ej.: armá un plan para cerrar el P0 del desktop")
+		ui.Row().Style(rowGap).Children(func() {
+			label := "Enviar mensaje"
+			if st.assistantJob.Running() {
+				label = "Respondiendo…"
+			} else if st.busy {
+				label = "Enviando…"
+			}
+			ui.PrimaryButton(label).
+				Disabled(st.busy || st.assistantJob.Running() || !st.connected).
+				OnClick(func() { a.sendAssistant() })
+			ui.Button("Actualizar chat").Disabled(st.busy || st.loading).
+				OnClick(func() { a.openAssistant() })
+		})
+	})
+}
+
+func permissionLine(perm nexusapi.PermissionRequest) string {
+	parts := []string{}
+	if perm.Action != "" {
+		parts = append(parts, "Acción: "+perm.Action)
+	}
+	if len(perm.Resources) > 0 {
+		parts = append(parts, "Recursos: "+strings.Join(perm.Resources, ", "))
+	}
+	if perm.Message != "" {
+		parts = append(parts, truncate(perm.Message, 300))
+	}
+	if len(parts) == 0 {
+		return "El asistente pide un permiso de opencode."
+	}
+	return strings.Join(parts, " · ")
+}

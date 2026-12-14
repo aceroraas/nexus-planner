@@ -7,7 +7,8 @@ no importa ni duplica el núcleo. El plan completo está en
 ## Estado
 
 P0 en curso: Inicio + Proyecto + Plan + Run (lectura y control), Nuevo
-proyecto con folder picker nativo y editores de tarea y plan.
+proyecto con folder picker nativo, editores de tarea y plan, asistente
+global, bandeja y notificaciones.
 
 - **Inicio:** estado de conexión con `nexusd` y de opencode, lista de
   proyectos seleccionable. Sin conexión se ve claro, con reintento, y la app
@@ -47,12 +48,40 @@ proyecto con folder picker nativo y editores de tarea y plan.
 - Sin opencode, el catálogo de modelos/skills responde 503: el editor lo
   avisa y deja escribir modelo/effort y agregar skills/secretos por
   nombre. Guardar no depende del catálogo.
+- **Asistente global** (botón en Inicio): historial, enviar mensaje con
+  el job en segundo plano, estado del turno, permisos pendientes con
+  Permitir una vez / Permitir siempre / Rechazar, y limpiar historial
+  con confirmación. La pantalla se refresca sola mientras el turno
+  corre; sin conexión se ve claro y el texto no se pierde si el envío
+  falla. Todavía sin adjuntos, modelo/effort ni Markdown renderizado:
+  el contenido va como texto y las acciones del asistente se listan.
+- **Bandeja** (Mygo `NewTray`): icono con color por estado (reposo,
+  run activo, aprobación pendiente, sin conexión), tooltip con el
+  estado y menú Abrir Nexus / Asistente / Aprobaciones pendientes (N)
+  / Salir. El ítem de aprobaciones abre el run exacto que espera (o el
+  asistente si el permiso es suyo); no decide desde el menú. En Linux
+  es StatusNotifierItem: necesita un panel que lo muestre (KDE, waybar,
+  quickshell o la extensión AppIndicator en GNOME); si no hay host, la
+  app sigue sin bandeja y lo registra. En Windows es el área de
+  notificación. Cerrar la ventana sigue saliendo de la app: cerrar a
+  bandeja queda para Ajustes.
+- **Notificaciones nativas** (Mygo `NewNotification`): run completado,
+  fallido o cancelado, aprobación de paso pendiente, permiso del
+  asistente y respuesta del asistente. El click abre el run o el
+  asistente exactos. Sin duplicados (cada evento notifica una vez, la
+  primera observación es línea base y no reproduce historia) y sin
+  notificar lo que ya estás mirando. En Linux van al servicio del
+  escritorio (`org.freedesktop.Notifications`, sesión D-Bus); en
+  Windows, globos/toasts del área de notificación. El watcher lee la
+  API existente cada 10 s (proyectos + runs por proyecto + job y
+  permisos del asistente) y reporta presencia (`/api/presence`) para
+  que el daemon no duplique la respuesta por Telegram.
 - Cliente API tipado con Basic Auth y errores claros en español.
 - Tests de cliente contra un `nexusd` falso y de navegación sin abrir
   ventana (Tester de Mygo).
 
-Todavía no hay: asistente, bandeja, notificaciones, ajustes, arranque
-automático de `nexusd`, keyring ni instalador. Son las siguientes
+Todavía no hay: ajustes, arranque automático de `nexusd`, keyring ni
+instalador. Son las siguientes
 entregas del P0. En los editores, el selector de modelo es el select
 nativo (scroll y teclado), todavía sin buscador, y reordenar pasos es
 con botones subir/bajar, sin drag & drop.

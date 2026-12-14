@@ -1,5 +1,6 @@
 // Package app holds the native client's state and screens: Inicio, Proyecto,
-// Plan, Run, Nuevo proyecto and the task/plan editors, over the nexusd API. The daemon stays the source of
+// Plan, Run, Nuevo proyecto, the task/plan editors and the global assistant,
+// plus tray and notifications, over the nexusd API. The daemon stays the source of
 // truth; this package only renders what the API returns and sends actions.
 package app
 
@@ -29,6 +30,7 @@ const (
 	screenNewProject
 	screenTaskEditor
 	screenPlanEditor
+	screenAssistant
 )
 
 type state struct {
@@ -57,6 +59,12 @@ type state struct {
 	confirmDelete  bool
 	confirmDiscard bool
 
+	// Asistente global.
+	assistantMessages []nexusapi.AssistantMessage
+	assistantJob      nexusapi.AssistantJob
+	assistantPerms    []nexusapi.PermissionRequest
+	confirmClear      bool
+
 	// Nuevo proyecto wizard.
 	newPath      string
 	analyzing    bool
@@ -72,8 +80,9 @@ type App struct {
 
 	// Editable wizard fields live in their own signals so typing does not
 	// rebuild the whole screen state.
-	newName  *ui.Signal[string]
-	newBrief *ui.Signal[string]
+	newName        *ui.Signal[string]
+	newBrief       *ui.Signal[string]
+	assistantDraft *ui.Signal[string]
 
 	// pickFolder shows the native directory dialog; tests replace it.
 	pickFolder func() (string, error)
@@ -83,6 +92,17 @@ type App struct {
 	ctx       *ui.Context
 	polling   bool
 	startOnce sync.Once
+
+	// Bandeja/notificaciones: hooks nativos, detector de eventos y estado
+	// de bandeja. detector solo lo toca la goroutine del watcher.
+	hooks         platformHooks
+	detector      *eventDetector
+	tray          *mygo.Tray
+	trayState     trayStatus
+	traySig       string
+	presenceID    string
+	pollInterval  time.Duration // tests lo acortan; 0 = 3s
+	watchInterval time.Duration // tests lo acortan; 0 = 10s
 }
 
 var (
@@ -99,9 +119,12 @@ var (
 
 func New(client *nexusapi.Client) *App {
 	return &App{
-		client:   client,
-		newName:  ui.NewSignal(""),
-		newBrief: ui.NewSignal(""),
+		client:         client,
+		newName:        ui.NewSignal(""),
+		newBrief:       ui.NewSignal(""),
+		assistantDraft: ui.NewSignal(""),
+		detector:       newEventDetector(),
+		presenceID:     fmt.Sprintf("nexus-desktop-%d", time.Now().UnixNano()),
 		state: ui.NewSignalFunc(state{screen: screenHome, loading: true},
 			func(a, b state) bool { return false }),
 		pickFolder: func() (string, error) {
@@ -129,6 +152,7 @@ func (a *App) Start() {
 		if !a.polling {
 			a.polling = true
 			go a.pollLoop()
+			go a.watchLoop()
 		}
 	})
 }
@@ -169,10 +193,18 @@ func (a *App) snapshot() state {
 // pollLoop refreshes an active run every few seconds while it is on screen.
 // It never hammers the API: one request per tick, only for a live run.
 func (a *App) pollLoop() {
-	ticker := time.NewTicker(3 * time.Second)
+	interval := a.pollInterval
+	if interval <= 0 {
+		interval = 3 * time.Second
+	}
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for range ticker.C {
 		st := a.snapshot()
+		if st.screen == screenAssistant {
+			a.refreshAssistant()
+			continue
+		}
 		if st.screen != screenRun || st.busy || st.loading || !runActive(st.run.Status) {
 			continue
 		}
@@ -299,6 +331,8 @@ func (a *App) refresh() {
 		a.openPlan(st.plan.ID)
 	case screenRun:
 		a.openRun(st.run.ID)
+	case screenAssistant:
+		a.openAssistant()
 	case screenNewProject, screenTaskEditor, screenPlanEditor:
 		// Nothing to reload: editor drafts are local until saved. Refreshing
 		// must never throw away unsaved edits.
@@ -602,6 +636,8 @@ func (a *App) content(st state) {
 		a.taskEditorView(st)
 	case screenPlanEditor:
 		a.planEditorView(st)
+	case screenAssistant:
+		a.assistantView(st)
 	}
 }
 
@@ -610,6 +646,7 @@ func (a *App) homeView(st state) {
 		ui.Row().Style(rowGap).Children(func() {
 			ui.Text("Proyectos").Style(head)
 			ui.Spacer()
+			ui.Button("Asistente").OnClick(func() { a.openAssistant() })
 			if st.connected {
 				ui.PrimaryButton("Nuevo proyecto").OnClick(func() { a.openNewProject() })
 			}

@@ -77,12 +77,13 @@ Cliente desktop (Mygo) ── HTTP local ──> daemon ──> opencode
 - [ ] Cliente desktop nativo con Mygo. Estado actual: P0 en curso —
   Inicio, Proyecto, Plan y Run con navegación y acciones de control,
   Nuevo proyecto con folder picker nativo, análisis de carpeta y brief
-  editable, y editores de tarea y plan (pasos reordenables, herencia de
+  editable, editores de tarea y plan (pasos reordenables, herencia de
   modelo/effort visible, skills y secretos por nombre, validación y
-  borrado con confirmación); cliente API tipado y tests sin ventana.
-  Faltan del P0: Asistente, ajustes, arranque de `nexusd`, keyring e
-  instalador; después bandeja, notificaciones, deep links y watcher de
-  carpetas.
+  borrado con confirmación) y asistente global con bandeja y
+  notificaciones nativas (estado, aprobaciones pendientes, click al
+  run/asistente exacto, sin duplicados); cliente API tipado y tests
+  sin ventana. Faltan del P0: ajustes, arranque de `nexusd`, keyring e
+  instalador; después deep links y watcher de carpetas.
 - [ ] Vigilancia de carpetas por proyecto (P2).
 - [ ] Command palette, mini ventana de run always-on-top y terminal/logs (P2).
 

@@ -169,14 +169,24 @@ func (d *planDraft) input(cat catalog) (nexusapi.PlanInput, []string) {
 }
 
 func (a *App) openPlanEditor(plan *nexusapi.Plan) {
-	st := a.snapshot()
-	draft := newPlanDraft(st.projectID, plan)
+	// El borrador crea signals: va dentro de post, en el hilo de la ventana.
+	// Crearlo en la goroutine de openPlanEditorByID corría contra el frame
+	// (race cazada con -race).
+	projectID := a.snapshot().projectID
+	if projectID == "" && plan != nil {
+		projectID = plan.ProjectID
+	}
 	a.post(func(st *state) {
+		pid := st.projectID
+		if pid == "" {
+			pid = projectID
+			st.projectID = pid
+		}
 		st.screen, st.err, st.notice = screenPlanEditor, "", ""
-		st.planDraft, st.taskDraft = draft, nil
+		st.planDraft, st.taskDraft = newPlanDraft(pid, plan), nil
 		st.confirmDelete, st.confirmDiscard = false, false
 	})
-	a.loadCatalog(st.projectID)
+	a.loadCatalog(projectID)
 }
 
 // openPlanEditorByID loads the full plan first: the project list may carry
