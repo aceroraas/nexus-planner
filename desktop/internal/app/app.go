@@ -3,7 +3,8 @@
 // Ajustes (connection, daemon start, keyring) and the P1 configuration
 // screens (secretos globales y de proyecto, skills, MCP global, Telegram
 // global, alertas y canales legacy por proyecto, automatizaciones de
-// opencode y disparadores de Nexus), plus tray
+// opencode, disparadores de Nexus y permisos por proyecto), deep links
+// nexus://, plus tray
 // and notifications, over the nexusd API. The daemon stays the source of
 // truth; this package only renders what the API returns and sends actions.
 package app
@@ -43,6 +44,7 @@ const (
 	screenTelegram        // bots globales
 	screenProjectTelegram // alertas del proyecto + canales legacy
 	screenAutomations     // automatizaciones de opencode + disparadores
+	screenPermissions     // permisos guardados de un proyecto
 )
 
 type state struct {
@@ -130,6 +132,15 @@ type state struct {
 	confirmTriggerID     string
 	confirmTriggerName   string
 
+	// P1 entrega 3: permisos guardados del proyecto y pedidos pendientes
+	// del run en pantalla.
+	permProjectID       string
+	permProjectName     string
+	toolPolicies        []nexusapi.ToolPolicy
+	confirmRevokeAction string
+	runPerms            []nexusapi.PermissionRequest
+	runPermsErr         string
+
 	// Nuevo proyecto wizard.
 	newPath      string
 	analyzing    bool
@@ -198,11 +209,13 @@ type App struct {
 	setAutoDaemon  *ui.Signal[bool]
 	setOpenAtLogin *ui.Signal[bool]
 
-	mu        sync.Mutex
-	stateMu   sync.Mutex // guards state signal Peek/Set across goroutines
-	ctx       *ui.Context
-	polling   bool
-	startOnce sync.Once
+	mu          sync.Mutex
+	stateMu     sync.Mutex // guards state signal Peek/Set across goroutines
+	ctx         *ui.Context
+	polling     bool
+	startOnce   sync.Once
+	started     bool      // View/Start ya corrió: los nexus:// navegan directo
+	pendingLink *deepLink // enlace de lanzamiento esperando la ventana
 
 	// Bandeja/notificaciones: hooks nativos, detector de eventos y estado
 	// de bandeja. detector solo lo toca la goroutine del watcher.
@@ -336,7 +349,15 @@ func (a *App) currentPassword() (string, passwordSource) {
 func (a *App) Start() {
 	a.startOnce.Do(func() {
 		a.captureContext()
+		a.mu.Lock()
+		a.started = true
+		a.mu.Unlock()
 		a.loadHome()
+		if link := a.takePendingLink(); link != nil {
+			// Lanzada desde un nexus://: aterriza en la pantalla exacta,
+			// no en Inicio.
+			a.openDeepLink(*link)
+		}
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		if !a.polling {
@@ -405,6 +426,7 @@ func (a *App) pollLoop() {
 		if err != nil {
 			continue // transient: keep the last good state on screen
 		}
+		a.loadRunPermissions(runID)
 		a.post(func(st *state) {
 			if st.screen == screenRun && st.run.ID == runID {
 				st.run = run
@@ -495,7 +517,12 @@ func (a *App) openPlan(id string) {
 }
 
 func (a *App) openRun(id string) {
-	a.post(func(st *state) { st.screen, st.loading, st.err, st.notice = screenRun, true, "", "" })
+	a.post(func(st *state) {
+		st.screen, st.loading, st.err, st.notice = screenRun, true, "", ""
+		st.runPerms, st.runPermsErr = nil, ""
+		st.run = nexusapi.Run{ID: id} // para que los permisos carguen en paralelo
+	})
+	a.loadRunPermissions(id)
 	go func() {
 		ctx, cancel := apiCtx()
 		defer cancel()
@@ -550,6 +577,8 @@ func (a *App) refresh() {
 		}
 	case screenAutomations:
 		a.loadAutomationsScreen()
+	case screenPermissions:
+		a.loadToolPolicies()
 	case screenNewProject, screenTaskEditor, screenPlanEditor:
 		// Nothing to reload: editor drafts are local until saved. Refreshing
 		// must never throw away unsaved edits.
@@ -889,6 +918,8 @@ func (a *App) content(st state) {
 		a.projectTelegramView(st)
 	case screenAutomations:
 		a.automationsView(st)
+	case screenPermissions:
+		a.permissionsView(st)
 	}
 }
 
@@ -1022,6 +1053,10 @@ func (a *App) projectView(st state) {
 			projectID, projectName := detail.Project.ID, detail.Project.Name
 			ui.Button("Alertas de Telegram").OnClick(func() { a.openProjectTelegram(projectID, projectName) })
 			ui.Button("Automatizaciones y disparadores").OnClick(func() { a.openAutomations(projectID, projectName) })
+			ui.Button("Permisos del proyecto").OnClick(func() { a.openProjectPermissions(projectID, projectName) })
+			ui.Button("Copiar enlace nexus://").OnClick(func() {
+				a.copyDeepLink(deepLink{Kind: linkProject, ID: projectID})
+			})
 		})
 		if detail.Project.Path != "" {
 			ui.Text(detail.Project.Path).Style(small)
@@ -1115,6 +1150,9 @@ func (a *App) planView(st state) {
 			ui.Button("← Proyecto").OnClick(func() { a.openProject(st.projectID) })
 			ui.Text(plan.Name).Style(head)
 			ui.Spacer()
+			ui.Button("Copiar enlace nexus://").OnClick(func() {
+				a.copyDeepLink(deepLink{Kind: linkPlan, ID: plan.ID})
+			})
 			ui.Button("Editar plan").OnClick(func() { a.openPlanEditor(&plan) })
 			ui.PrimaryButton("Ejecutar plan").Disabled(st.busy || len(steps) == 0).
 				OnClick(func() { a.runPlan(plan.ID, "") })
@@ -1169,6 +1207,22 @@ func (a *App) runView(st state) {
 			}
 		})
 		ui.Text(runMeta(run)).Style(small)
+		ui.Row().Style(rowGap).Children(func() {
+			ui.Button("Copiar enlace nexus://").OnClick(func() {
+				a.copyDeepLink(deepLink{Kind: linkRun, ID: run.ID})
+			})
+			if st.projectID != "" {
+				projectID := st.projectID
+				ui.Button("Permisos del proyecto").OnClick(func() {
+					name := st.detail.Project.Name
+					if st.detail.Project.ID != projectID {
+						name = "proyecto"
+					}
+					a.openProjectPermissions(projectID, name)
+				})
+			}
+		})
+		a.runPermissionsView(st)
 		if run.Error != "" {
 			ui.Text("Error del run: " + run.Error).Style(body)
 		}

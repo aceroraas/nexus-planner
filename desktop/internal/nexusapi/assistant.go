@@ -139,6 +139,9 @@ func (c *Client) GlobalAssistantPermissions(ctx context.Context) ([]PermissionRe
 // ReplyGlobalAssistantPermission answers one permission ask with
 // PermissionOnce, PermissionAlways or PermissionReject.
 func (c *Client) ReplyGlobalAssistantPermission(ctx context.Context, requestID, decision string) error {
+	if err := validPermissionDecision(decision); err != nil {
+		return err
+	}
 	body := map[string]string{"decision": decision}
 	path := "/api/assistant/global/permissions/" + url.PathEscape(requestID)
 	return c.do(ctx, http.MethodPost, path, body, nil)

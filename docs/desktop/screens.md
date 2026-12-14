@@ -583,6 +583,14 @@ pantalla dice que se borra y se crea otro.
 - Enlace a la política de opencode.
 - Badge en sidebar si hay permisos activos.
 
+**Hecho (P1 entrega 3):** pantalla Permisos del proyecto con las
+políticas guardadas (tool + «permitido siempre»), revocado con
+confirmación y vacío/error con reintento. La API solo expone listar y
+revocar: crear/editar a mano y la fecha de guardado no existen, y la
+pantalla lo dice en vez de fingirlos. Los pedidos pendientes se
+responden en el run (una vez/siempre/rechazar), que es a donde llevan
+la bandeja, las notificaciones y `nexus://runs/<id>`.
+
 **Prioridad:** P1.
 
 ---
@@ -673,6 +681,16 @@ sin uso —el bot solo pollea los globales— con borrado para limpiarlos.
 - Notificaciones: run terminado, run fallido, aprobación pendiente, permiso
   pendiente, respuesta del asistente.
 - No notificar si la ventana está activa y enfocada (configurable).
+
+**Hecho (P1 entrega 3):** icono por estado (ámbar si algo espera
+decisión), tooltip y menú con aprobaciones y permisos contados por
+separado —incluidos los pedidos dentro de runs activos, que el watcher
+lee de `/api/runs/{id}/permissions`—, cada decisión pendiente como ítem
+que abre el run exacto o el asistente, notificaciones sin duplicar y
+sin suprimir cuando la ventana está oculta o sin foco, y presencia
+(`/api/presence`) para que Telegram no duplique. Decidir desde el menú
+sigue sin hacerse: el menú navega a donde se decide con contexto.
+Cerrar a bandeja no existe todavía (cerrar la ventana sale de la app).
 
 **Prioridad:** P0 para notificaciones, P1 para menú completo.
 

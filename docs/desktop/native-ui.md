@@ -242,7 +242,7 @@ Reglas:
 | Drag & drop | Carpetas, archivos al asistente |
 | Tray | Estado, runs, permisos, abrir asistente |
 | Notificaciones | Run terminado/fallido, permiso, respuesta |
-| Deep links | `nexus://projects/:id`, `/runs/:id` |
+| Deep links | `nexus://projects/:id`, `nexus://projects/:id/permisos`, `nexus://plans/:id`, `nexus://tasks/:id`, `nexus://runs/:id`, `nexus://assistant`, `nexus://settings`, `nexus://home` (ver docs/desktop/README.md) |
 | Global shortcut | Abrir asistente |
 | Watch | Cambios de proyecto, refrescar brief |
 | Keychain | Password de Nexus, tokens |
