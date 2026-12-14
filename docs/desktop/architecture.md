@@ -55,7 +55,7 @@ El cliente llama `GET /api/health`.
 El cliente busca `nexusd` en este orden:
 
 1. ruta configurada por el usuario;
-2. `nexusd` junto a `Nexus.exe` (recurso del instalador);
+2. `nexusd` junto al ejecutable (recurso del portable/instalador);
 3. `nexusd` en `PATH`;
 4. ruta estándar de la instalación anterior.
 
@@ -128,17 +128,21 @@ Mygo copia `resources/` dentro de la app. En Windows queda junto al ejecutable;
 en macOS, en `Contents/Resources`.
 
 ```text
-resources/
-  nexusd.exe                 Windows amd64
-  windows-arm64/nexusd.exe   Windows arm64
-  linux-amd64/nexusd         Linux amd64
-  linux-arm64/nexusd         Linux arm64
-  darwin-arm64/nexusd        macOS arm64
-  darwin-amd64/nexusd        macOS amd64
-  icon.png
+desktop/resources/
+  icon.png                   todas las plataformas
+  linux-amd64/nexusd         staged solo durante el build
+  windows-amd64/nexusd.exe   staged solo durante el build
 ```
 
-El daemon se ejecuta desde `mygo.App.Path(mygo.PathResources)`.
+Verificado con MyGo beta.13: el contenido de `resources/<plataforma>/`
+viaja solo con esa plataforma y queda **junto al ejecutable** (en macOS,
+en `Contents/Resources`), sin subcarpeta. Los scripts de empaquetado
+(`desktop/scripts/package.sh` y `package.ps1`) compilan el `nexusd` del
+núcleo, lo dejan staged ahí durante `mygo build` y lo borran al terminar:
+el binario nunca se commitea (`.gitignore`). El desktop lo encuentra en el
+orden de descubrimiento ya implementado: ruta configurada, junto a la
+app/recursos (`mygo.App.Path(mygo.PathResources)`), `PATH`, instalación
+estándar.
 
 No se empaqueta opencode: se detecta la instalación existente. Si falta, el
 primer arranque muestra cómo instalarlo y permite elegir el binario.
@@ -147,39 +151,73 @@ primer arranque muestra cómo instalarlo y permite elegir el binario.
 
 ### Portable
 
-Build con `-skip-installer` o copia de `build/windows-amd64/`:
+`desktop/scripts/package.sh` (Linux, ambas plataformas) y
+`desktop/scripts/package.ps1` (Windows) dejan en `desktop/dist/`:
 
 ```text
-Nexus/
-  Nexus.exe
-  nexusd.exe
-  resources/
+Nexus Desktop/                 (zip Windows)    nexus-desktop/  (tar Linux)
+  Nexus Desktop.exe                               nexus-desktop
+  nexusd.exe                                      nexusd
+  icon.png                                        icon.png
+  README.md                                       nexus-desktop.desktop
+  LICENSE                                         README.md, LICENSE
 ```
 
-Se puede probar sin instalar. No escribe en Program Files ni requiere admin.
+Se puede probar sin instalar. No escribe en Program Files ni requiere
+admin. Los datos no van en esa carpeta (ver abajo): desinstalar es
+borrarla.
 
 ### Instalador Windows
 
-Mygo genera `nexus-desktop-setup-<version>-amd64.exe` con NSIS:
+MyGo genera `nexus-desktop-setup-<version>-amd64.exe` con NSIS. En Windows
+descarga NSIS solo si no está; en Linux necesita `makensis` instalado y,
+si falta, el script avisa y entrega solo el portable
+(`--require-installer` lo convierte en error). Verificado en el script
+NSIS que genera MyGo beta.13:
 
-- instala por usuario en `%LOCALAPPDATA%\Programs\Nexus Desktop`;
-- no pide admin;
-- crea acceso directo y entrada en Settings > Apps;
-- registra `nexus://`;
-- incluye desinstalador;
-- permite elegir carpeta;
-- no borra `data/` al desinstalar.
+- instala por usuario en `%LOCALAPPDATA%\Programs\Nexus Desktop`
+  (`RequestExecutionLevel user`), sin admin, con página para elegir
+  carpeta;
+- acceso directo en el menú Inicio y de escritorio opcional al final;
+- entrada en Configuración > Aplicaciones y desinstalador
+  (`Uninstall.exe`) que borra solo la carpeta de la app, accesos y claves
+  de registro propias (incluida la entrada de arranque al iniciar sesión);
+- registra `nexus://` en `HKCU\Software\Classes\nexus` (el ruteo del link
+  a proyecto/plan/run es P1; hoy solo lanza la app);
+- no toca los datos (`%LOCALAPPDATA%\NexusPlanner\data`), los ajustes
+  (`%AppData%\nexus-desktop\settings.json`), la password del Credential
+  Manager ni la config de opencode, al instalar, actualizar ni
+  desinstalar. Sin certificado de código, SmartScreen puede avisar.
+
+### Linux
+
+El mismo build de MyGo produce, además del portable:
+
+- `nexus-desktop-<version>-linux-amd64.tar.gz` + `install.sh`: instala
+  por usuario en `~/.local/nexus-desktop.app`, entrada `.desktop` en
+  `~/.local/share/applications` (con handler `nexus://`), comando
+  `nexus-desktop` en `~/.local/bin`; `sh install.sh --uninstall` quita la
+  app y conserva ajustes y datos;
+- `.deb`, `.rpm` y `PKGBUILD`: instalan en `/opt/nexus-desktop`, dependen
+  solo de GTK 4.14+ (`linux.webview: false` en `mygo.json`: la UI es
+  nativa y no arrastra WebKitGTK), libsecret opcional para el keyring.
+
+Datos en `~/.nexus-planner/data`, ajustes en
+`~/.config/nexus-desktop/settings.json`, password en el Secret Service,
+autostart opcional en `~/.config/autostart/`. Ninguna ruta de instalación
+pisa eso ni la config de opencode.
 
 ### Verificación antes de publicar
 
-1. Build portable.
-2. Ejecutar en una carpeta limpia.
-3. Crear proyecto, plan, run y asistente.
-4. Build installer.
-5. Instalar en Windows Sandbox o VM.
-6. Verificar accesos, `nexus://`, desinstalación y datos.
-7. Verificar que el web UI sigue funcionando.
-8. Verificar que no hay dos daemons.
+1. ~~Build portable y ejecutarlo en una carpeta limpia~~ (Linux: contenido
+   del portable, arranque y health del `nexusd` empaquetado con web UI y
+   auth verificados; el desktop descubre el daemon junto al ejecutable).
+2. Crear proyecto, plan, run y asistente desde el portable instalado.
+3. Build installer en Windows (`package.ps1`).
+4. Instalar en Windows Sandbox o VM.
+5. Verificar accesos, `nexus://`, desinstalación y datos conservados.
+6. Verificar que el web UI sigue funcionando.
+7. Verificar que no hay dos daemons.
 
 ### Updates
 
@@ -203,7 +241,7 @@ Mygo genera `nexus-desktop-setup-<version>-amd64.exe` con NSIS:
 ## Toolchain
 
 - Mygo `v1.0.0-beta.13` o superior, pineado.
-- Go 1.27.3+ (el repo hoy usa 1.26.0; hay que subir el toolchain).
+- Go 1.27.3+ para el desktop (`desktop/go.mod`); el núcleo sigue en 1.26.0 y compila con el mismo toolchain.
 - Windows: Direct3D 11, sin dependencias extra.
 - Linux: GTK 4.14+ para UI nativa; sin WebKitGTK si no hay WebView.
 - macOS 13+.

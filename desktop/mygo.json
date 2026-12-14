@@ -1,8 +1,23 @@
 {
-  "name": "Nexus Desktop",
   "identifier": "com.aceroraas.nexus",
-  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "linux": {
+    "categories": [
+      "Development",
+      "Utility"
+    ],
+    "command": "nexus-desktop",
+    "comment": "Cliente nativo de Nexus Planner: planes y runs de opencode",
+    "webview": false
+  },
+  "name": "Nexus Desktop",
   "out": "build",
-  "urlSchemes": ["nexus"],
-  "windows": { "installDirName": "Nexus Desktop" }
+  "slug": "nexus-desktop",
+  "urlSchemes": [
+    "nexus"
+  ],
+  "version": "0.1.0",
+  "windows": {
+    "installDirName": "Nexus Desktop"
+  }
 }

@@ -1,10 +1,12 @@
 # Nexus Desktop
 
-- **Estado:** P0 en curso. Hecho: Inicio + Proyecto + Plan + Run (lectura y
-  control), Nuevo proyecto con folder picker nativo, editores de tarea y
-  plan, asistente global, bandeja y notificaciones, ajustes con keyring
-  del sistema y arranque de `nexusd` (detección sin duplicar daemon),
-  sobre la API HTTP, con tests sin ventana. Falta del P0: instalador.
+- **Estado:** P0 completo en código. Hecho: Inicio + Proyecto + Plan + Run
+  (lectura y control), Nuevo proyecto con folder picker nativo, editores
+  de tarea y plan, asistente global, bandeja y notificaciones, ajustes con
+  keyring del sistema, arranque de `nexusd` (detección sin duplicar
+  daemon) y portable/instalador con el daemon empaquetado, sobre la API
+  HTTP, con tests sin ventana. Pendiente: verificación manual del
+  instalador en Windows real y de la ventana en Linux.
 - **Decisión:** extender Nexus con un cliente de escritorio nativo, local.
 - **Núcleo:** `nexusd`, SQLite, runner, asistente y API quedan como están.
 - **Cliente:** app Mygo nativa para Windows primero; Linux y macOS después.
@@ -103,21 +105,39 @@ documentada. Nunca se duplica lógica.
 
 ## Instalación y verificación
 
-El build de Windows debe producir dos artefactos:
+`desktop/scripts/package.sh` (Linux) y `desktop/scripts/package.ps1`
+(Windows) compilan el web UI, el `nexusd` del núcleo y el desktop, y dejan
+los artefactos en `desktop/dist/` con `SHA256SUMS`. El daemon viaja como
+recurso de MyGo y queda junto al ejecutable, donde el desktop lo busca.
 
-1. **Portable**: carpeta con `Nexus.exe`, `nexusd.exe` y recursos. Sirve para
-   probar sin instalar.
-2. **Instalador**: `nexus-desktop-setup-<version>-amd64.exe`, por usuario, sin
-   admin, con desinstalador, accesos directos y registro de `nexus://`.
+1. **Portable Windows**: `nexus-desktop-<version>-windows-amd64-portable.zip`
+   con `Nexus Desktop.exe`, `nexusd.exe`, icono, README y LICENSE. Sirve
+   para probar sin instalar; desinstalar es borrar la carpeta.
+2. **Instalador Windows**: `nexus-desktop-setup-<version>-amd64.exe`
+   (NSIS de MyGo), por usuario en
+   `%LOCALAPPDATA%\Programs\Nexus Desktop`, sin admin, con acceso directo,
+   entrada en Configuración > Aplicaciones, registro de `nexus://` y
+   desinstalador que conserva los datos. En Windows MyGo descarga NSIS
+   solo; en Linux hace falta `makensis` instalado o el script avisa y
+   entrega solo el portable.
+3. **Linux**: portable `.tar.gz` equivalente, archive + `install.sh` por
+   usuario en `~/.local/nexus-desktop.app` (con `--uninstall` que conserva
+   datos), y `.deb`/`.rpm`/`PKGBUILD` de MyGo.
+
+Datos y config viven fuera de la carpeta de la app (datos en
+`~/.nexus-planner/data` o `%LOCALAPPDATA%\NexusPlanner\data`, ajustes en
+la config del usuario, password en el keyring), así instalar, actualizar
+y desinstalar no pisa datos ni la config de opencode.
 
 Antes de publicar:
 
-- probar el portable en una carpeta limpia;
+- ~~probar el portable en una carpeta limpia~~ (Linux: contenido,
+  arranque y health del `nexusd` empaquetado verificados);
 - probar el instalador en Windows Sandbox o VM;
-- verificar que no pisa `data/` ni la config de opencode;
-- verificar desinstalación conservando datos;
+- verificar en Windows que no pisa `data/` ni la config de opencode;
+- verificar en Windows la desinstalación conservando datos;
 - verificar que el web UI sigue funcionando;
-- verificar que el daemon arranca y se detiene con el cliente.
+- verificar que el daemon arranca desde el portable/instalado.
 
 El detalle está en [arquitectura](architecture.md#instalación-y-actualización).
 
@@ -141,4 +161,8 @@ El detalle está en [arquitectura](architecture.md#instalación-y-actualización
    el keyring vía Mygo `Secrets` (Secret Service en Linux) con fallback
    honesto a `NEXUS_AUTH_PASSWORD`; el arranque sonda health primero y
    nunca duplica daemon ni mata procesos ajenos.
-5. Cerrar con portable e instalador verificados (daemon como recurso).
+5. ~~Portable e instalador (daemon como recurso).~~ Scripts de
+   empaquetado para Linux y Windows, portable verificado en carpeta
+   limpia; falta la prueba manual del instalador en Windows.
+6. P1: paridad de configuración y `nexus://` completo (el registro ya lo
+   hacen el instalador y la entrada `.desktop`; falta el ruteo).

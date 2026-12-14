@@ -6,10 +6,12 @@ no importa ni duplica el núcleo. El plan completo está en
 
 ## Estado
 
-P0 en curso: Inicio + Proyecto + Plan + Run (lectura y control), Nuevo
-proyecto con folder picker nativo, editores de tarea y plan, asistente
-global, bandeja y notificaciones, ajustes con keyring y arranque de
-`nexusd`. Falta del P0: instalador/portable.
+P0 completo en código: Inicio + Proyecto + Plan + Run (lectura y control),
+Nuevo proyecto con folder picker nativo, editores de tarea y plan,
+asistente global, bandeja y notificaciones, ajustes con keyring, arranque
+de `nexusd` y empaquetado portable/instalador con el daemon incluido.
+Pendiente de verificación manual: instalar/desinstalar en Windows real y
+la ventana en el Linux del usuario.
 
 - **Inicio:** estado de conexión con `nexusd` y de opencode, lista de
   proyectos seleccionable. Sin conexión se ve claro, con reintento, y la app
@@ -114,16 +116,20 @@ global, bandeja y notificaciones, ajustes con keyring y arranque de
 - **Persistencia:** ajustes no secretos en
   `os.UserConfigDir()/nexus-desktop/settings.json` (`~/.config/...` en
   Linux, `%AppData%\...` en Windows), escritura atómica, `0600`.
+- **Portable e instalador:** `desktop/scripts/package.sh` (Linux) y
+  `package.ps1` (Windows) compilan web UI + `nexusd` + desktop y dejan en
+  `desktop/dist/` el portable de cada plataforma con el daemon junto al
+  ejecutable, el instalador Windows de MyGo/NSIS y los paquetes Linux.
+  Ver [Empaquetado](#empaquetado-portable-e-instalador).
 - Cliente API tipado con Basic Auth y errores claros en español.
 - Tests de cliente contra un `nexusd` falso y de navegación sin abrir
   ventana (Tester de Mygo).
 
-Todavía no hay instalador ni portable (siguiente entrega del P0, con el
-daemon empaquetado como recurso). Cerrar la ventana sigue saliendo de la
-app —no hay cerrar-a-bandeja todavía— y el log del daemon iniciado desde
-acá (`<datos>/nexusd.log`) solo se trunca al arrancar si supera 1 MiB. En los editores, el selector de modelo es el select
-nativo (scroll y teclado), todavía sin buscador, y reordenar pasos es
-con botones subir/bajar, sin drag & drop.
+Cerrar la ventana sigue saliendo de la app —no hay cerrar-a-bandeja
+todavía— y el log del daemon iniciado desde acá (`<datos>/nexusd.log`)
+solo se trunca al arrancar si supera 1 MiB. En los editores, el selector
+de modelo es el select nativo (scroll y teclado), todavía sin buscador, y
+reordenar pasos es con botones subir/bajar, sin drag & drop.
 
 ## Requisitos
 
@@ -146,17 +152,67 @@ GOTOOLCHAIN=go1.27.3 go tool mygo dev
 `mygo dev` necesita una sesión gráfica y GTK 4 en Linux. Sin eso, el cliente
 se valida con `go test` y `go build` (incluido cross-compile a Windows).
 
-## Build
+## Empaquetado (portable e instalador)
+
+Un solo comando compila el web UI, el `nexusd` del núcleo y el desktop, y
+junta los artefactos en `desktop/dist/` con `SHA256SUMS`. El daemon viaja
+como recurso de MyGo (`resources/<plataforma>/nexusd[.exe]`, staged solo
+durante el build y borrado al terminar) y queda **junto al ejecutable**,
+que es donde el desktop lo busca al iniciarlo. La versión sale de
+`mygo.json` (o `--version`/`-Version`).
 
 ```sh
-cd desktop
-GOTOOLCHAIN=go1.27.3 go tool mygo build -platform windows/amd64
+# Linux (genera también el portable Windows; el instalador Windows solo
+# si makensis/NSIS está instalado, si no avisa y sigue):
+bash desktop/scripts/package.sh            # --linux | --windows | --all
+bash desktop/scripts/package.sh --linux    # solo Linux
 ```
 
-El instalador y los recursos se generan en `desktop/build/windows-amd64/`.
-El daemon se empaqueta como recurso en la entrega del instalador; hasta
-entonces el arranque usa el binario configurado, el de `PATH` o el de la
-instalación estándar.
+```powershell
+# Windows (MyGo descarga NSIS solo si no está):
+powershell -ExecutionPolicy Bypass -File desktop\scripts\package.ps1
+```
+
+Artefactos (versión 0.1.0):
+
+- `nexus-desktop-0.1.0-windows-amd64-portable.zip`: carpeta
+  `Nexus Desktop/` con `Nexus Desktop.exe`, `nexusd.exe`, icono, README y
+  LICENSE. Sin instalar, sin admin; desinstalar es borrar la carpeta.
+- `nexus-desktop-setup-0.1.0-amd64.exe`: instalador NSIS que genera MyGo.
+  Por usuario en `%LOCALAPPDATA%\Programs\Nexus Desktop`, sin admin, con
+  acceso directo en el menú Inicio (y de escritorio opcional al final),
+  entrada en Configuración > Aplicaciones, registro de `nexus://` y
+  desinstalador. Desinstalar borra solo la carpeta de la app: los datos
+  (`%LOCALAPPDATA%\NexusPlanner\data`), los ajustes
+  (`%AppData%\nexus-desktop\settings.json`), la password del Credential
+  Manager y la config de opencode quedan intactos. Sin firma de código,
+  SmartScreen puede avisar la primera vez.
+- `nexus-desktop-0.1.0-linux-amd64-portable.tar.gz`: carpeta
+  `nexus-desktop/` con `nexus-desktop`, `nexusd`, icono, `.desktop`,
+  README y LICENSE. Desinstalar es borrar la carpeta.
+- `nexus-desktop-0.1.0-linux-amd64.tar.gz` + `install.sh`: instalación
+  por usuario de MyGo en `~/.local/nexus-desktop.app`, con entrada en el
+  menú de aplicaciones (incluye el handler `nexus://`), comando
+  `nexus-desktop` en `~/.local/bin` y `sh install.sh --uninstall`, que
+  quita la app y conserva ajustes y datos.
+- `nexus-desktop_0.1.0_amd64.deb`, `nexus-desktop-0.1.0-1.x86_64.rpm` y
+  `PKGBUILD` (+ iconos PNG): paquetes de sistema que genera MyGo
+  (`/opt/nexus-desktop`, depende solo de GTK 4; libsecret opcional para
+  el keyring). Desinstalar con el gestor de paquetes tampoco toca datos.
+
+En Linux los datos quedan en `~/.nexus-planner/data` (la misma carpeta de
+la instalación clásica, así abre los proyectos existentes), los ajustes
+en `~/.config/nexus-desktop/settings.json`, la password en el keyring
+(Secret Service) y, si activás abrir al iniciar sesión, la entrada XDG en
+`~/.config/autostart/`. Nada de eso se pisa al instalar, actualizar o
+desinstalar el desktop, y la config de opencode no se toca nunca.
+
+`nexus://` queda registrado por el instalador y la entrada `.desktop`,
+pero abrir un link todavía solo lanza la app: el ruteo a proyecto/plan/run
+es P1.
+
+Sin empaquetar, `go tool mygo build -platform windows/amd64` sigue
+funcionando, pero sin el `nexusd` staged el resultado no lleva daemon.
 
 ## Variables
 
