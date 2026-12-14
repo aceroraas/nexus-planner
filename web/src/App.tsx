@@ -1,22 +1,25 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import { NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { ChatCircleDots, FolderPlus, Hexagon, Key, Plugs, Plus, Sparkle, Stack, X } from '@phosphor-icons/react'
 import { api } from './api'
 import { friendlyError, isAbortError } from './errors'
 import { newClientId } from './client'
 import type { AssistantMessage, OpenCodeProject, OpencodeStatus, Project, ProjectBrief } from './types'
-import { Modal } from './components/Ui'
+import { Modal, Spinner } from './components/Ui'
 import { FloatingAssistant } from './components/FloatingAssistant'
 import { resolvePageContext } from './pageContext'
 import { HomePage } from './pages/HomePage'
-import { ProjectPage } from './pages/ProjectPage'
-import { PlanPage } from './pages/PlanPage'
-import { RunPage } from './pages/RunPage'
-import { ChannelsPage } from './pages/ChannelsPage'
-import { SecretsPage } from './pages/SecretsPage'
-import { MCPPage } from './pages/MCPPage'
-import { AssistantPage } from './pages/AssistantPage'
-import { SkillsPage } from './pages/SkillsPage'
+
+// Pages other than Home load on demand so the first paint does not carry the
+// whole planner (ProjectPage alone is most of the app code).
+const ProjectPage = lazy(() => import('./pages/ProjectPage').then((m) => ({ default: m.ProjectPage })))
+const PlanPage = lazy(() => import('./pages/PlanPage').then((m) => ({ default: m.PlanPage })))
+const RunPage = lazy(() => import('./pages/RunPage').then((m) => ({ default: m.RunPage })))
+const ChannelsPage = lazy(() => import('./pages/ChannelsPage').then((m) => ({ default: m.ChannelsPage })))
+const SecretsPage = lazy(() => import('./pages/SecretsPage').then((m) => ({ default: m.SecretsPage })))
+const MCPPage = lazy(() => import('./pages/MCPPage').then((m) => ({ default: m.MCPPage })))
+const AssistantPage = lazy(() => import('./pages/AssistantPage').then((m) => ({ default: m.AssistantPage })))
+const SkillsPage = lazy(() => import('./pages/SkillsPage').then((m) => ({ default: m.SkillsPage })))
 
 export function App() {
   const [projects, setProjects] = useState<Project[]>([])
@@ -288,6 +291,7 @@ export function App() {
       </aside>
 
       <main className="main">
+        <Suspense fallback={<div className="panel"><Spinner label="Cargando…" /></div>}>
         <Routes>
           <Route
             path="/"
@@ -316,6 +320,7 @@ export function App() {
           <Route path="/secrets" element={<SecretsPage />} />
           <Route path="/mcp" element={<MCPPage />} />
         </Routes>
+        </Suspense>
       </main>
 
       {location.pathname !== '/assistant' && (
