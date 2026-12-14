@@ -14,10 +14,11 @@
   automatizaciones de opencode, disparadores de Nexus y permisos
   guardados por proyecto, sobre la API HTTP, con tests sin ventana.
   P2 implementado en el cliente: command palette, mini ventana de run y
-  vigilancia opt-in de carpetas. P3 publicado en `v0.1.1`; P4 (suite única y updater firmado) en `v0.2.0`, ampliado en `v0.2.1` con
-  el instalador Windows de suite. Contrato en [UI nativa](native-ui.md):
-  un solo perfil, versión única y actualizaciones firmadas. Pendiente: verificación manual del instalador en
-  Windows real y de la ventana en Linux.
+  vigilancia opt-in de carpetas. P3 publicado en `v0.1.1`; P4 (suite única y updater firmado) en
+  `v0.2.0`, ampliado en `v0.2.1` con el instalador Windows de suite. Contrato en [UI nativa](native-ui.md):
+  un solo perfil, versión única y actualizaciones firmadas. Pendiente:
+  verificación manual del instalador Windows de suite en Windows real y de la
+  ventana en Linux.
 - **Decisión:** extender Nexus con un cliente de escritorio nativo, local.
 - **Núcleo:** `nexusd`, SQLite, runner, asistente y API quedan como están.
 - **Cliente:** app Mygo nativa para Windows primero; Linux y macOS después.
@@ -62,7 +63,8 @@ opencode local
   API HTTP.
 - `nexusd` sigue manejando SQLite, runs, sesiones, permisos, secrets, MCP,
   skills, Telegram y opencode.
-- Todo queda en la máquina del usuario. No hay modo servidor en el MVP.
+- Todo queda en la máquina del usuario. No hay un modo servidor remoto ni
+  multiusuario; la suite expone la web local.
 - El web UI y el cliente nativo pueden convivir.
 
 Ver [arquitectura](architecture.md).
@@ -189,16 +191,16 @@ recurso de MyGo y queda junto al ejecutable, donde el desktop lo busca.
 1. **Portable Windows**: `nexus-desktop-<version>-windows-amd64-portable.zip`
    con `Nexus Desktop.exe`, `nexusd.exe`, icono, README y LICENSE. Sirve
    para probar sin instalar; desinstalar es borrar la carpeta.
-2. **Instalador Windows**: `nexus-desktop-setup-<version>-amd64.exe`
-   (NSIS de MyGo), por usuario en
-   `%LOCALAPPDATA%\Programs\Nexus Desktop`, sin admin, con acceso directo,
-   entrada en Configuración > Aplicaciones, registro de `nexus://` y
-   desinstalador que conserva los datos. En Windows MyGo descarga NSIS
-   solo; en Linux hace falta `makensis` instalado o el script avisa y
-   entrega solo el portable.
-3. **Linux**: portable `.tar.gz` equivalente, archive + `install.sh` por
-   usuario en `~/.local/nexus-desktop.app` (con `--uninstall` que conserva
-   datos), y `.deb`/`.rpm`/`PKGBUILD` de MyGo.
+2. **Instalador Windows (suite)**: `scripts/install.ps1` descarga la suite
+   firmada, verifica SHA-256, instala `Nexus Desktop.exe` + `nexusd.exe` en
+   `%LOCALAPPDATA%\Programs\Nexus Desktop`, registra la tarea `NexusPlanner` al
+   iniciar sesión, crea el acceso del menú Inicio, registra `nexus://` y deja
+   la web disponible. `-Uninstall` conserva los datos. El NSIS de MyGo queda
+   como artefacto local opcional, fuera del release.
+3. **Linux (suite)**: `scripts/install.sh` instala desktop + `nexusd` + web en
+   `~/.local/nexus-desktop.app`, registra el servicio y crea el comando/entrada
+   de menú. `.deb`/`.rpm`/`PKGBUILD` quedan como artefactos locales opcionales,
+   fuera del release y sin updater.
 
 Datos y config viven fuera de la carpeta de la app (datos en
 `~/.nexus-planner/data` o `%LOCALAPPDATA%\NexusPlanner\data`, ajustes en

@@ -628,7 +628,7 @@ sin uso —el bot solo pollea los globales— con borrado para limpiarlos.
 
 ## 21. Ajustes de la app
 
-**Ruta actual:** no existe; el modelo del asistente está dentro de Asistente.
+**Ruta actual:** `/settings` (sidebar **Ajustes**).
 
 **Para qué:** controlar el cliente y su relación con el daemon.
 
@@ -641,7 +641,8 @@ sin uso —el bot solo pollea los globales— con borrado para limpiarlos.
 - Bandeja: mostrar icono, minimizar a bandeja, cerrar a bandeja.
 - Notificaciones: activar, sonido, solo cuando no está activa.
 - Atajos: asistente global, command palette.
-- Updates: canal, buscar, instalar.
+- Updates: versión de suite/daemon, buscar, instalar, reiniciar; el update
+  reemplaza desktop + daemon + web y conserva datos.
 - Datos: abrir carpeta de datos, logs, backup.
 
 **Prioridad:** P0 (versión mínima: conexión, opencode, updates).
@@ -650,7 +651,7 @@ sin uso —el bot solo pollea los globales— con borrado para limpiarlos.
 
 ## 22. Acerca de / actualizaciones
 
-**Ruta actual:** no existe.
+**Ruta actual:** dentro de **Ajustes → Actualizaciones**.
 
 **Para qué:** versión, changelog, estado del updater.
 

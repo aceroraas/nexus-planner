@@ -252,7 +252,8 @@ Reglas:
 - Apariencia.
 - Bandeja/notificaciones.
 - Atajos.
-- Updates.
+- Actualizaciones: versión de suite y daemon, buscar, instalar y reiniciar.
+  El update reemplaza desktop + daemon + web y conserva los datos.
 - Datos/logs.
 
 ## Interacciones nativas
