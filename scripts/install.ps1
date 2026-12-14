@@ -128,7 +128,9 @@ Get-Content "$EnvFile" | ForEach-Object {
     Set-Item -Path ("Env:" + `$matches[1].Trim()) -Value `$matches[2].Trim()
   }
 }
-& "$SuiteDir\nexusd.exe"
+$log = "$DataDir\nexusd.log"
+if ((Test-Path $log) -and ((Get-Item $log).Length -gt 5MB)) { Remove-Item $log -Force }
+& "$SuiteDir\nexusd.exe" *>> $log
 "@ | Set-Content -Encoding UTF8 $RunScript
 }
 

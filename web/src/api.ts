@@ -1,4 +1,4 @@
-import type { AssistantJob, AssistantMessage, AutomationInfo, Channel, MCPConfig, MCPInfo, TriggerInfo, TelegramChannel, ModelInfo, OpenCodeProject, OpencodeStatus, OpencodeUpdate, PageContext, Plan, Project, ProjectBrief, ProjectTelegram, PermissionRequest, PromptFile, Run, SecretMeta, SessionMessage, SkillInfo, Step, Task, VersionInfo } from './types'
+import type { AssistantJob, AssistantMessage, AutomationInfo, Channel, MCPConfig, MCPInfo, TriggerInfo, TelegramChannel, ModelInfo, OpenCodeProject, OpencodeStatus, OpencodeUpdate, PageContext, Plan, Project, ProjectBrief, ProjectTelegram, PermissionRequest, Attachment, PromptFile, Run, SecretMeta, SessionMessage, SkillInfo, Step, Task, VersionInfo } from './types'
 import { ApiError } from './errors'
 
 type ErrorBody = { error?: string; detail?: string }
@@ -60,6 +60,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
 }
 
+
+export const attachmentURL = (id: string) => `/api/attachments/${encodeURIComponent(id)}`
 
 export const api = {
   status: (signal?: AbortSignal) => request<OpencodeStatus>('/api/opencode/status', { signal }),

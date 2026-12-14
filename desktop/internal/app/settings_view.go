@@ -97,6 +97,7 @@ func (a *App) settingsView(st state) {
 		ui.Text("Escritorio").Style(head)
 		ui.Checkbox(a.setTray, "Mostrar icono en la bandeja del sistema")
 		ui.Checkbox(a.setNotify, "Notificaciones nativas (runs, aprobaciones, asistente)")
+		ui.Text("Atajo global: Ctrl+Shift+Space (Cmd+Shift+Space en macOS) abre el asistente desde cualquier app; requiere Nexus en la bandeja.").Style(small)
 		ui.Checkbox(a.setOpenAtLogin, "Abrir Nexus Desktop al iniciar sesión")
 		ui.Text("Cerrar la ventana sigue saliendo de la app; el daemon que inicies desde acá queda corriendo.").Style(small)
 

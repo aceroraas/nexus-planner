@@ -15,9 +15,9 @@ import {
   Stack,
   Trash,
 } from '@phosphor-icons/react'
-import { api } from '../api'
+import { api, attachmentURL } from '../api'
 import { friendlyError, isAbortError, isNotFound } from '../errors'
-import type { AutomationInfo, ProjectTelegram, TriggerInfo, ModelInfo, Plan, Project, Run, SecretMeta, SkillInfo, Task, TaskStatus } from '../types'
+import type { Attachment, AutomationInfo, ProjectTelegram, TriggerInfo, ModelInfo, Plan, Project, Run, SecretMeta, SkillInfo, Task, TaskStatus } from '../types'
 import { EmptyState, ErrorBox, Modal, Spinner, StatusPill } from '../components/Ui'
 import { SkillPicker } from '../components/SkillPicker'
 import { SecretPicker } from '../components/SecretPicker'
@@ -1459,10 +1459,43 @@ function TaskModal({
   const [effort, setEffort] = useState(task?.effort ?? '')
   const [selectedSkills, setSelectedSkills] = useState<string[]>(task?.skills ?? [])
   const [selectedSecrets, setSelectedSecrets] = useState<string[]>(task?.secrets ?? [])
+  const [attachments, setAttachments] = useState<Attachment[]>(task?.attachments ?? [])
+  const imageRef = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const variants = models.find((m) => `${m.provider_id}/${m.id}` === model)?.variants.map((v) => v.id) ?? []
+
+  const addTaskImages = async (list: FileList | null) => {
+    if (!list) return
+    setError(null)
+    const next: Attachment[] = []
+    for (const file of Array.from(list)) {
+      if (!file.type.startsWith('image/')) {
+        setError('Solo se pueden adjuntar imágenes.')
+        continue
+      }
+      if (file.size > 8 * 1024 * 1024) {
+        setError('Cada imagen puede pesar hasta 8 MB.')
+        continue
+      }
+      try {
+        const uri = await readImageDataURL(file)
+        next.push({ name: file.name, mime: file.type, size: file.size, data: uri })
+      } catch (err) {
+        setError(friendlyError(err))
+      }
+    }
+    setAttachments((prev) => {
+      const merged = [...prev, ...next]
+      if (merged.length > 6) {
+        setError('Hasta 6 imágenes por tarea.')
+        return merged.slice(0, 6)
+      }
+      return merged
+    })
+    if (imageRef.current) imageRef.current.value = ''
+  }
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
@@ -1485,6 +1518,7 @@ function TaskModal({
         effort,
         skills: selectedSkills,
         secrets: selectedSecrets,
+        attachments,
       }
       const saved = task
         ? await api.updateTask(task.id, input)
@@ -1612,6 +1646,26 @@ function TaskModal({
           </>
         )}
 
+        <div className="field-block">
+          <span className="field-label">Imágenes adjuntas (opcional)</span>
+          <input ref={imageRef} type="file" hidden multiple accept="image/*" onChange={(e) => void addTaskImages(e.target.files)} />
+          <button type="button" className="btn btn-ghost" onClick={() => imageRef.current?.click()}>
+            <Plus size={14} /> Adjuntar imagen
+          </button>
+          {attachments.length > 0 && (
+            <div className="chat-attachments task-attachments">
+              {attachments.map((a, index) => (
+                <span key={a.id ?? `new-${index}`} className="task-attachment">
+                  <img src={a.data || (a.id ? attachmentURL(a.id) : '')} alt={a.name} />
+                  <button type="button" className="icon-btn" aria-label={`Quitar ${a.name}`} onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== index))}>
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          <p className="hint">Las imágenes se envían como contexto a cada paso. Hasta 6, 8 MB cada una. El modelo del paso debe aceptar imágenes.</p>
+        </div>
         {repeat > 0 && (
           <p className="hint">Se ejecuta cada {formatInterval(repeat)} y conserva los últimos 3 runs. El plan/tarea no se borra.</p>
         )}
@@ -1625,6 +1679,15 @@ function TaskModal({
       </form>
     </Modal>
   )
+}
+
+function readImageDataURL(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result))
+    reader.onerror = () => reject(reader.error)
+    reader.readAsDataURL(file)
+  })
 }
 
 function formatInterval(seconds: number): string {

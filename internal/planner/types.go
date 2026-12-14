@@ -54,26 +54,27 @@ type Project struct {
 }
 
 type Task struct {
-	ID            string     `json:"id"`
-	ProjectID     string     `json:"project_id"`
-	Title         string     `json:"title"`
-	Description   string     `json:"description"`
-	Status        string     `json:"status"`
-	Priority      int        `json:"priority"`
-	DueAt         *time.Time `json:"due_at,omitempty"`
-	PlanID        *string    `json:"plan_id,omitempty"`
-	RepeatSeconds int        `json:"repeat_seconds"`
-	NextRunAt     *time.Time `json:"next_run_at,omitempty"`
-	LastRunAt     *time.Time `json:"last_run_at,omitempty"`
-	Mode          string     `json:"mode"`
-	DirectPrompt  string     `json:"direct_prompt"`
-	Directory     string     `json:"directory"`
-	Model         string     `json:"model"`
-	Effort        string     `json:"effort"`
-	Skills        []string   `json:"skills"`
-	Secrets       []string   `json:"secrets"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
+	ID            string       `json:"id"`
+	ProjectID     string       `json:"project_id"`
+	Title         string       `json:"title"`
+	Description   string       `json:"description"`
+	Status        string       `json:"status"`
+	Priority      int          `json:"priority"`
+	DueAt         *time.Time   `json:"due_at,omitempty"`
+	PlanID        *string      `json:"plan_id,omitempty"`
+	RepeatSeconds int          `json:"repeat_seconds"`
+	NextRunAt     *time.Time   `json:"next_run_at,omitempty"`
+	LastRunAt     *time.Time   `json:"last_run_at,omitempty"`
+	Mode          string       `json:"mode"`
+	DirectPrompt  string       `json:"direct_prompt"`
+	Directory     string       `json:"directory"`
+	Model         string       `json:"model"`
+	Effort        string       `json:"effort"`
+	Skills        []string     `json:"skills"`
+	Secrets       []string     `json:"secrets"`
+	Attachments   []Attachment `json:"attachments,omitempty"`
+	CreatedAt     time.Time    `json:"created_at"`
+	UpdatedAt     time.Time    `json:"updated_at"`
 }
 
 type Plan struct {

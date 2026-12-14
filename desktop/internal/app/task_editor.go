@@ -23,6 +23,8 @@ type taskDraft struct {
 	directPrompt, directory, model, effort                          *ui.Signal[string]
 	skills, secrets                                                 *nameChecks
 	skillAdd, secretAdd                                             *ui.Signal[string]
+	attachments                                                     []nexusapi.Attachment
+	attachmentsRev                                                  *ui.Signal[int]
 	initial                                                         string
 }
 
@@ -49,23 +51,25 @@ var repeatOptions = []struct {
 
 func newTaskDraft(projectID string, task *nexusapi.Task) *taskDraft {
 	d := &taskDraft{
-		projectID:    projectID,
-		title:        ui.NewSignal(""),
-		description:  ui.NewSignal(""),
-		status:       ui.NewSignal("inbox"),
-		priority:     ui.NewSignal("1"),
-		due:          ui.NewSignal(""),
-		mode:         ui.NewSignal("plan"),
-		repeat:       ui.NewSignal("0"),
-		planID:       ui.NewSignal(""),
-		directPrompt: ui.NewSignal(""),
-		directory:    ui.NewSignal(""),
-		model:        ui.NewSignal(""),
-		effort:       ui.NewSignal(""),
-		skills:       newNameChecks(nil),
-		secrets:      newNameChecks(nil),
-		skillAdd:     ui.NewSignal(""),
-		secretAdd:    ui.NewSignal(""),
+		projectID:      projectID,
+		title:          ui.NewSignal(""),
+		description:    ui.NewSignal(""),
+		status:         ui.NewSignal("inbox"),
+		priority:       ui.NewSignal("1"),
+		due:            ui.NewSignal(""),
+		mode:           ui.NewSignal("plan"),
+		repeat:         ui.NewSignal("0"),
+		planID:         ui.NewSignal(""),
+		directPrompt:   ui.NewSignal(""),
+		directory:      ui.NewSignal(""),
+		model:          ui.NewSignal(""),
+		effort:         ui.NewSignal(""),
+		skills:         newNameChecks(nil),
+		secrets:        newNameChecks(nil),
+		skillAdd:       ui.NewSignal(""),
+		secretAdd:      ui.NewSignal(""),
+		attachmentsRev: ui.NewSignal(0),
+		attachments:    []nexusapi.Attachment{},
 	}
 	if task != nil {
 		d.id = task.ID
@@ -93,6 +97,7 @@ func newTaskDraft(projectID string, task *nexusapi.Task) *taskDraft {
 		d.effort.Set(task.Effort)
 		d.skills = newNameChecks(task.Skills)
 		d.secrets = newNameChecks(task.Secrets)
+		d.attachments = append([]nexusapi.Attachment{}, task.Attachments...)
 	}
 	d.initial = d.snapshot()
 	return d
@@ -109,6 +114,7 @@ func (d *taskDraft) snapshot() string {
 		d.due.Peek(), d.mode.Peek(), d.repeat.Peek(), d.planID.Peek(),
 		d.directPrompt.Peek(), d.directory.Peek(), d.model.Peek(), d.effort.Peek(),
 		strings.Join(d.skills.selected(), ","), strings.Join(d.secrets.selected(), ","),
+		attachmentSignature(d.attachments),
 	}
 	return strings.Join(parts, "\x00")
 }
@@ -170,6 +176,7 @@ func (d *taskDraft) input(cat catalog) (nexusapi.TaskInput, []string) {
 		Effort:        strings.TrimSpace(d.effort.Peek()),
 		Skills:        d.skills.selected(),
 		Secrets:       d.secrets.selected(),
+		Attachments:   append([]nexusapi.Attachment{}, d.attachments...),
 	}, problems
 }
 
@@ -253,6 +260,26 @@ func (a *App) taskEditorView(st state) {
 		ui.TextInput(draft.title).Placeholder("Qué hay que lograr")
 		ui.Text("Detalle / criterios de aceptación").Style(body)
 		ui.TextArea(draft.description).Placeholder("Qué significa que esté cumplido")
+
+		ui.Dynamic(func() {
+			draft.attachmentsRev.Get()
+			ui.Column().Style(section).Children(func() {
+				ui.Text("Imágenes adjuntas (opcional)").Style(body)
+				ui.Row().Style(rowGap).Children(func() {
+					ui.Button("Adjuntar imagen").OnClick(func() { a.attachTaskImages(draft) })
+					if len(draft.attachments) > 0 {
+						ui.Text(fmt.Sprintf("%d imagen(es), se envían a cada paso; el modelo debe aceptar imágenes", len(draft.attachments))).Style(small)
+					}
+				})
+				for i, att := range draft.attachments {
+					i := i
+					ui.Row().Style(rowGap).Children(func() {
+						ui.Text(att.Name).Style(small)
+						ui.Button("Quitar").OnClick(func() { a.removeTaskImage(draft, i) })
+					})
+				}
+			})
+		})
 
 		ui.Row().Style(rowGap).Children(func() {
 			ui.Column().Style(section).Children(func() {
@@ -371,6 +398,45 @@ func (a *App) taskEditorView(st state) {
 			func() { a.openProject(draft.projectID) },
 			func() { a.deleteTask() })
 	})
+}
+
+func attachmentSignature(atts []nexusapi.Attachment) string {
+	parts := make([]string, 0, len(atts))
+	for _, a := range atts {
+		parts = append(parts, a.ID+"|"+a.Name+"|"+a.MIME+"|"+fmt.Sprint(a.Size)+"|"+fmt.Sprint(a.Data != ""))
+	}
+	return strings.Join(parts, "\x00")
+}
+
+func (a *App) attachTaskImages(draft *taskDraft) {
+	paths, err := a.pickImages()
+	if err != nil {
+		a.post(func(st *state) { st.err = "No pude abrir el selector de imágenes: " + err.Error() })
+		return
+	}
+	next := append([]nexusapi.Attachment{}, draft.attachments...)
+	for _, path := range paths {
+		att, err := readImageAttachment(path)
+		if err != nil {
+			a.post(func(st *state) { st.err = err.Error() })
+			continue
+		}
+		next = append(next, att)
+	}
+	if len(next) > 6 {
+		next = next[:6]
+		a.post(func(st *state) { st.err = "Hasta 6 imágenes por tarea." })
+	}
+	draft.attachments = next
+	draft.attachmentsRev.Set(draft.attachmentsRev.Peek() + 1)
+}
+
+func (a *App) removeTaskImage(draft *taskDraft, index int) {
+	if index < 0 || index >= len(draft.attachments) {
+		return
+	}
+	draft.attachments = append(draft.attachments[:index], draft.attachments[index+1:]...)
+	draft.attachmentsRev.Set(draft.attachmentsRev.Peek() + 1)
 }
 
 func (a *App) cancelTaskEditor() {

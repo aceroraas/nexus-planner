@@ -15,6 +15,18 @@ import (
 // endpoint may fail on its own (sin opencode los permisos responden vacío,
 // sin daemon todo falla): whatever arrived is shown and the first error is
 // reported in Spanish instead of blanking the screen.
+// OpenAssistantFromShortcut is called by the system-wide shortcut on the
+// main thread after the window was restored. It never leaves a task or plan
+// editor with an unsaved draft: in those screens the window only comes to
+// the front.
+func (a *App) OpenAssistantFromShortcut() {
+	st := a.snapshot()
+	if st.screen == screenTaskEditor || st.screen == screenPlanEditor {
+		return
+	}
+	a.openAssistant()
+}
+
 func (a *App) openAssistant() {
 	a.post(func(st *state) {
 		st.screen, st.loading, st.err, st.notice = screenAssistant, true, "", ""
@@ -103,19 +115,22 @@ func (a *App) sendAssistant() {
 	if st.busy || st.assistantJob.Running() {
 		return
 	}
+	files := append([]nexusapi.Attachment{}, st.assistantFiles...)
 	a.post(func(st *state) {
 		st.busy, st.err, st.notice = true, "", ""
 		a.assistantDraft.Set("")
+		st.assistantFiles = nil
 	})
 	go func() {
 		ctx, cancel := apiCtx()
 		defer cancel()
-		user, job, err := a.client.SendGlobalAssistant(ctx, text)
+		user, job, err := a.client.SendGlobalAssistantWithFiles(ctx, text, promptFiles(files))
 		a.post(func(st *state) {
 			st.busy = false
 			if err != nil {
-				// Give the text back so nothing typed is lost.
+				// Give the text and images back so nothing typed is lost.
 				a.assistantDraft.Set(text)
+				st.assistantFiles = files
 				st.err = "No pude enviar el mensaje: " + err.Error()
 				return
 			}
@@ -187,10 +202,33 @@ func (a *App) clearAssistant() {
 				return
 			}
 			st.assistantMessages = nil
+			st.assistantFiles = nil
 			st.assistantJob = nexusapi.AssistantJob{Status: "idle"}
 			st.notice = "Historial limpio. El asistente empieza de cero."
 		})
 	}()
+}
+
+func (a *App) attachAssistantImages() {
+	paths, err := a.pickImages()
+	if err != nil {
+		a.post(func(st *state) { st.err = "No pude abrir el selector de imágenes: " + err.Error() })
+		return
+	}
+	for _, path := range paths {
+		att, err := readImageAttachment(path)
+		if err != nil {
+			a.post(func(st *state) { st.err = err.Error() })
+			continue
+		}
+		a.post(func(st *state) {
+			if len(st.assistantFiles) >= 6 {
+				st.err = "Hasta 6 imágenes por mensaje."
+				return
+			}
+			st.assistantFiles = append(st.assistantFiles, att)
+		})
+	}
 }
 
 func assistantJobLine(job nexusapi.AssistantJob) string {
@@ -271,6 +309,9 @@ func (a *App) assistantView(st state) {
 					label += " · " + msg.CreatedAt.Local().Format("2006-01-02 15:04")
 				}
 				ui.Text(label).Style(small)
+				if len(msg.Attachments) > 0 {
+					ui.Text("Imágenes: " + attachmentNames(msg.Attachments)).Style(small)
+				}
 				ui.Text(truncate(msg.Content, 4000)).Style(body)
 				for _, act := range msg.DecodedActions() {
 					if act.Detail != "" {
@@ -289,6 +330,25 @@ func (a *App) assistantView(st state) {
 
 		ui.Text("Tu mensaje").Style(head)
 		ui.TextArea(a.assistantDraft).Placeholder("Ej.: armá un plan para cerrar el P0 del desktop")
+		ui.Row().Style(rowGap).Children(func() {
+			ui.Button("Adjuntar imagen").OnClick(func() { a.attachAssistantImages() })
+			if len(st.assistantFiles) > 0 {
+				ui.Text(fmt.Sprintf("%d imagen(es)", len(st.assistantFiles))).Style(small)
+			}
+		})
+		for i, att := range st.assistantFiles {
+			i := i
+			ui.Row().Style(rowGap).Children(func() {
+				ui.Text(att.Name).Style(small)
+				ui.Button("Quitar").OnClick(func() {
+					a.post(func(st *state) {
+						if i >= 0 && i < len(st.assistantFiles) {
+							st.assistantFiles = append(st.assistantFiles[:i], st.assistantFiles[i+1:]...)
+						}
+					})
+				})
+			})
+		}
 		ui.Row().Style(rowGap).Children(func() {
 			label := "Enviar mensaje"
 			if st.assistantJob.Running() {

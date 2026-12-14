@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { CornersOut, Gear, Image, Paperclip, PaperPlaneTilt, SpeakerHigh, Sparkle, Trash, X } from '@phosphor-icons/react'
-import { api } from '../api'
+import { api, attachmentURL } from '../api'
 import { friendlyError } from '../errors'
-import type { AssistantMessage, ModelInfo, Project, PromptFile } from '../types'
+import type { AssistantMessage, Attachment, ModelInfo, Project } from '../types'
 import { Spinner } from '../components/Ui'
 import { ChatMessage, messagesEqual } from '../components/Chat'
 import { AssistantPermissions } from '../components/AssistantPermissions'
@@ -11,12 +11,12 @@ import { ModelPicker } from '../components/ModelPicker'
 import { openFloatingAssistant } from '../floating'
 import { resolvePageContext } from '../pageContext'
 
-type Attachment = PromptFile & { size: number }
+type PendingAttachment = Attachment & { uri: string }
 
 export function AssistantPage({ projects, onNewProject }: { projects: Project[]; onNewProject: () => void }) {
   const [messages, setMessages] = useState<AssistantMessage[]>([])
   const [text, setText] = useState('')
-  const [files, setFiles] = useState<Attachment[]>([])
+  const [files, setFiles] = useState<PendingAttachment[]>([])
   const [loading, setLoading] = useState(true)
   const [retryNonce, setRetryNonce] = useState(0)
   const [posting, setPosting] = useState(false)
@@ -149,32 +149,52 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
   const addFiles = async (list: FileList | null) => {
     if (!list) return
     setActionError(null)
-    const next: Attachment[] = []
+    const next: PendingAttachment[] = []
     for (const file of Array.from(list)) {
-      if (file.size > 12 * 1024 * 1024) {
-        setActionError('El archivo supera 12 MB.')
+      if (!file.type.startsWith('image/')) {
+        setActionError('Solo se pueden adjuntar imágenes.')
+        continue
+      }
+      if (file.size > 8 * 1024 * 1024) {
+        setActionError('Cada imagen puede pesar hasta 8 MB.')
+        continue
+      }
+      if (selectedModel && !selectedModel.input.includes('image')) {
+        setActionError('El modelo elegido no acepta imágenes. Elegí uno con capacidad de imagen.')
         continue
       }
       try {
         const uri = await readDataURL(file)
-        next.push({ uri, name: file.name, size: file.size })
+        next.push({ uri, name: file.name, mime: file.type, size: file.size })
       } catch (err) {
         setActionError(friendlyError(err))
       }
     }
-    setFiles((prev) => [...prev, ...next])
+    setFiles((prev) => {
+      const merged = [...prev, ...next]
+      if (merged.length > 6) {
+        setActionError('Hasta 6 imágenes por mensaje.')
+        return merged.slice(0, 6)
+      }
+      return merged
+    })
     if (fileRef.current) fileRef.current.value = ''
   }
 
   const send = async (value?: string) => {
     const content = (value ?? text).trim()
     if (!content || sending || posting || postingRef.current) return
+    if (files.length > 0 && selectedModel && !selectedModel.input.includes('image')) {
+      setActionError('El modelo elegido no acepta imágenes. Elegí uno con capacidad de imagen.')
+      return
+    }
     const pending: AssistantMessage = {
       id: `pending-${Date.now()}`,
       project_id: '',
       role: 'user',
       content,
       actions: '[]',
+      attachments: files.map((f) => ({ name: f.name, mime: f.mime, size: f.size, data: f.uri })),
       created_at: new Date().toISOString(),
     }
     forceScroll.current = true
@@ -369,8 +389,8 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
 
         <AssistantPermissions active={sending} />
         <div className="composer">
-          <input ref={fileRef} type="file" hidden multiple onChange={(e) => void addFiles(e.target.files)} />
-          <button className="icon-btn attach-btn" onClick={() => fileRef.current?.click()} title="Adjuntar archivo o foto" aria-label="Adjuntar archivo o foto">
+          <input ref={fileRef} type="file" hidden multiple accept="image/*" onChange={(e) => void addFiles(e.target.files)} />
+          <button className="icon-btn attach-btn" onClick={() => fileRef.current?.click()} title="Adjuntar imagen" aria-label="Adjuntar imagen">
             <Paperclip size={18} aria-hidden="true" />
           </button>
           <textarea

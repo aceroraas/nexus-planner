@@ -308,6 +308,17 @@ func (r *Runner) execute(ctx context.Context, runID string) {
 			failure = rs.Title + ": " + secErr.Error()
 			break
 		}
+		if task != nil {
+			for _, a := range task.Attachments {
+				if a.ID == "" {
+					continue
+				}
+				path := r.store.AttachmentPath(a.ID)
+				if _, statErr := os.Stat(path); statErr == nil {
+					files = append(files, opencode.PromptFile{URI: "file://" + path, Name: a.Name})
+				}
+			}
+		}
 		prompt := composePrompt(plan, project, *rs, i, len(run.Steps), lastOutput, notes, task)
 		promptCtx, promptCancel := context.WithTimeout(ctx, 2*time.Minute)
 		perr := r.oc.Prompt(promptCtx, session.ID, prompt, rs.Skills, files)

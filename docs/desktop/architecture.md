@@ -257,6 +257,44 @@ Implementado en `v0.2.0`; Windows alineado en `v0.2.1`:
   rotar la pública y publicar un release de reinstalación manual.
 - Firmar el instalador con certificado de código queda pendiente.
 
+## Atajo, logs e imágenes
+
+### Atajo global
+
+`mygo.GlobalShortcut.RegisterWith("CmdOrCtrl+Shift+Space")` se registra en
+`WhenReady`, después de crear la ventana y la bandeja. Trae la ventana al frente
+y abre el asistente. En Wayland lo bindea el desktop vía XDG portal, con
+`ID`/`Description`; requiere la entrada `.desktop` instalada. En X11, Windows y
+macOS lo toma la app. En un editor con borrador solo enfoca la ventana, para no
+perder cambios. La web no puede ofrecer atajos globales.
+
+### Logs
+
+El desktop lee las últimas 250 líneas de:
+
+- `data/nexusd.log` cuando el desktop arrancó el daemon;
+- `journalctl --user -u nexusd` cuando corre como servicio de usuario (Linux);
+- el archivo con la salida redirigida de la tarea Windows.
+
+`opencode` hereda stdout/stderr del daemon cuando lo arranca Nexus; si se usa un
+`NEXUS_OPENCODE_URL` externo, sus logs quedan en ese servidor. La vista enmascara
+tokens/passwords y no incluye una terminal integrada: opencode ya tiene la suya.
+
+### Imágenes
+
+El núcleo guarda las imágenes en `<data>/attachments/<id>` (`0600`) y la metadata
+en SQLite (`attachments`, `task_attachments`, `assistant_attachments`). La API
+las expone en `GET /api/attachments/{id}` detrás de Basic Auth.
+
+- Asistente: `files` con data URLs de hasta 8 MB; el servicio guarda las
+  imágenes y las vincula al mensaje de usuario. La historia devuelve metadata y
+  la web renderiza thumbnails.
+- Tareas: `attachments` en el alta/edición; hasta 6 imágenes por tarea y 8 MB
+  cada una. El runner las pasa a cada paso como `PromptFile` con `file://`.
+- Límites y MIME se validan en el daemon; solo `image/*`. Los archivos no se
+  versionan y sobreviven a los updates porque viven en la carpeta de datos.
+- No hay audio ni micrófono en esta entrega.
+
 ## Compatibilidad con el núcleo
 
 - La API actual es el contrato.

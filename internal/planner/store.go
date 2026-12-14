@@ -19,7 +19,8 @@ import (
 var ErrNotFound = errors.New("planner: not found")
 
 type Store struct {
-	db *sql.DB
+	db        *sql.DB
+	attachDir string
 }
 
 func Open(path string) (*Store, error) {
@@ -31,7 +32,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	s := &Store{db: db}
+	s := &Store{db: db, attachDir: filepath.Join(filepath.Dir(path), "attachments")}
 	if err := s.migrate(context.Background()); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -135,6 +136,25 @@ CREATE TABLE IF NOT EXISTS assistant_messages (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_assistant_messages ON assistant_messages(project_id, created_at);
+CREATE TABLE IF NOT EXISTS attachments (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS task_attachments (
+  task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  attachment_id TEXT NOT NULL REFERENCES attachments(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (task_id, attachment_id)
+);
+CREATE TABLE IF NOT EXISTS assistant_attachments (
+  message_id TEXT NOT NULL,
+  attachment_id TEXT NOT NULL REFERENCES attachments(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (message_id, attachment_id)
+);
 CREATE TABLE IF NOT EXISTS channels (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -418,6 +438,9 @@ func (s *Store) ListTasks(ctx context.Context, projectID string) ([]Task, error)
 		}
 		out = append(out, t)
 	}
+	if err := s.attachTasks(ctx, out); err != nil {
+		return nil, err
+	}
 	return out, rows.Err()
 }
 
@@ -502,6 +525,11 @@ func (s *Store) GetTask(ctx context.Context, id string) (Task, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, ErrNotFound
 	}
+	if err == nil {
+		if byTask, aerr := s.TaskAttachments(ctx, []string{t.ID}); aerr == nil {
+			t.Attachments = byTask[t.ID]
+		}
+	}
 	return t, err
 }
 
@@ -523,6 +551,9 @@ func (s *Store) DueTasks(ctx context.Context, now time.Time, limit int) ([]Task,
 		}
 		out = append(out, t)
 	}
+	if err := s.attachTasks(ctx, out); err != nil {
+		return nil, err
+	}
 	return out, rows.Err()
 }
 
@@ -540,6 +571,9 @@ func (s *Store) ActiveRunForTask(ctx context.Context, taskID string) (bool, erro
 }
 
 func (s *Store) DeleteTask(ctx context.Context, id string) error {
+	if err := s.DeleteTaskAttachments(ctx, id); err != nil {
+		return err
+	}
 	res, err := s.db.ExecContext(ctx, `DELETE FROM tasks WHERE id=?`, id)
 	if err != nil {
 		return err
@@ -1042,12 +1076,13 @@ func (s *Store) FailInterruptedRuns(ctx context.Context) (int64, error) {
 // ---- assistant ----
 
 type AssistantMessage struct {
-	ID        string    `json:"id"`
-	ProjectID string    `json:"project_id"`
-	Role      string    `json:"role"`
-	Content   string    `json:"content"`
-	Actions   string    `json:"actions"`
-	CreatedAt time.Time `json:"created_at"`
+	ID          string       `json:"id"`
+	ProjectID   string       `json:"project_id"`
+	Role        string       `json:"role"`
+	Content     string       `json:"content"`
+	Actions     string       `json:"actions"`
+	Attachments []Attachment `json:"attachments,omitempty"`
+	CreatedAt   time.Time    `json:"created_at"`
 }
 
 func (s *Store) AssistantSession(ctx context.Context, projectID string) (string, error) {
@@ -1097,6 +1132,9 @@ func (s *Store) ListAssistantMessages(ctx context.Context, projectID string, lim
 		}
 		m.CreatedAt = parseStamp(created)
 		out = append(out, m)
+	}
+	if err := s.attachMessages(ctx, out); err != nil {
+		return nil, err
 	}
 	// Oldest first for the chat.
 	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
@@ -1386,6 +1424,9 @@ func (s *Store) ListRunMessages(ctx context.Context, runID string, limit int) ([
 		}
 		m.CreatedAt = parseStamp(created)
 		out = append(out, m)
+	}
+	if err := s.attachMessages(ctx, out); err != nil {
+		return nil, err
 	}
 	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
 		out[i], out[j] = out[j], out[i]
@@ -1694,7 +1735,19 @@ func (s *Store) AddGlobalAssistantMessage(ctx context.Context, msg AssistantMess
 }
 
 func (s *Store) ClearGlobalAssistantMessages(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM global_assistant_messages`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM global_assistant_messages`)
+	if err == nil {
+		var ids []string
+		for rows.Next() {
+			var id string
+			if rows.Scan(&id) == nil {
+				ids = append(ids, id)
+			}
+		}
+		rows.Close()
+		_ = s.DeleteMessageAttachments(ctx, ids)
+	}
+	_, err = s.db.ExecContext(ctx, `DELETE FROM global_assistant_messages`)
 	return err
 }
 
@@ -1716,6 +1769,9 @@ func (s *Store) ListGlobalAssistantMessages(ctx context.Context, limit int) ([]A
 		}
 		m.CreatedAt = parseStamp(created)
 		out = append(out, m)
+	}
+	if err := s.attachMessages(ctx, out); err != nil {
+		return nil, err
 	}
 	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
 		out[i], out[j] = out[j], out[i]

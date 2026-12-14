@@ -36,6 +36,7 @@ export type Task = {
   effort: string
   skills: string[]
   secrets: string[]
+  attachments?: Attachment[]
   created_at: string
   updated_at: string
 }
@@ -188,6 +189,7 @@ export type AssistantMessage = {
   role: 'user' | 'assistant'
   content: string
   actions: string
+  attachments?: Attachment[]
   created_at: string
 }
 
@@ -321,3 +323,5 @@ export type ProjectTelegram = {
 }
 
 export type VersionInfo = { service: string; version: string }
+
+export type Attachment = { id?: string; name: string; mime: string; size: number; data?: string; created_at?: string }
