@@ -705,9 +705,11 @@ Cerrar a bandeja no existe todavía (cerrar la ventana sale de la app).
 **Nativo:**
 
 - `Ctrl+K`.
-- Buscar proyectos, planes, tareas, runs, skills, MCP.
-- Acciones: nuevo proyecto, nueva tarea, ejecutar plan, abrir asistente,
-  buscar skills, abrir ajustes.
+- Buscar proyectos, planes, tareas, runs, skills, MCP, secretos, Telegram,
+  permisos del proyecto y automatizaciones.
+- Acciones: nuevo proyecto, nueva tarea, nuevo plan, ejecutar plan, abrir
+  asistente, secretos, skills, MCP, Telegram, ajustes, alertas/permisos del
+  proyecto y automatizaciones.
 - Resultados con tipo y path.
 
 **Prioridad:** P2.

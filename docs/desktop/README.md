@@ -13,8 +13,9 @@
   Telegram global, alertas y canales legacy por proyecto,
   automatizaciones de opencode, disparadores de Nexus y permisos
   guardados por proyecto, sobre la API HTTP, con tests sin ventana.
-  Pendiente: P2 y la verificación manual del instalador en Windows real
-  y de la ventana en Linux.
+  P2 implementado en el cliente: command palette, mini ventana de run y
+  vigilancia opt-in de carpetas. Pendiente: verificación manual del
+  instalador en Windows real y de la ventana en Linux.
 - **Decisión:** extender Nexus con un cliente de escritorio nativo, local.
 - **Núcleo:** `nexusd`, SQLite, runner, asistente y API quedan como están.
 - **Cliente:** app Mygo nativa para Windows primero; Linux y macOS después.
@@ -129,8 +130,9 @@ Ver [arquitectura](architecture.md).
 - Ventana mini de run siempre arriba, con poller propio, aprobación,
   cancelar/reintentar y apertura del run completo. **Implementada en el
   cliente.**
-- Command palette (Ctrl+K) sobre proyectos, tareas, planes, runs, skills y
-  MCP, con acciones de navegación y ejecución. **Implementado en el cliente.**
+- Command palette (Ctrl+K) sobre proyectos, tareas, planes, runs, skills,
+  MCP, secretos, Telegram, permisos y automatizaciones, con acciones de
+  navegación y ejecución. **Implementado en el cliente.**
 - Atajo global del sistema para abrir el asistente.
 - Terminal/logs de opencode.
 - Audio del sistema para el asistente.
