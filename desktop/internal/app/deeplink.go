@@ -250,6 +250,17 @@ func (a *App) HandleOpenURL(raw string) {
 	a.openDeepLink(link)
 }
 
+// HandleSecondInstance forwards nexus:// args from a later launch. MyGo's
+// OnSecondInstance gives the command line; OnOpenURL alone only sees the
+// first launch.
+func (a *App) HandleSecondInstance(args []string) {
+	for _, arg := range args {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(arg)), "nexus://") {
+			a.HandleOpenURL(arg)
+		}
+	}
+}
+
 // takePendingLink returns and clears the launch link, if any (Start).
 func (a *App) takePendingLink() *deepLink {
 	a.mu.Lock()

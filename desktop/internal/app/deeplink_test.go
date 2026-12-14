@@ -233,3 +233,12 @@ func TestDeepLinkLaunchWaitsForWindow(t *testing.T) {
 		t.Fatal("el enlace pendiente se consume una sola vez")
 	}
 }
+
+func TestHandleSecondInstanceForwardsNexusURL(t *testing.T) {
+	a := New(nexusapi.New("http://127.0.0.1:1", "nexus", ""))
+	a.HandleSecondInstance([]string{"--flag", "nexus://settings", "otra-cosa"})
+	link := a.takePendingLink()
+	if link == nil || link.Kind != linkSettings {
+		t.Fatalf("pending link = %+v, quiero settings", link)
+	}
+}

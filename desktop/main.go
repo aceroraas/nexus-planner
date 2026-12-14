@@ -49,6 +49,9 @@ func main() {
 		if showWindow != nil {
 			showWindow()
 		}
+		// A second launch carries the nexus:// URL in its args. OnOpenURL
+		// only covers the first launch, so hand these to the same path.
+		a.HandleSecondInstance(args)
 	})
 
 	mygo.App.WhenReady(func() {
