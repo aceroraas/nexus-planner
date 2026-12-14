@@ -6,8 +6,8 @@ no importa ni duplica el núcleo. El plan completo está en
 
 ## Estado
 
-P0 en curso: Inicio + Proyecto + Plan + Run (lectura y control) y Nuevo
-proyecto con folder picker nativo.
+P0 en curso: Inicio + Proyecto + Plan + Run (lectura y control), Nuevo
+proyecto con folder picker nativo y editores de tarea y plan.
 
 - **Inicio:** estado de conexión con `nexusd` y de opencode, lista de
   proyectos seleccionable. Sin conexión se ve claro, con reintento, y la app
@@ -28,13 +28,34 @@ proyecto con folder picker nativo.
   carpeta, análisis vía API con preview de stack/carpetas clave/comandos,
   brief editable hasta 2.000 caracteres y creación con navegación al
   proyecto. Si la carpeta ya es un proyecto, avisa y ofrece abrirlo.
+- **Editor de tarea** (Nueva/Editar desde Proyecto): objetivo, detalle /
+  criterios, estado, prioridad, vencimiento (AAAA-MM-DD), tipo con plan o
+  directa, repetición, plan asociado, instrucción directa, directorio,
+  modelo/effort desde el catálogo de opencode, skills y secretos por
+  nombre (nunca valores). Validación con todos los problemas a la vez,
+  aviso al descartar cambios y borrado con confirmación (también borra
+  sus runs). Límite de la API: un vencimiento existente no se puede
+  quitar, solo cambiar; el editor lo dice en vez de fingir que guardó.
+- **Editor de plan** (Nuevo/Editar desde Proyecto o desde el plan):
+  nombre, descripción/estrategia, modelo/effort por defecto y el carril
+  completo editable — agregar, quitar y reordenar pasos (subir/bajar),
+  etapa, instrucción, directorio, modelo/effort por paso con la herencia
+  del plan visible, skills, secretos por nombre y aprobación humana.
+  Un paso sin título es error de validación, porque nexusd lo descartaría
+  en silencio al guardar. Borrado con confirmación (también borra runs y
+  sesiones; las tareas quedan sin plan).
+- Sin opencode, el catálogo de modelos/skills responde 503: el editor lo
+  avisa y deja escribir modelo/effort y agregar skills/secretos por
+  nombre. Guardar no depende del catálogo.
 - Cliente API tipado con Basic Auth y errores claros en español.
 - Tests de cliente contra un `nexusd` falso y de navegación sin abrir
   ventana (Tester de Mygo).
 
-Todavía no hay: editor de tarea o plan, asistente, bandeja,
-notificaciones, ajustes, arranque automático de `nexusd`, keyring ni
-instalador. Son las siguientes entregas del P0.
+Todavía no hay: asistente, bandeja, notificaciones, ajustes, arranque
+automático de `nexusd`, keyring ni instalador. Son las siguientes
+entregas del P0. En los editores, el selector de modelo es el select
+nativo (scroll y teclado), todavía sin buscador, y reordenar pasos es
+con botones subir/bajar, sin drag & drop.
 
 ## Requisitos
 

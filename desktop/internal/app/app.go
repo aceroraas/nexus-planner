@@ -1,5 +1,5 @@
 // Package app holds the native client's state and screens: Inicio, Proyecto,
-// Plan and Run, over the nexusd HTTP API. The daemon stays the source of
+// Plan, Run, Nuevo proyecto and the task/plan editors, over the nexusd API. The daemon stays the source of
 // truth; this package only renders what the API returns and sends actions.
 package app
 
@@ -27,6 +27,8 @@ const (
 	screenPlan
 	screenRun
 	screenNewProject
+	screenTaskEditor
+	screenPlanEditor
 )
 
 type state struct {
@@ -47,6 +49,13 @@ type state struct {
 
 	plan nexusapi.Plan
 	run  nexusapi.Run
+
+	// Editores de tarea/plan: borrador en edición y catálogo compartido.
+	catalog        catalog
+	taskDraft      *taskDraft
+	planDraft      *planDraft
+	confirmDelete  bool
+	confirmDiscard bool
 
 	// Nuevo proyecto wizard.
 	newPath      string
@@ -290,8 +299,9 @@ func (a *App) refresh() {
 		a.openPlan(st.plan.ID)
 	case screenRun:
 		a.openRun(st.run.ID)
-	case screenNewProject:
-		// Nothing to reload: the wizard state is local until creation.
+	case screenNewProject, screenTaskEditor, screenPlanEditor:
+		// Nothing to reload: editor drafts are local until saved. Refreshing
+		// must never throw away unsaved edits.
 	}
 }
 
@@ -528,7 +538,7 @@ func (a *App) header() {
 		ui.Spacer()
 		ui.Dynamic(func() {
 			st := a.state.Get()
-			if st.screen != screenHome {
+			if st.screen != screenHome && st.screen != screenTaskEditor && st.screen != screenPlanEditor {
 				ui.Button("Inicio").OnClick(func() { a.loadHome() })
 			}
 			ui.Button("Actualizar").Disabled(st.loading || st.busy).
@@ -588,6 +598,10 @@ func (a *App) content(st state) {
 		a.runView(st)
 	case screenNewProject:
 		a.newProjectView(st)
+	case screenTaskEditor:
+		a.taskEditorView(st)
+	case screenPlanEditor:
+		a.planEditorView(st)
 	}
 }
 
@@ -719,7 +733,11 @@ func (a *App) projectView(st state) {
 			ui.Text(truncate(detail.Project.Description, 400)).Style(muted)
 		}
 
-		ui.Text("Tareas").Style(head)
+		ui.Row().Style(rowGap).Children(func() {
+			ui.Text("Tareas").Style(head)
+			ui.Spacer()
+			ui.PrimaryButton("Nueva tarea").OnClick(func() { a.openTaskEditor(nil) })
+		})
 		if len(detail.Tasks) == 0 {
 			ui.Text("Sin tareas todavía.").Style(muted)
 		}
@@ -734,6 +752,7 @@ func (a *App) projectView(st state) {
 						planID := *task.PlanID
 						ui.Button("Ver plan").OnClick(func() { a.openPlan(planID) })
 					}
+					ui.Button("Editar tarea").OnClick(func() { a.openTaskEditor(&task) })
 					ui.Button("Ejecutar tarea").Disabled(st.busy).
 						OnClick(func() { a.runTask(task.ID) })
 				})
@@ -743,7 +762,11 @@ func (a *App) projectView(st state) {
 			})
 		}
 
-		ui.Text("Planes").Style(head)
+		ui.Row().Style(rowGap).Children(func() {
+			ui.Text("Planes").Style(head)
+			ui.Spacer()
+			ui.PrimaryButton("Nuevo plan").OnClick(func() { a.openPlanEditor(nil) })
+		})
 		if len(detail.Plans) == 0 {
 			ui.Text("Sin planes todavía.").Style(muted)
 		}
@@ -757,6 +780,7 @@ func (a *App) projectView(st state) {
 					}
 					ui.Spacer()
 					ui.Button("Ver plan").OnClick(func() { a.openPlan(plan.ID) })
+					ui.Button("Editar plan").OnClick(func() { a.openPlanEditorByID(plan.ID) })
 					ui.PrimaryButton("Ejecutar plan").Disabled(st.busy).
 						OnClick(func() { a.runPlan(plan.ID, "") })
 				})
@@ -794,6 +818,7 @@ func (a *App) planView(st state) {
 			ui.Button("← Proyecto").OnClick(func() { a.openProject(st.projectID) })
 			ui.Text(plan.Name).Style(head)
 			ui.Spacer()
+			ui.Button("Editar plan").OnClick(func() { a.openPlanEditor(&plan) })
 			ui.PrimaryButton("Ejecutar plan").Disabled(st.busy || len(steps) == 0).
 				OnClick(func() { a.runPlan(plan.ID, "") })
 		})
