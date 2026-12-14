@@ -137,6 +137,16 @@ type Run struct {
 	Steps      []RunStep  `json:"steps"`
 }
 
+// ProjectBrief mirrors POST /api/projects/analyze: the daemon's deterministic
+// folder analysis (manifests and docs only, never secrets).
+type ProjectBrief struct {
+	Name        string   `json:"name,omitempty"`
+	Description string   `json:"description"`
+	Stack       []string `json:"stack,omitempty"`
+	KeyDirs     []string `json:"key_dirs,omitempty"`
+	Commands    []string `json:"commands,omitempty"`
+}
+
 // ProjectDetail mirrors GET /api/projects/{id}: project, tasks and plans in
 // one response, exactly as the daemon serves them.
 type ProjectDetail struct {
@@ -210,6 +220,21 @@ func (c *Client) Projects(ctx context.Context) ([]Project, error) {
 		out.Data = []Project{}
 	}
 	return out.Data, nil
+}
+
+// AnalyzeProject asks the daemon to analyze a folder and draft its brief.
+func (c *Client) AnalyzeProject(ctx context.Context, path string) (ProjectBrief, error) {
+	var out ProjectBrief
+	err := c.do(ctx, http.MethodPost, "/api/projects/analyze", map[string]string{"path": path}, &out)
+	return out, err
+}
+
+// CreateProject registers a folder as a project with its brief.
+func (c *Client) CreateProject(ctx context.Context, name, path, description string) (Project, error) {
+	var out Project
+	body := map[string]string{"name": name, "path": path, "description": description}
+	err := c.do(ctx, http.MethodPost, "/api/projects", body, &out)
+	return out, err
 }
 
 func (c *Client) Project(ctx context.Context, id string) (ProjectDetail, error) {

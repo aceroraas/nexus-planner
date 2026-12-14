@@ -6,6 +6,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 
 	"nexus/desktop/internal/nexusapi"
 
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -24,6 +26,7 @@ const (
 	screenProject
 	screenPlan
 	screenRun
+	screenNewProject
 )
 
 type state struct {
@@ -44,13 +47,30 @@ type state struct {
 
 	plan nexusapi.Plan
 	run  nexusapi.Run
+
+	// Nuevo proyecto wizard.
+	newPath      string
+	analyzing    bool
+	brief        nexusapi.ProjectBrief
+	briefReady   bool
+	existingID   string // set when the chosen folder already is a project
+	existingName string
 }
 
 type App struct {
 	client *nexusapi.Client
 	state  *ui.Signal[state]
 
+	// Editable wizard fields live in their own signals so typing does not
+	// rebuild the whole screen state.
+	newName  *ui.Signal[string]
+	newBrief *ui.Signal[string]
+
+	// pickFolder shows the native directory dialog; tests replace it.
+	pickFolder func() (string, error)
+
 	mu        sync.Mutex
+	stateMu   sync.Mutex // guards state signal Peek/Set across goroutines
 	ctx       *ui.Context
 	polling   bool
 	startOnce sync.Once
@@ -70,9 +90,22 @@ var (
 
 func New(client *nexusapi.Client) *App {
 	return &App{
-		client: client,
+		client:   client,
+		newName:  ui.NewSignal(""),
+		newBrief: ui.NewSignal(""),
 		state: ui.NewSignalFunc(state{screen: screenHome, loading: true},
 			func(a, b state) bool { return false }),
+		pickFolder: func() (string, error) {
+			paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+				Title:       "Elegir carpeta del proyecto",
+				ButtonLabel: "Elegir carpeta",
+				Directory:   true,
+			})
+			if err != nil || len(paths) == 0 {
+				return "", err // empty path with nil error means canceled
+			}
+			return paths[0], nil
+		},
 	}
 }
 
@@ -102,6 +135,8 @@ func (a *App) captureContext() {
 // post applies a state change on the UI thread, as MyGo requires.
 func (a *App) post(fn func(*state)) {
 	apply := func() {
+		a.stateMu.Lock()
+		defer a.stateMu.Unlock()
 		st := a.state.Peek()
 		fn(&st)
 		a.state.Set(st)
@@ -116,7 +151,11 @@ func (a *App) post(fn func(*state)) {
 	ctx.Post(apply)
 }
 
-func (a *App) snapshot() state { return a.state.Peek() }
+func (a *App) snapshot() state {
+	a.stateMu.Lock()
+	defer a.stateMu.Unlock()
+	return a.state.Peek()
+}
 
 // pollLoop refreshes an active run every few seconds while it is on screen.
 // It never hammers the API: one request per tick, only for a live run.
@@ -251,6 +290,8 @@ func (a *App) refresh() {
 		a.openPlan(st.plan.ID)
 	case screenRun:
 		a.openRun(st.run.ID)
+	case screenNewProject:
+		// Nothing to reload: the wizard state is local until creation.
 	}
 }
 
@@ -330,6 +371,139 @@ func (a *App) approveStep(runID, stepID string, approved bool) {
 			st.notice = "Paso rechazado."
 		}
 	})
+}
+
+// ---- nuevo proyecto ----
+
+const maxBriefRunes = 2000
+
+func (a *App) openNewProject() {
+	a.newName.Set("")
+	a.newBrief.Set("")
+	a.post(func(st *state) {
+		st.screen, st.loading, st.err, st.notice = screenNewProject, false, "", ""
+		st.newPath, st.analyzing, st.briefReady = "", false, false
+		st.brief = nexusapi.ProjectBrief{}
+		st.existingID, st.existingName = "", ""
+	})
+}
+
+// chooseFolder opens the native picker off the UI thread (Dialog.Open blocks
+// until dismissed) and, on a choice, detects the name and analyzes.
+func (a *App) chooseFolder() {
+	if a.snapshot().busy || a.snapshot().analyzing {
+		return
+	}
+	go func() {
+		path, err := a.pickFolder()
+		if err != nil {
+			a.post(func(st *state) { st.err = "No pude abrir el selector de carpetas: " + err.Error() })
+			return
+		}
+		if path == "" {
+			return // canceled: stay in the wizard, create nothing
+		}
+		a.folderChosen(path)
+	}()
+}
+
+func (a *App) folderChosen(path string) {
+	if strings.TrimSpace(a.newName.Peek()) == "" {
+		base := filepath.Base(path)
+		a.post(func(*state) { a.newName.Set(base) })
+	}
+	a.post(func(st *state) {
+		st.newPath, st.err, st.briefReady = path, "", false
+		st.existingID, st.existingName = "", ""
+		for _, project := range st.projects {
+			if samePath(project.Path, path) {
+				st.existingID, st.existingName = project.ID, project.Name
+			}
+		}
+	})
+	a.analyzeFolder(path)
+}
+
+func samePath(a, b string) bool {
+	clean := func(p string) string {
+		p = filepath.Clean(strings.TrimSpace(p))
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		return p
+	}
+	return clean(a) == clean(b)
+}
+
+func (a *App) analyzeFolder(path string) {
+	if path == "" {
+		path = a.snapshot().newPath
+	}
+	if path == "" || a.snapshot().analyzing {
+		return
+	}
+	a.post(func(st *state) { st.analyzing, st.err = true, "" })
+	go func() {
+		ctx, cancel := apiCtx()
+		defer cancel()
+		brief, err := a.client.AnalyzeProject(ctx, path)
+		if err == nil {
+			name, description := brief.Name, brief.Description
+			a.post(func(*state) {
+				if name != "" && strings.TrimSpace(a.newName.Peek()) == filepath.Base(path) {
+					a.newName.Set(name)
+				}
+				a.newBrief.Set(description)
+			})
+		}
+		a.post(func(st *state) {
+			st.analyzing = false
+			if st.screen != screenNewProject || st.newPath != path {
+				return // user moved on; drop the stale result
+			}
+			if err != nil {
+				st.err = "No pude analizar la carpeta: " + err.Error()
+				return
+			}
+			st.brief, st.briefReady, st.err = brief, true, ""
+		})
+	}()
+}
+
+func (a *App) createProject() {
+	st := a.snapshot()
+	name := strings.TrimSpace(a.newName.Peek())
+	brief := strings.TrimSpace(a.newBrief.Peek())
+	switch {
+	case st.newPath == "":
+		a.post(func(st *state) { st.err = "Elegí primero la carpeta del proyecto." })
+		return
+	case name == "":
+		a.post(func(st *state) { st.err = "El proyecto necesita un nombre." })
+		return
+	case len([]rune(brief)) > maxBriefRunes:
+		a.post(func(st *state) { st.err = "El brief supera los 2.000 caracteres. Resumilo antes de crear." })
+		return
+	case st.existingID != "":
+		a.post(func(st *state) { st.err = "Esa carpeta ya es el proyecto " + st.existingName + "." })
+		return
+	}
+	if st.busy {
+		return
+	}
+	a.post(func(st *state) { st.busy, st.err = true, "" })
+	go func() {
+		ctx, cancel := apiCtx()
+		defer cancel()
+		created, err := a.client.CreateProject(ctx, name, st.newPath, brief)
+		a.post(func(st *state) { st.busy = false })
+		if err != nil {
+			a.post(func(st *state) { st.err = "No pude crear el proyecto: " + err.Error() })
+			return
+		}
+		a.openProject(created.ID)
+		a.post(func(st *state) { st.notice = "Proyecto creado: " + created.Name })
+	}()
 }
 
 // ---- view ----
@@ -412,18 +586,26 @@ func (a *App) content(st state) {
 		a.planView(st)
 	case screenRun:
 		a.runView(st)
+	case screenNewProject:
+		a.newProjectView(st)
 	}
 }
 
 func (a *App) homeView(st state) {
 	ui.Column().Style(section).Children(func() {
-		ui.Text("Proyectos").Style(head)
+		ui.Row().Style(rowGap).Children(func() {
+			ui.Text("Proyectos").Style(head)
+			ui.Spacer()
+			if st.connected {
+				ui.PrimaryButton("Nuevo proyecto").OnClick(func() { a.openNewProject() })
+			}
+		})
 		if !st.connected {
 			ui.Text("nexusd no responde. Verificá que el daemon esté corriendo y que NEXUS_URL, NEXUS_AUTH_USER y NEXUS_AUTH_PASSWORD sean correctos.").Style(body)
 			return
 		}
 		if len(st.projects) == 0 {
-			ui.Text("Todavía no hay proyectos. Creá el primero desde la UI web; el folder picker nativo llega en la próxima entrega del P0.").Style(body)
+			ui.Text("Todavía no hay proyectos. Creá el primero con el botón Nuevo proyecto: elegís la carpeta y Nexus arma el brief.").Style(body)
 			return
 		}
 		for _, project := range st.projects {
@@ -443,6 +625,84 @@ func (a *App) homeView(st state) {
 			})
 		}
 	})
+}
+
+func (a *App) newProjectView(st state) {
+	ui.Column().Style(section).Children(func() {
+		ui.Row().Style(rowGap).Children(func() {
+			ui.Button("← Inicio").OnClick(func() { a.loadHome() })
+			ui.Text("Nuevo proyecto").Style(head)
+		})
+		ui.Text("1. Elegí la carpeta del proyecto. Nexus la analiza y arma un brief; después lo editás antes de crear.").Style(muted)
+		ui.Row().Style(rowGap).Children(func() {
+			ui.PrimaryButton("Elegir carpeta").Disabled(st.busy || st.analyzing).
+				OnClick(func() { a.chooseFolder() })
+			if st.newPath != "" {
+				ui.Text(st.newPath).Style(body)
+			} else {
+				ui.Text("Todavía no elegiste carpeta.").Style(muted)
+			}
+		})
+		if st.existingID != "" {
+			ui.Row().Style(rowGap).Children(func() {
+				ui.Text("Esa carpeta ya es el proyecto " + st.existingName + ".").Style(body)
+				existingID := st.existingID
+				ui.Button("Abrir proyecto existente").OnClick(func() { a.openProject(existingID) })
+			})
+		}
+		if st.analyzing {
+			ui.Text("Analizando carpeta…").Style(muted)
+		} else if st.newPath != "" {
+			ui.Row().Style(rowGap).Children(func() {
+				label := "Analizar carpeta"
+				if st.briefReady {
+					label = "Volver a analizar"
+				}
+				ui.Button(label).Disabled(st.busy).OnClick(func() { a.analyzeFolder("") })
+				if st.briefReady {
+					ui.Text(briefPreview(st.brief)).Style(small)
+				}
+			})
+		}
+		ui.Text("2. Nombre").Style(head)
+		ui.TextInput(a.newName).Placeholder("Nombre del proyecto")
+		ui.Text("3. Objetivo / brief").Style(head)
+		ui.TextArea(a.newBrief).Placeholder("Qué es, stack, rutas clave, cómo correr y reglas no obvias")
+		ui.Dynamic(func() {
+			count := len([]rune(a.newBrief.Get()))
+			label := fmt.Sprintf("%d/%d caracteres", count, maxBriefRunes)
+			if count > maxBriefRunes {
+				label += " — supera el máximo, resumilo"
+			}
+			ui.Text(label).Style(small)
+		})
+		ui.Row().Style(rowGap).Children(func() {
+			ui.Button("Cancelar").Disabled(st.busy).OnClick(func() { a.loadHome() })
+			ui.PrimaryButton("Crear proyecto").
+				Disabled(st.busy || st.analyzing || st.newPath == "" || st.existingID != "").
+				OnClick(func() { a.createProject() })
+			if st.busy {
+				ui.Text("Creando…").Style(muted)
+			}
+		})
+	})
+}
+
+func briefPreview(brief nexusapi.ProjectBrief) string {
+	parts := []string{}
+	if len(brief.Stack) > 0 {
+		parts = append(parts, "stack: "+strings.Join(brief.Stack, ", "))
+	}
+	if len(brief.KeyDirs) > 0 {
+		parts = append(parts, "carpetas clave: "+strings.Join(brief.KeyDirs, ", "))
+	}
+	if len(brief.Commands) > 0 {
+		parts = append(parts, "comandos: "+strings.Join(brief.Commands, ", "))
+	}
+	if len(parts) == 0 {
+		return "Análisis listo."
+	}
+	return "Detectado: " + strings.Join(parts, " · ")
 }
 
 func (a *App) projectView(st state) {

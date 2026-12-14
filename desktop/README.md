@@ -6,8 +6,8 @@ no importa ni duplica el núcleo. El plan completo está en
 
 ## Estado
 
-Primera entrega del P0: Inicio + Proyecto + Plan + Run, en modo lectura y
-control.
+P0 en curso: Inicio + Proyecto + Plan + Run (lectura y control) y Nuevo
+proyecto con folder picker nativo.
 
 - **Inicio:** estado de conexión con `nexusd` y de opencode, lista de
   proyectos seleccionable. Sin conexión se ve claro, con reintento, y la app
@@ -23,13 +23,18 @@ control.
   reintentar (run completo o desde un paso fallido) y aprobar/rechazar un
   paso en espera. Mientras el run está activo la pantalla se actualiza sola
   cada pocos segundos.
+- **Nuevo proyecto:** botón en Inicio, diálogo nativo de carpeta
+  (`mygo.Dialog.Open` con `Directory: true`), nombre detectado desde la
+  carpeta, análisis vía API con preview de stack/carpetas clave/comandos,
+  brief editable hasta 2.000 caracteres y creación con navegación al
+  proyecto. Si la carpeta ya es un proyecto, avisa y ofrece abrirlo.
 - Cliente API tipado con Basic Auth y errores claros en español.
 - Tests de cliente contra un `nexusd` falso y de navegación sin abrir
   ventana (Tester de Mygo).
 
-Todavía no hay: folder picker / nuevo proyecto, editor de tarea o plan,
-asistente, bandeja, notificaciones, ajustes, arranque automático de
-`nexusd`, keyring ni instalador. Son las siguientes entregas del P0.
+Todavía no hay: editor de tarea o plan, asistente, bandeja,
+notificaciones, ajustes, arranque automático de `nexusd`, keyring ni
+instalador. Son las siguientes entregas del P0.
 
 ## Requisitos
 
