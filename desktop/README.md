@@ -16,7 +16,10 @@ canales legacy por proyecto, automatizaciones de opencode y
 disparadores de Nexus (entrega 2); permisos por proyecto, bandeja con
 aprobaciones/permisos y ruteo `nexus://` (entrega 3). Pendiente de
 verificación manual: instalar/desinstalar en Windows real y la ventana
-en el Linux del usuario.
+en el Linux del usuario. P2 iniciado: command palette (Ctrl+K) sobre
+proyectos, tareas, planes, runs, skills, MCP, secretos, Telegram y
+permisos; pendiente de verificación manual del instalador en Windows y la
+ventana en el Linux del usuario.
 
 - **Inicio:** estado de conexión con `nexusd` y de opencode, lista de
   proyectos seleccionable. Sin conexión se ve claro, con reintento, y la app
@@ -92,6 +95,13 @@ en el Linux del usuario.
   runs activos + job y permisos del asistente) y reporta presencia
   (`/api/presence`) para que el daemon no duplique la respuesta por
   Telegram.
+- **Command palette** (Ctrl+K o **Buscar…** en el header): busca por
+  subsecuencia proyectos, tareas, planes, runs, skills, MCP, secretos,
+  Telegram, permisos del proyecto y automatizaciones. Ejecuta acciones:
+  Nuevo proyecto, Nueva tarea, Nuevo plan, Abrir asistente/Secretos/Skills/
+  MCP/Telegram/Ajustes, Inicio, Actualizar, Ejecutar plan, Alertas y
+  permisos del proyecto. Los skills/MCP se cargan al abrir la paleta y
+  aparecen cuando responde la API. Flechas, Enter y Escape.
 - **Ajustes** (botón en el header y en la bandeja): URL y usuario de
   nexusd, password en campo enmascarado que se guarda en el **keyring
   del sistema** (Mygo `Secrets`: Secret Service en Linux —GNOME

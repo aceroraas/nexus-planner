@@ -126,7 +126,9 @@ Ver [arquitectura](architecture.md).
 
 - Vigilancia de carpetas por proyecto.
 - Ventana mini de run siempre arriba.
-- Atajo global y command palette.
+- Command palette (Ctrl+K) sobre proyectos, tareas, planes, runs, skills y
+  MCP, con acciones de navegación y ejecución. **Implementado en el cliente.**
+- Atajo global del sistema para abrir el asistente.
 - Terminal/logs de opencode.
 - Audio del sistema para el asistente.
 - Auto-update firmado con deltas.

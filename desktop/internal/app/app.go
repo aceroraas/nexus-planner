@@ -24,6 +24,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/command"
 )
 
 type screen int
@@ -141,6 +142,14 @@ type state struct {
 	runPerms            []nexusapi.PermissionRequest
 	runPermsErr         string
 
+	// Command palette: skills/MCP del proyecto actual, cargados al abrirla.
+	commandSkills    []nexusapi.Skill
+	commandMCPs      []nexusapi.MCPStatus
+	commandProjectID string
+	commandLoaded    bool
+	commandLoading   bool
+	commandErr       string
+
 	// Nuevo proyecto wizard.
 	newPath      string
 	analyzing    bool
@@ -176,6 +185,8 @@ type App struct {
 	triggerTarget *ui.Signal[string] // "plan:<id>" | "task:<id>" | ""
 	triggerEvery  *ui.Signal[string] // segundos, como texto para el select
 
+	// palette is the command palette (Ctrl+K): pure UI over state + HTTP.
+	palette *command.State
 	// pickFolder shows the native directory dialog; tests replace it.
 	pickFolder func() (string, error)
 	// pickFile shows the native file dialog (nexusd binary); tests replace it.
@@ -279,7 +290,8 @@ func newConfiguredApp(client *nexusapi.Client, store settingsStore, kr keyring, 
 		triggerKind:    ui.NewSignal("interval"),
 		triggerTarget:  ui.NewSignal(""),
 		triggerEvery:   ui.NewSignal("3600"),
-		setURL:         ui.NewSignal(boot.Settings.URL),
+
+		palette: newCommandPalette(), setURL: ui.NewSignal(boot.Settings.URL),
 		setUser:        ui.NewSignal(boot.Settings.Username),
 		setPassword:    ui.NewSignal(""),
 		setNexusdPath:  ui.NewSignal(boot.Settings.NexusdPath),
@@ -800,6 +812,7 @@ func (a *App) createProject() {
 
 func (a *App) View() {
 	a.captureContext()
+	ui.Shortcut(ui.Cmd, ui.KeyK, func() { a.openCommandPalette() })
 	ui.Column().Style(page).Children(func() {
 		a.header()
 		ui.ScrollView().Style(s.Of(s.Width(s.Fill), s.Height(s.Fill))).Children(func() {
@@ -809,6 +822,7 @@ func (a *App) View() {
 			})
 		})
 	})
+	command.Palette(a.palette, func() []command.Item { return a.commandItems() }, a.runCommand)
 	a.Start()
 }
 
@@ -821,6 +835,7 @@ func (a *App) header() {
 			if st.screen != screenHome && st.screen != screenTaskEditor && st.screen != screenPlanEditor {
 				ui.Button("Inicio").OnClick(func() { a.loadHome() })
 			}
+			ui.Button("Buscar…").OnClick(func() { a.openCommandPalette() })
 			// Como Inicio, la navegación de configuración se esconde en
 			// los editores: salir de un borrador sin guardar es decisión
 			// del editor (con su confirmación), no de un click al pasar.
