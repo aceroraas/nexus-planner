@@ -124,7 +124,8 @@ Ver [arquitectura](architecture.md).
 
 ### P2 — extras nativos
 
-- Vigilancia de carpetas por proyecto.
+- Vigilancia de carpetas por proyecto, opt-in, con badge de cambios y
+  preview de brief. **Implementada en el cliente.**
 - Ventana mini de run siempre arriba, con poller propio, aprobación,
   cancelar/reintentar y apertura del run completo. **Implementada en el
   cliente.**

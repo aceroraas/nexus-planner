@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -52,6 +53,7 @@ func TestSettingsStoreRoundtripNoSecrets(t *testing.T) {
 	st.TrayEnabled = false // explicit false must survive the roundtrip
 	st.AutoStartDaemon = true
 	st.NexusdPath = "/home/raas/.local/bin/nexusd"
+	st.WatchedProjects = map[string]bool{"p1": true}
 	if err := store.Save(st); err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +68,7 @@ func TestSettingsStoreRoundtripNoSecrets(t *testing.T) {
 		t.Fatalf("permisos del archivo = %v, quiero 0600", info.Mode().Perm())
 	}
 	loaded, existed, err := store.Load()
-	if err != nil || !existed || loaded != st {
+	if err != nil || !existed || !reflect.DeepEqual(loaded, st) {
 		t.Fatalf("roundtrip: %+v existed=%v err=%v", loaded, existed, err)
 	}
 }

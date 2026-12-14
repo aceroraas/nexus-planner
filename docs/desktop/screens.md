@@ -716,7 +716,9 @@ Cerrar a bandeja no existe todavía (cerrar la ventana sale de la app).
 
 ## 25. Vigilancia de carpetas
 
-**Ruta actual:** no existe.
+**Estado:** implementada en desktop: toggle por proyecto, badge `cambios`,
+ignorados `.git`, `node_modules`, `dist`, `build` y `vendor`, y preview de
+brief sin ejecutar runs automáticamente.
 
 **Para qué:** saber que el proyecto cambió y mantener el brief al día.
 

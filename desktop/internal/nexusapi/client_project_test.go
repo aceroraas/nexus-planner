@@ -24,6 +24,8 @@ func TestAnalyzeAndCreateProject(t *testing.T) {
 		case "POST /api/projects":
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": "p2", "name": body["name"], "path": body["path"]})
+		case "PATCH /api/projects/p2":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "p2", "name": body["name"], "path": "/tmp/mi-proyecto", "description": body["description"]})
 		default:
 			http.NotFound(w, r)
 		}
@@ -44,6 +46,13 @@ func TestAnalyzeAndCreateProject(t *testing.T) {
 	}
 	if project.ID != "p2" || bodies[1]["description"] != "Brief." {
 		t.Fatalf("proyecto inesperado: %+v bodies=%v", project, bodies)
+	}
+	updated, err := client.UpdateProject(context.Background(), "p2", "mi-proyecto", "Brief nuevo.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Description != "Brief nuevo." || bodies[2]["description"] != "Brief nuevo." {
+		t.Fatalf("update inesperado: %+v bodies=%v", updated, bodies)
 	}
 }
 
