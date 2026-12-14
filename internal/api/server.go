@@ -27,6 +27,7 @@ import (
 	"nexus/internal/presence"
 	"nexus/internal/runner"
 	"nexus/internal/vault"
+	"nexus/internal/version"
 	"nexus/internal/webui"
 )
 
@@ -49,6 +50,7 @@ type Server struct {
 	authPass  string
 	logger    *slog.Logger
 	httpSrv   *http.Server
+	quit      func()
 }
 
 type Deps struct {
@@ -65,15 +67,18 @@ type Deps struct {
 	AuthUser  string
 	AuthPass  string
 	Logger    *slog.Logger
+	Quit      func()
 }
 
 func New(d Deps) *Server {
 	if d.Logger == nil {
 		d.Logger = slog.Default()
 	}
-	s := &Server{store: d.Store, runner: d.Runner, assistant: d.Assistant, vault: d.Vault, oc: d.OC, mcp: d.MCP, presence: d.Presence, resolver: d.Resolver, webDir: d.WebDir, authUser: d.AuthUser, authPass: d.AuthPass, logger: d.Logger}
+	s := &Server{store: d.Store, runner: d.Runner, assistant: d.Assistant, vault: d.Vault, oc: d.OC, mcp: d.MCP, presence: d.Presence, resolver: d.Resolver, webDir: d.WebDir, authUser: d.AuthUser, authPass: d.AuthPass, logger: d.Logger, quit: d.Quit}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)
+	mux.HandleFunc("GET /api/version", s.version)
+	mux.HandleFunc("POST /api/system/shutdown", s.shutdown)
 	mux.HandleFunc("GET /api/opencode/status", s.opencodeStatus)
 	mux.HandleFunc("GET /api/opencode/projects", s.opencodeProjects)
 	mux.HandleFunc("GET /api/opencode/mcps", s.opencodeMCPs)
@@ -182,7 +187,20 @@ func (s *Server) Start() error {
 func (s *Server) Shutdown(ctx context.Context) error { return s.httpSrv.Shutdown(ctx) }
 
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "nexusd", "time": time.Now().UTC()})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "nexusd", "version": version.Version, "time": time.Now().UTC()})
+}
+
+func (s *Server) version(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"service": "nexusd", "version": version.Version})
+}
+
+// shutdown stops the daemon gracefully: the suite updater calls it before
+// replacing the app directory, then starts the new version.
+func (s *Server) shutdown(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	if s.quit != nil {
+		go s.quit()
+	}
 }
 
 func (s *Server) opencodeStatus(w http.ResponseWriter, r *http.Request) {

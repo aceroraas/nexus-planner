@@ -28,6 +28,7 @@ type Client struct {
 type Health struct {
 	Status  string    `json:"status"`
 	Service string    `json:"service"`
+	Version string    `json:"version,omitempty"`
 	Time    time.Time `json:"time"`
 }
 
@@ -221,6 +222,10 @@ func (c *Client) WithHTTP(client *http.Client) *Client {
 	defer c.mu.Unlock()
 	c.http = client
 	return c
+}
+
+func (c *Client) Shutdown(ctx context.Context) error {
+	return c.do(ctx, http.MethodPost, "/api/system/shutdown", nil, nil)
 }
 
 func (c *Client) Health(ctx context.Context) (Health, error) {

@@ -107,6 +107,9 @@ func (a *App) sidebarContent(st state) {
 		ui.Spacer()
 	}
 
+	if st.updateAvailable != "" {
+		ui.Button("Actualizar a "+st.updateAvailable).Style(buttonSmall, buttonAccentGhost).OnClick(func() { a.openSettings() })
+	}
 	if st.screen != screenSettings {
 		a.navItem("Ajustes", iconSliders, st.screen == screenSettings, !editor, func() { a.openSettings() }, "")
 	}
@@ -178,6 +181,11 @@ func (a *App) sidebarStatus(st state) {
 	ui.Row().Style(s.Of(s.Gap(9), s.Align(s.Start), s.PaddingX(6))).Children(func() {
 		ui.Box().Style(s.Of(s.Width(8), s.Height(8), s.Radius(4), s.MarginTop(4), s.Background(dot)))
 		ui.Column().Style(s.Of(s.Gap(3), s.Grow(1), s.MinWidth(0))).Children(func() {
+			suite := "Nexus dev"
+			if st.health.Version != "" {
+				suite = "Nexus " + st.health.Version
+			}
+			ui.Text(suite).Style(s.Of(s.FontSize(9), s.FontWeight(s.Medium), s.TextColor(colorMuted), s.SingleLine(true)))
 			name := "nexusd sin conexión"
 			detail := "Sin conexión con nexusd"
 			if st.connected {

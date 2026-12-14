@@ -16,8 +16,14 @@
   "urlSchemes": [
     "nexus"
   ],
-  "version": "0.1.1",
+  "version": "0.2.0",
   "windows": {
     "installDirName": "Nexus Desktop"
+  },
+  "updates": {
+    "github": "aceroraas/nexus-planner",
+    "tagPrefix": "v",
+    "publicKey": "rvfrh+7/095yrCCduzluxw/ZLCqZ9OvObEEU3zzyHGo=",
+    "deltas": 0
   }
 }

@@ -1,4 +1,6 @@
 GO ?= go
+VERSION ?= $(shell cat VERSION)
+LDFLAGS ?= -X nexus/internal/version.Version=$(VERSION)
 NEXUS_ADDR ?= 127.0.0.1:8080
 NEXUS_DATA_DIR ?= ./data
 HOST_ARCH ?= $(shell uname -m | sed 's/aarch64/arm64/; s/amd64/x86_64/')
@@ -17,7 +19,7 @@ web:
 	cp -R web/dist/. internal/webui/dist/
 
 build: web
-	$(GO) build -o bin/nexusd ./cmd/nexusd
+	$(GO) build -ldflags "$(LDFLAGS)" -o bin/nexusd ./cmd/nexusd
 
 run: build
 	NEXUS_ADDR=$(NEXUS_ADDR) NEXUS_DATA_DIR=$(NEXUS_DATA_DIR) ./bin/nexusd
@@ -31,7 +33,7 @@ fmt:
 	cd web && npm run typecheck
 
 windows: web
-	GOOS=windows GOARCH=amd64 $(GO) build -o dist/nexusd-windows-amd64.exe ./cmd/nexusd
+	GOOS=windows GOARCH=amd64 $(GO) build -ldflags "$(LDFLAGS)" -o dist/nexusd-windows-amd64.exe ./cmd/nexusd
 
 windows-dist: windows
 	rm -rf dist/win && mkdir -p dist/win/bin dist/win/scripts dist/win/docs dist/win/deploy

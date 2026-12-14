@@ -72,7 +72,7 @@ try {
     Push-Location $RootDir
     try {
         $env:CGO_ENABLED = "0"; $env:GOOS = "windows"; $env:GOARCH = "amd64"
-        & $Go build -trimpath -ldflags "-s -w" -o $staged ./cmd/nexusd
+        & $Go build -trimpath -ldflags "-s -w -X nexus/internal/version.Version=$Version" -o $staged ./cmd/nexusd
         if ($LASTEXITCODE) { Die "go build de nexusd falló" }
     } finally {
         Pop-Location

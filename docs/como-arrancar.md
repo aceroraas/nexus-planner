@@ -35,8 +35,37 @@ compilar desde el código fuente:
 
 ## 2. Instalación
 
-Al día de hoy no hay un release publicado. Hasta que exista `v0.1.0`, el camino
-recomendado es **desde un clone**.
+El release actual es **`v0.2.0`**: una suite única con daemon, UI web y desktop.
+La web es la interfaz oficial y funciona sin gráficos; el desktop es la entrada
+nativa cuando hay sesión gráfica. Una sola versión y un solo update.
+
+### Linux: suite completa
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/aceroraas/nexus-planner/main/scripts/install.sh \
+  | NEXUS_REPO=aceroraas/nexus-planner bash
+```
+
+El instalador:
+
+1. comprueba/instala opencode;
+2. descarga la suite firmada del último release y verifica su firma Ed25519;
+3. instala `nexus-desktop.app` (desktop + `nexusd` + web embebida);
+4. registra el servicio de usuario `nexusd` y lo arranca;
+5. crea el comando y la entrada **Nexus Desktop** del menú;
+6. conserva o genera la password de Basic Auth y espera el health check.
+
+La web queda en `http://IP:8080` aunque no haya GTK o sesión gráfica. Si hay
+gráficos, abrí **Nexus Desktop** desde el menú; usa el mismo daemon y los mismos
+datos. Para actualizar, volvé a ejecutar el mismo comando: reemplaza la versión
+anterior y conserva `nexus.db`, `master.key`, `nexusd.env`, ajustes y password.
+
+### Windows
+
+El portable de la suite
+(`nexus-desktop-<version>-windows-amd64-portable.zip`) incluye `Nexus Desktop.exe`
+y `nexusd.exe`: extraer y ejecutar. Para un servidor sin escritorio,
+`scripts/install.ps1` instala el daemon y la web como tarea al iniciar sesión.
 
 ### Desde un clone
 
@@ -46,121 +75,36 @@ cd nexus
 bash scripts/install.sh
 ```
 
-Si tenés Go y Node, compila. Si no, descarga el release del repositorio
-detectado en `origin` cuando exista. También podés forzar el build:
+El instalador de suite usa el release; para probar un build local:
 
 ```bash
-bash scripts/install.sh --build
+bash desktop/scripts/package.sh --all --version 0.2.0
+NEXUS_SUITE_ARCHIVE=desktop/build/linux-amd64/nexus-desktop-0.2.0-linux-amd64.tar.gz \
+  bash scripts/install.sh --no-service
 ```
 
-### Un solo comando (requiere un release)
+### Paquetes
 
-Linux, desde el repositorio publicado:
+La suite Linux publica:
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/aceroraas/nexus-planner/main/scripts/install.sh \
-  | NEXUS_REPO=aceroraas/nexus-planner bash
-```
+- `nexus-desktop-<version>-linux-amd64.tar.gz` (firmada; instalador/updater)
+- `nexus-desktop-<version>-linux-amd64-portable.tar.gz`
+- `nexus-desktop_<version>_amd64.deb`, `.rpm` y `PKGBUILD`
+- `nexus-desktop-<version>-windows-amd64-portable.zip` y el update firmado
+- `update-linux-amd64.json` y `update-windows-amd64.json`
 
-Windows, desde PowerShell:
+Además se publican los paquetes del daemon para servidores y
+`SHA256SUMS.txt` / `SHA256SUMS.desktop.txt`.
 
-```powershell
-$s = "$env:TEMP\nexus-install.ps1"
-irm https://raw.githubusercontent.com/aceroraas/nexus-planner/main/scripts/install.ps1 -OutFile $s
-& $s -Repo aceroraas/nexus-planner
-```
-
-El modo de un solo comando descarga el **último release**. Todavía no hay un
-tag publicado; usalo después de publicar `v0.1.0`.
-
-El instalador hace todo:
-
-1. Comprueba si `opencode` está instalado. Si falta, instala el CLI oficial.
-2. Busca el binario de Nexus: build local si hay Go/Node, o descarga el release.
-3. Copia el binario a `~/.local/bin/nexusd` (Linux) o
-   `%LOCALAPPDATA%\NexusPlanner\bin\nexusd.exe` (Windows).
-4. Crea los datos en `~/.nexus-planner/data` o
-   `%LOCALAPPDATA%\NexusPlanner\data`.
-5. Genera `nexusd.env` con una password aleatoria.
-6. Instala el servicio: systemd de usuario en Linux, tarea al iniciar sesión en
-   Windows. Si no hay systemd, deja el daemon en segundo plano.
-7. Espera el health check e imprime URL, usuario y password.
-
-Es idempotente: si ya hay datos o `nexusd.env`, los conserva.
-
-### Tarball de Linux
-
-```bash
-make dist
-# dist/nexus-planner-linux-x86_64.tar.gz
-```
-
-Se extrae y se ejecuta el instalador incluido:
-
-```bash
-mkdir -p nexus && tar xzf dist/nexus-planner-linux-x86_64.tar.gz -C nexus
-bash nexus/scripts/install.sh
-```
-
-### ZIP de Windows
-
-```bash
-make windows-dist
-# dist/nexus-planner-windows-x64.zip
-```
-
-En Windows se descomprime y se ejecuta:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\install.ps1
-```
-
-El ZIP ya trae `bin/nexusd.exe`; no necesita Go ni Node.
-
-### Build manual (desarrollo)
+### Build manual
 
 ```bash
 make build
 ./bin/nexusd
 ```
 
-Eso hace:
-
-1. `cd web && npm run build` → `web/dist`.
-2. Copia el bundle a `internal/webui/dist` para embeberlo.
-3. `go build -o bin/nexusd ./cmd/nexusd`.
-
-El binario resultante **incluye la UI**. No necesita `web/dist` ni Node en
-runtime. Pesa ~20 MB.
-
-```bash
-NEXUS_ADDR=127.0.0.1:8080 \
-NEXUS_DATA_DIR=./data \
-./bin/nexusd
-```
-
-Abrí <http://127.0.0.1:8080>.
-
-Si `data/` no existe, Nexus lo crea con SQLite y la master key del vault.
-
-### Primer arranque
-
-La primera vez que abrís la UI sin proyectos, Nexus entra al **Asistente** y
-muestra el tour de primeros pasos: proyecto, plan, modelo, ejecución, permisos,
-secretos y Telegram. Desde ahí podés crear el primer proyecto o pedirle al
-asistente que te guíe.
-
-Después de instalar:
-
-```bash
-# Linux
-systemctl --user status nexusd
-
-# Windows
-Get-ScheduledTask NexusPlanner
-```
-
-El instalador imprime la URL y la password. No necesita `NEXUS_WEB_DIR`.
+Abrí <http://127.0.0.1:8080>. El binario incluye la UI; no necesita `web/dist`
+en runtime.
 
 ## 3. Configuración
 
@@ -773,19 +717,14 @@ cross-build de Windows en cada push o pull request.
 `.github/workflows/release.yml` se dispara con un tag:
 
 ```bash
-git tag v0.1.0
+git tag v0.2.0
 git push origin main --tags
 ```
 
-Publica en el release:
-
-- `nexus-planner-linux-x86_64.tar.gz`
-- `nexus-planner-linux-arm64.tar.gz`
-- `nexus-planner-windows-x64.zip`
-- `nexus-planner-windows-arm64.zip`
-- `SHA256SUMS.txt`
-
-Esos son los nombres que usa el instalador de un solo comando. El repositorio no
+Publica en el release la suite firmada (desktop + daemon + web), los portables,
+los paquetes `.deb`/`.rpm`, los manifests `update-<target>.json`, los paquetes
+del daemon y los checksums. El tag debe coincidir con `VERSION`; el workflow lo
+verifica. El repositorio no
 versiona `data/`, `bin/`, `dist/` ni `web/dist/`, así que no se suben bases,
 secretos, tokens ni binarios compilados.
 

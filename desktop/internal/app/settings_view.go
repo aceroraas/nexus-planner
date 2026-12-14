@@ -107,6 +107,35 @@ func (a *App) settingsView(st state) {
 				OnClick(func() { a.refreshSettingsDiag() })
 		})
 
+		ui.Text("Actualizaciones").Style(head)
+		ui.Text("Suite " + suiteVersion() + " · daemon " + daemonVersionLabel(st.health.Version)).Style(body)
+		ui.Row().Style(rowGap).Children(func() {
+			ui.Button("Buscar actualización").Disabled(st.updateChecking || st.updateInstalling).
+				OnClick(func() { a.checkForUpdate() })
+			if st.updateAvailable != "" {
+				ui.PrimaryButton("Instalar " + st.updateAvailable + " y reiniciar").Disabled(st.updateInstalling).
+					OnClick(func() { a.installUpdate() })
+			}
+		})
+		if st.updateChecking {
+			ui.Text("Buscando actualizaciones firmadas…").Style(muted)
+		}
+		if st.updateInstalling {
+			ui.Text(fmt.Sprintf("Instalando la suite y reiniciando… %d%%", st.updateProgress)).Style(body)
+		}
+		if st.updateAvailable != "" {
+			ui.Text("Nueva versión " + st.updateAvailable + " disponible.").Style(body)
+			if st.updateNotes != "" {
+				ui.Text(truncate(st.updateNotes, 1200)).Style(small)
+			}
+		} else if !st.updateChecking && !st.updateInstalling && st.updateErr == "" {
+			ui.Text("Sin actualizaciones pendientes. La suite reemplaza daemon, web y desktop juntos.").Style(small)
+		}
+		if st.updateErr != "" {
+			ui.Text(st.updateErr).Style(body)
+		}
+		ui.Text("Los datos, ajustes y la password quedan fuera de la versión y no se tocan.").Style(small)
+
 		ui.Text("Diagnóstico").Style(head)
 		if st.settingsDiag == "" {
 			ui.Text("Probando conexión…").Style(muted)

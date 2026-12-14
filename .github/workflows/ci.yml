@@ -14,6 +14,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Suite version guard
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: bash scripts/check-version.sh "$BASE_REF"
+
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
@@ -58,10 +64,10 @@ jobs:
           GOOS=windows GOARCH=amd64 go build ./...
 
       - name: Linux build
-        run: go build -o /tmp/nexusd ./cmd/nexusd
+        run: go build -ldflags "-X nexus/internal/version.Version=$(cat VERSION)" -o /tmp/nexusd ./cmd/nexusd
 
       - name: Windows build
-        run: GOOS=windows GOARCH=amd64 go build -o /tmp/nexusd.exe ./cmd/nexusd
+        run: GOOS=windows GOARCH=amd64 go build -ldflags "-X nexus/internal/version.Version=$(cat VERSION)" -o /tmp/nexusd.exe ./cmd/nexusd
 
       - name: Installer syntax
         run: bash -n scripts/install.sh
