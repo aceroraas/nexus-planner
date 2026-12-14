@@ -42,6 +42,12 @@ type platformHooks struct {
 	// windowVisible reports visible+focused for /api/presence; nil means
 	// presence is not reported (tests, no window wired yet).
 	windowVisible func() bool
+	// Ajustes: tray create/show-hide and open-at-login, wired by
+	// InstallTray; nil in tests that do not exercise them.
+	createTray     func() error
+	setTrayVisible func(bool)
+	openAtLogin    func() bool
+	setOpenAtLogin func(bool) error
 }
 
 // InstallTray wires the real MyGo tray and notifications. It must be
@@ -74,8 +80,27 @@ func (a *App) InstallTray(showWindow, quit func()) error {
 			log.Printf("nexus-desktop: notificación: %v", err)
 		}
 	}
+	a.hooks.openAtLogin = mygo.App.OpenAtLogin
+	a.hooks.setOpenAtLogin = mygo.App.SetOpenAtLogin
+	a.hooks.createTray = a.createTray
 	a.mu.Unlock()
 
+	if !a.currentSettings().TrayEnabled {
+		// Ajustes lo apagó: notificaciones sí, bandeja no. Si lo vuelve a
+		// encender, createTray la crea en caliente (la app ya está lista).
+		return nil
+	}
+	return a.createTray()
+}
+
+// createTray builds the real tray once and wires update/visibility hooks.
+func (a *App) createTray() error {
+	a.mu.Lock()
+	already := a.tray != nil
+	a.mu.Unlock()
+	if already {
+		return nil
+	}
 	st := a.traySnapshot()
 	tray, err := mygo.NewTray(mygo.TrayOptions{
 		ID:      "nexus-desktop",
@@ -94,6 +119,7 @@ func (a *App) InstallTray(showWindow, quit func()) error {
 		_ = tray.SetIcon(trayIconPNG(next.iconKind()), false)
 		tray.SetMenu(a.trayMenu(next))
 	}
+	a.hooks.setTrayVisible = tray.SetVisible
 	a.mu.Unlock()
 	// Click without menu would open Nexus, but the tray always has a menu,
 	// so on Linux a click opens the menu (KDE/waybar) — that is the
@@ -132,6 +158,9 @@ func (a *App) trayMenu(st trayStatus) *mygo.Menu {
 		}},
 		{Label: approvals, Disabled: st.WaitingApprovals == 0, Click: func(*mygo.MenuItem, *mygo.Window) {
 			a.openPendingApproval()
+		}},
+		{Label: "Ajustes", Click: func(*mygo.MenuItem, *mygo.Window) {
+			a.showAnd(func() { a.openSettings() })
 		}},
 		mygo.Separator(),
 		{Label: "Salir", Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -256,8 +285,15 @@ func (a *App) watchOnce() {
 	job, _ := a.client.GlobalAssistantJob(ctx)
 	perms, _ := a.client.GlobalAssistantPermissions(ctx)
 
+	a.detectorMu.Lock()
 	events := a.detector.observe(runs, job, perms)
+	a.detectorMu.Unlock()
 	a.applyTray(summarizeTray(true, runs, job, perms))
+	if !a.currentSettings().NotificationsEnabled {
+		// Apagadas en Ajustes: el detector igual observó, así al volver a
+		// encenderlas no se reproduce lo que pasó mientras estaban off.
+		return
+	}
 	for _, ev := range events {
 		if a.suppressNotification(ev) {
 			continue

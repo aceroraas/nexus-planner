@@ -2,29 +2,26 @@ package main
 
 import (
 	"log"
-	"os"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"nexus/desktop/internal/app"
-	"nexus/desktop/internal/nexusapi"
 )
 
-func env(key, fallback string) string {
-	if value := os.Getenv(key); value != "" {
-		return value
-	}
-	return fallback
-}
-
 func main() {
-	client := nexusapi.New(
-		env("NEXUS_URL", "http://127.0.0.1:8080"),
-		env("NEXUS_AUTH_USER", "nexus"),
-		os.Getenv("NEXUS_AUTH_PASSWORD"),
-	)
-	a := app.New(client)
+	// Ajustes persistidos (sin secretos) + password del keyring del
+	// sistema, con NEXUS_URL/NEXUS_AUTH_USER/NEXUS_AUTH_PASSWORD del
+	// entorno mandando sobre lo guardado. Esto no toca UI: la carga de
+	// datos sigue empezando en View, dentro del contexto de la ventana.
+	a, boot := app.NewRealBootstrap()
+	if boot.Diagnostic != "" {
+		log.Printf("nexus-desktop: %s", boot.Diagnostic)
+	}
+	if dir, err := mygo.App.Path(mygo.PathResources); err == nil {
+		// Para encontrar un nexusd junto a la app/recursos al iniciarlo.
+		a.SetResourcesDir(dir)
+	}
 
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(mygo.WindowOptions{
@@ -39,7 +36,8 @@ func main() {
 		// Bandeja y notificaciones: NewTray exige la app lista, por eso va
 		// acá. No carga datos ni toca ui.Current (eso sigue en View, dentro
 		// del contexto de la ventana). Si la bandeja no existe en este
-		// escritorio, se registra y la app sigue con notificaciones.
+		// escritorio, se registra y la app sigue con notificaciones. Si
+		// Ajustes la apagó, InstallTray solo deja las notificaciones.
 		show := func() {
 			if win.IsDestroyed() {
 				return

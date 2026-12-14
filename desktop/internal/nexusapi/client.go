@@ -11,10 +11,14 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
+// Client is safe for concurrent use: Ajustes can reconfigure the
+// connection while the poller and watcher are reading through it.
 type Client struct {
+	mu       sync.RWMutex
 	baseURL  string
 	username string
 	password string
@@ -163,7 +167,7 @@ type APIError struct {
 func (e *APIError) Error() string {
 	switch e.Status {
 	case http.StatusUnauthorized:
-		return "nexusd rechazó la autenticación: revisá NEXUS_AUTH_USER y NEXUS_AUTH_PASSWORD"
+		return "nexusd rechazó la autenticación: revisá usuario y password en Ajustes (o NEXUS_AUTH_USER/NEXUS_AUTH_PASSWORD)"
 	case http.StatusNotFound:
 		if e.Detail != "" {
 			return "no encontrado en nexusd: " + e.Detail
@@ -190,9 +194,31 @@ func New(baseURL, username, password string) *Client {
 	}
 }
 
-func (c *Client) BaseURL() string { return c.baseURL }
+func (c *Client) BaseURL() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.baseURL
+}
+
+func (c *Client) Username() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.username
+}
+
+// Configure swaps the connection (URL and credentials) in place, so every
+// goroutine already holding the client sees the new settings.
+func (c *Client) Configure(baseURL, username, password string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	c.username = username
+	c.password = password
+}
 
 func (c *Client) WithHTTP(client *http.Client) *Client {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.http = client
 	return c
 }
@@ -334,8 +360,11 @@ func (c *Client) ApproveStep(ctx context.Context, runID, stepID string, approved
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
-	if c.baseURL == "" {
-		return fmt.Errorf("falta la URL de nexusd: configurá NEXUS_URL")
+	c.mu.RLock()
+	baseURL, username, password, httpClient := c.baseURL, c.username, c.password, c.http
+	c.mu.RUnlock()
+	if baseURL == "" {
+		return fmt.Errorf("falta la URL de nexusd: configurala en Ajustes o con NEXUS_URL")
 	}
 	var reader io.Reader
 	if body != nil {
@@ -345,19 +374,19 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		}
 		reader = bytes.NewReader(encoded)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, reader)
+	req, err := http.NewRequestWithContext(ctx, method, baseURL+path, reader)
 	if err != nil {
 		return err
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if c.username != "" || c.password != "" {
-		req.SetBasicAuth(c.username, c.password)
+	if username != "" || password != "" {
+		req.SetBasicAuth(username, password)
 	}
-	res, err := c.http.Do(req)
+	res, err := httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("no pude conectar con nexusd en %s: %w", c.baseURL, err)
+		return fmt.Errorf("no pude conectar con nexusd en %s: %w", baseURL, err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {

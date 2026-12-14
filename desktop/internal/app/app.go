@@ -1,7 +1,8 @@
 // Package app holds the native client's state and screens: Inicio, Proyecto,
-// Plan, Run, Nuevo proyecto, the task/plan editors and the global assistant,
-// plus tray and notifications, over the nexusd API. The daemon stays the source of
-// truth; this package only renders what the API returns and sends actions.
+// Plan, Run, Nuevo proyecto, the task/plan editors, the global assistant and
+// Ajustes (connection, daemon start, keyring), plus tray and notifications,
+// over the nexusd API. The daemon stays the source of truth; this package
+// only renders what the API returns and sends actions.
 package app
 
 import (
@@ -31,6 +32,7 @@ const (
 	screenTaskEditor
 	screenPlanEditor
 	screenAssistant
+	screenSettings
 )
 
 type state struct {
@@ -65,6 +67,10 @@ type state struct {
 	assistantPerms    []nexusapi.PermissionRequest
 	confirmClear      bool
 
+	// Ajustes: diagnóstico de conexión/daemon/opencode/keyring.
+	settingsDiag string
+	daemonBusy   bool // starting nexusd from Ajustes/Inicio
+
 	// Nuevo proyecto wizard.
 	newPath      string
 	analyzing    bool
@@ -86,6 +92,34 @@ type App struct {
 
 	// pickFolder shows the native directory dialog; tests replace it.
 	pickFolder func() (string, error)
+	// pickFile shows the native file dialog (nexusd binary); tests replace it.
+	pickFile func() (string, error)
+
+	// Ajustes/arranque: persisted non-secret settings, keyring, daemon
+	// manager. settingsMu guards settings/password/source across goroutines;
+	// the password value itself is never rendered or persisted to disk.
+	settingsMu     sync.Mutex
+	settings       Settings
+	password       string
+	passwordSource passwordSource
+	firstRun       bool
+	bootDiagnostic string
+	store          settingsStore
+	keyring        keyring
+	daemon         *daemonManager
+	resourcesDir   string // mygo PathResources when main provides it
+	autoStartTried bool
+
+	// Settings form fields, own signals like the wizard's.
+	setURL         *ui.Signal[string]
+	setUser        *ui.Signal[string]
+	setPassword    *ui.Signal[string]
+	setNexusdPath  *ui.Signal[string]
+	setDataDir     *ui.Signal[string]
+	setTray        *ui.Signal[bool]
+	setNotify      *ui.Signal[bool]
+	setAutoDaemon  *ui.Signal[bool]
+	setOpenAtLogin *ui.Signal[bool]
 
 	mu        sync.Mutex
 	stateMu   sync.Mutex // guards state signal Peek/Set across goroutines
@@ -97,6 +131,7 @@ type App struct {
 	// de bandeja. detector solo lo toca la goroutine del watcher.
 	hooks         platformHooks
 	detector      *eventDetector
+	detectorMu    sync.Mutex // observe/reset across watcher and Ajustes
 	tray          *mygo.Tray
 	trayState     trayStatus
 	traySig       string
@@ -117,19 +152,50 @@ var (
 	section = s.Of(s.Gap(8))
 )
 
+// New builds the app with in-memory settings derived from the client: no
+// disk, no keyring. Tests use it; main uses NewRealBootstrap.
 func New(client *nexusapi.Client) *App {
-	return &App{
+	st := defaultSettings()
+	if client.BaseURL() != "" {
+		st.URL = client.BaseURL()
+	}
+	if client.Username() != "" {
+		st.Username = client.Username()
+	}
+	return newConfiguredApp(client, &memorySettingsStore{st: st}, nil, Bootstrap{
+		Settings: st, PasswordSource: passwordNone,
+	})
+}
+
+func newConfiguredApp(client *nexusapi.Client, store settingsStore, kr keyring, boot Bootstrap) *App {
+	a := &App{
 		client:         client,
+		settings:       boot.Settings,
+		password:       boot.Password,
+		passwordSource: boot.PasswordSource,
+		firstRun:       boot.FirstRun,
+		bootDiagnostic: boot.Diagnostic,
+		store:          store,
+		keyring:        kr,
 		newName:        ui.NewSignal(""),
 		newBrief:       ui.NewSignal(""),
 		assistantDraft: ui.NewSignal(""),
+		setURL:         ui.NewSignal(boot.Settings.URL),
+		setUser:        ui.NewSignal(boot.Settings.Username),
+		setPassword:    ui.NewSignal(""),
+		setNexusdPath:  ui.NewSignal(boot.Settings.NexusdPath),
+		setDataDir:     ui.NewSignal(boot.Settings.DataDir),
+		setTray:        ui.NewSignal(boot.Settings.TrayEnabled),
+		setNotify:      ui.NewSignal(boot.Settings.NotificationsEnabled),
+		setAutoDaemon:  ui.NewSignal(boot.Settings.AutoStartDaemon),
+		setOpenAtLogin: ui.NewSignal(false),
 		detector:       newEventDetector(),
 		presenceID:     fmt.Sprintf("nexus-desktop-%d", time.Now().UnixNano()),
 		state: ui.NewSignalFunc(state{screen: screenHome, loading: true},
 			func(a, b state) bool { return false }),
 		pickFolder: func() (string, error) {
 			paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-				Title:       "Elegir carpeta del proyecto",
+				Title:       "Elegir carpeta",
 				ButtonLabel: "Elegir carpeta",
 				Directory:   true,
 			})
@@ -138,7 +204,39 @@ func New(client *nexusapi.Client) *App {
 			}
 			return paths[0], nil
 		},
+		pickFile: func() (string, error) {
+			paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+				Title:       "Elegir el binario nexusd",
+				ButtonLabel: "Elegir nexusd",
+			})
+			if err != nil || len(paths) == 0 {
+				return "", err
+			}
+			return paths[0], nil
+		},
 	}
+	a.daemon = newDaemonManager(probeClient(client))
+	return a
+}
+
+// SetResourcesDir lets main pass mygo.App.Path(mygo.PathResources) so the
+// daemon search finds a nexusd shipped beside the app.
+func (a *App) SetResourcesDir(dir string) {
+	a.settingsMu.Lock()
+	defer a.settingsMu.Unlock()
+	a.resourcesDir = dir
+}
+
+func (a *App) currentSettings() Settings {
+	a.settingsMu.Lock()
+	defer a.settingsMu.Unlock()
+	return a.settings
+}
+
+func (a *App) currentPassword() (string, passwordSource) {
+	a.settingsMu.Lock()
+	defer a.settingsMu.Unlock()
+	return a.password, a.passwordSource
 }
 
 // Start loads Inicio and begins the run poller. It must run while the window
@@ -241,6 +339,7 @@ func (a *App) loadHome() {
 			a.post(func(st *state) {
 				st.loading, st.connected, st.err = false, false, err.Error()
 			})
+			a.maybeAutoStartDaemon()
 			return
 		}
 		oc, _ := a.client.OpenCodeStatus(ctx) // shown as-is; absence is not fatal
@@ -333,6 +432,8 @@ func (a *App) refresh() {
 		a.openRun(st.run.ID)
 	case screenAssistant:
 		a.openAssistant()
+	case screenSettings:
+		a.refreshSettingsDiag()
 	case screenNewProject, screenTaskEditor, screenPlanEditor:
 		// Nothing to reload: editor drafts are local until saved. Refreshing
 		// must never throw away unsaved edits.
@@ -575,6 +676,9 @@ func (a *App) header() {
 			if st.screen != screenHome && st.screen != screenTaskEditor && st.screen != screenPlanEditor {
 				ui.Button("Inicio").OnClick(func() { a.loadHome() })
 			}
+			if st.screen != screenSettings {
+				ui.Button("Ajustes").OnClick(func() { a.openSettings() })
+			}
 			ui.Button("Actualizar").Disabled(st.loading || st.busy).
 				OnClick(func() { a.refresh() })
 		})
@@ -638,6 +742,8 @@ func (a *App) content(st state) {
 		a.planEditorView(st)
 	case screenAssistant:
 		a.assistantView(st)
+	case screenSettings:
+		a.settingsView(st)
 	}
 }
 
@@ -652,7 +758,7 @@ func (a *App) homeView(st state) {
 			}
 		})
 		if !st.connected {
-			ui.Text("nexusd no responde. Verificá que el daemon esté corriendo y que NEXUS_URL, NEXUS_AUTH_USER y NEXUS_AUTH_PASSWORD sean correctos.").Style(body)
+			a.offlineView(st)
 			return
 		}
 		if len(st.projects) == 0 {
