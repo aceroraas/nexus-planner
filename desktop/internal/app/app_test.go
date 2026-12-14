@@ -79,7 +79,6 @@ func TestNavigationHomeProjectPlanRun(t *testing.T) {
 
 	a := New(nexusapi.New(server.URL, "nexus", ""))
 	tt := ui.NewTester(a.View, 1280, 820)
-	a.Start()
 
 	waitText(t, tt, "Nexus Planner")
 	waitText(t, tt, "opencode en línea")
@@ -118,7 +117,6 @@ func TestOfflineStateIsClear(t *testing.T) {
 
 	a := New(nexusapi.New(url, "nexus", ""))
 	tt := ui.NewTester(a.View, 1280, 820)
-	a.Start()
 
 	waitText(t, tt, "Sin conexión con nexusd")
 	waitText(t, tt, "nexusd no responde")

@@ -36,7 +36,6 @@ func main() {
 			StateKey:  "main",
 			Content:   ui.View(a.View),
 		})
-		a.Start()
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)

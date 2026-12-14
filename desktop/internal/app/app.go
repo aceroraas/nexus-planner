@@ -50,9 +50,10 @@ type App struct {
 	client *nexusapi.Client
 	state  *ui.Signal[state]
 
-	mu      sync.Mutex
-	ctx     *ui.Context
-	polling bool
+	mu        sync.Mutex
+	ctx       *ui.Context
+	polling   bool
+	startOnce sync.Once
 }
 
 var (
@@ -75,16 +76,19 @@ func New(client *nexusapi.Client) *App {
 	}
 }
 
-// Start loads Inicio and begins the run poller. Called once the window exists.
+// Start loads Inicio and begins the run poller. It must run while the window
+// context exists, so View calls it; sync.Once keeps it safe if View runs again.
 func (a *App) Start() {
-	a.captureContext()
-	a.loadHome()
-	a.mu.Lock()
-	if !a.polling {
-		a.polling = true
-		go a.pollLoop()
-	}
-	a.mu.Unlock()
+	a.startOnce.Do(func() {
+		a.captureContext()
+		a.loadHome()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if !a.polling {
+			a.polling = true
+			go a.pollLoop()
+		}
+	})
 }
 
 func (a *App) captureContext() {
@@ -341,6 +345,7 @@ func (a *App) View() {
 			})
 		})
 	})
+	a.Start()
 }
 
 func (a *App) header() {
