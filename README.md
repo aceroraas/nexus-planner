@@ -193,10 +193,9 @@ muestran.
   de suite). Se detiene el daemon, se respalda la DB y se reemplaza
   desktop + daemon + web; datos, ajustes y password quedan fuera.
 - La firma es **Ed25519**. La clave pública está en `desktop/mygo.json`; la
-  privada vive en el secreto de CI `MYGO_UPDATER_PRIVATE_KEY` y en dos copias
-  locales **fuera del repositorio**: `~/.config/mygo/update-keys/` y
-  `~/nexus-signing-keys/` (con README y permisos 600). Sin esa privada no se
-  pueden firmar releases actualizables.
+  privada vive en el secreto de CI `MYGO_UPDATER_PRIVATE_KEY` y en copias
+  locales **fuera del repositorio**, con permisos restringidos. Sin esa
+  privada no se pueden firmar releases actualizables.
 
 ## Primer arranque
 
