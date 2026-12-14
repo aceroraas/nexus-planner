@@ -753,7 +753,7 @@ Cerrar a bandeja no existe todavía (cerrar la ventana sale de la app).
 
 ## 27. Mini ventana de run
 
-**Ruta actual:** no existe.
+**Estado:** implementada en desktop (botón en Run y command palette).
 
 **Para qué:** seguir un run mientras se trabaja en otra app.
 

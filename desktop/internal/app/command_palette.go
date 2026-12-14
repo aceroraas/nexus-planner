@@ -111,6 +111,9 @@ func (a *App) commandItems() []command.Item {
 	for _, run := range st.runs {
 		add("run:"+run.ID, "Run: "+run.Title, "Estado: "+run.Status, "run ejecución abrir "+run.Title, false)
 	}
+	if st.run.ID != "" {
+		add("mini-run", "Mini ventana del run", "Seguir "+runTitle(st.run)+" siempre arriba", "mini always on top flotante run", false)
+	}
 	for _, skill := range st.commandSkills {
 		key := skill.Path
 		if key == "" {
@@ -187,6 +190,8 @@ func (a *App) runCommand(id string) {
 		a.openPlan(strings.TrimPrefix(id, "plan:"))
 	case strings.HasPrefix(id, "run-plan:"):
 		a.runPlan(strings.TrimPrefix(id, "run-plan:"), "")
+	case id == "mini-run" && st.run.ID != "":
+		a.openMiniRun(st.run.ID)
 	case strings.HasPrefix(id, "run:"):
 		a.openRun(strings.TrimPrefix(id, "run:"))
 	case strings.HasPrefix(id, "skill:"):
