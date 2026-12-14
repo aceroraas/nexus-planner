@@ -261,7 +261,7 @@ func (s *Service) ReplyWithFiles(ctx context.Context, projectID, text string, fi
 		return planner.AssistantMessage{}, planner.AssistantMessage{}, fmt.Errorf("mensaje vacío")
 	}
 	if s.client == nil {
-		return planner.AssistantMessage{}, planner.AssistantMessage{}, fmt.Errorf("opencode no está disponible")
+		return planner.AssistantMessage{}, planner.AssistantMessage{}, opencode.ErrUnavailable
 	}
 	project, err := s.store.GetProject(ctx, projectID)
 	if err != nil {
@@ -1332,7 +1332,7 @@ func slugify(s string) string {
 // with what happened and concrete suggestions for the plan.
 func (s *Service) AnalyzeRun(ctx context.Context, runID string) error {
 	if s.client == nil {
-		return fmt.Errorf("opencode no está disponible")
+		return opencode.ErrUnavailable
 	}
 	run, err := s.store.GetRun(ctx, runID)
 	if err != nil {
@@ -1385,7 +1385,7 @@ func (s *Service) DiscussRunWithFiles(ctx context.Context, runID, text string, f
 		return planner.AssistantMessage{}, planner.AssistantMessage{}, fmt.Errorf("mensaje vacío")
 	}
 	if s.client == nil {
-		return planner.AssistantMessage{}, planner.AssistantMessage{}, fmt.Errorf("opencode no está disponible")
+		return planner.AssistantMessage{}, planner.AssistantMessage{}, opencode.ErrUnavailable
 	}
 	run, err := s.store.GetRun(ctx, runID)
 	if err != nil {
@@ -1530,7 +1530,7 @@ func (s *Service) GlobalReplyWithFiles(ctx context.Context, text string, files [
 		return planner.AssistantMessage{}, planner.AssistantMessage{}, fmt.Errorf("mensaje vacío")
 	}
 	if s.client == nil {
-		return planner.AssistantMessage{}, planner.AssistantMessage{}, fmt.Errorf("opencode no está disponible")
+		return planner.AssistantMessage{}, planner.AssistantMessage{}, opencode.ErrUnavailable
 	}
 	if err := s.beginTurn(); err != nil {
 		return planner.AssistantMessage{}, planner.AssistantMessage{}, err
@@ -1555,7 +1555,7 @@ func (s *Service) StartGlobalReply(ctx context.Context, text string, files []ope
 		return planner.AssistantMessage{}, GlobalJob{}, fmt.Errorf("mensaje vacío")
 	}
 	if s.client == nil {
-		return planner.AssistantMessage{}, GlobalJob{}, fmt.Errorf("opencode no está disponible")
+		return planner.AssistantMessage{}, GlobalJob{}, opencode.ErrUnavailable
 	}
 	if err := s.beginTurn(); err != nil {
 		return planner.AssistantMessage{}, GlobalJob{}, err
@@ -1602,7 +1602,7 @@ func (s *Service) runGlobalJob(id, text string, files []opencode.PromptFile, pag
 
 func (s *Service) GlobalPermissions(ctx context.Context) ([]opencode.PermissionRequest, error) {
 	if s.client == nil {
-		return nil, fmt.Errorf("opencode no disponible")
+		return nil, opencode.ErrUnavailable
 	}
 	sessionID, err := s.store.GlobalAssistantSession(ctx)
 	if err != nil {
@@ -1630,7 +1630,7 @@ func (s *Service) GlobalPermissions(ctx context.Context) ([]opencode.PermissionR
 
 func (s *Service) ReplyGlobalPermission(ctx context.Context, requestID, decision, message string) error {
 	if s.client == nil {
-		return fmt.Errorf("opencode no disponible")
+		return opencode.ErrUnavailable
 	}
 	decision = strings.TrimSpace(decision)
 	if decision != "once" && decision != "always" && decision != "reject" {

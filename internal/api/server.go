@@ -191,7 +191,7 @@ func (s *Server) opencodeStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) opencodePair(w http.ResponseWriter, r *http.Request) {
 	if s.oc.Client() == nil {
-		writeError(w, http.StatusServiceUnavailable, "opencode no disponible", "")
+		writeError(w, http.StatusServiceUnavailable, "opencode no disponible", opencode.ErrUnavailable.Error())
 		return
 	}
 	code, err := s.oc.Client().Pair(r.Context())
@@ -419,7 +419,7 @@ func (s *Server) webhookTrigger(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) projectAutomations(w http.ResponseWriter, r *http.Request) {
 	if s.oc.Client() == nil {
-		writeError(w, http.StatusServiceUnavailable, "opencode no disponible", "")
+		writeError(w, http.StatusServiceUnavailable, "opencode no disponible", opencode.ErrUnavailable.Error())
 		return
 	}
 	project, err := s.store.GetProject(r.Context(), r.PathValue("id"))
@@ -445,7 +445,7 @@ func (s *Server) projectAutomations(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) automationAction(w http.ResponseWriter, r *http.Request) {
 	if s.oc.Client() == nil {
-		writeError(w, http.StatusServiceUnavailable, "opencode no disponible", "")
+		writeError(w, http.StatusServiceUnavailable, "opencode no disponible", opencode.ErrUnavailable.Error())
 		return
 	}
 	action := "run"
@@ -520,7 +520,7 @@ func (s *Server) deleteMCPConfig(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) opencodeMCPs(w http.ResponseWriter, r *http.Request) {
 	if s.oc.Client() == nil {
-		writeError(w, http.StatusServiceUnavailable, "opencode no disponible", "")
+		writeError(w, http.StatusServiceUnavailable, "opencode no disponible", opencode.ErrUnavailable.Error())
 		return
 	}
 	dir := ""
@@ -581,7 +581,7 @@ func (s *Server) opencodeUpgrade(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) opencodeProjects(w http.ResponseWriter, r *http.Request) {
 	if s.oc.Client() == nil {
-		writeError(w, http.StatusServiceUnavailable, "opencode no disponible", "")
+		writeError(w, http.StatusServiceUnavailable, "opencode no disponible", opencode.ErrUnavailable.Error())
 		return
 	}
 	items, err := s.oc.Client().Projects(r.Context())
@@ -648,7 +648,7 @@ func (s *Server) assistantSend(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 	if s.oc.Client() == nil {
-		writeError(w, http.StatusServiceUnavailable, "opencode no disponible", "")
+		writeError(w, http.StatusServiceUnavailable, "opencode no disponible", opencode.ErrUnavailable.Error())
 		return
 	}
 	items, err := s.oc.Client().Models(r.Context())
@@ -688,7 +688,7 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) skills(w http.ResponseWriter, r *http.Request) {
 	if s.oc.Client() == nil {
-		writeError(w, http.StatusServiceUnavailable, "opencode no disponible", "")
+		writeError(w, http.StatusServiceUnavailable, "opencode no disponible", opencode.ErrUnavailable.Error())
 		return
 	}
 	dir := strings.TrimSpace(r.URL.Query().Get("directory"))
@@ -1874,6 +1874,10 @@ func (s *Server) runChatSend(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) runPermissions(w http.ResponseWriter, r *http.Request) {
+	if s.oc == nil || s.oc.Client() == nil {
+		writeError(w, http.StatusServiceUnavailable, "opencode no disponible", opencode.ErrUnavailable.Error())
+		return
+	}
 	run, project, sessions, ok := s.runScope(w, r)
 	if !ok {
 		return
@@ -1894,6 +1898,10 @@ func (s *Server) runPermissions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) replyRunPermission(w http.ResponseWriter, r *http.Request) {
+	if s.oc == nil || s.oc.Client() == nil {
+		writeError(w, http.StatusServiceUnavailable, "opencode no disponible", opencode.ErrUnavailable.Error())
+		return
+	}
 	_, project, sessions, ok := s.runScope(w, r)
 	if !ok {
 		return
@@ -1978,7 +1986,7 @@ func (s *Server) runAnalyze(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) sessionMessages(w http.ResponseWriter, r *http.Request) {
 	if s.oc.Client() == nil {
-		writeError(w, http.StatusServiceUnavailable, "opencode no disponible", "")
+		writeError(w, http.StatusServiceUnavailable, "opencode no disponible", opencode.ErrUnavailable.Error())
 		return
 	}
 	msgs, err := s.oc.Client().Messages(r.Context(), r.PathValue("id"))
@@ -2078,10 +2086,16 @@ func writeError(w http.ResponseWriter, status int, msg, detail string) {
 
 func (s *Server) fail(w http.ResponseWriter, err error) {
 	status := http.StatusInternalServerError
+	msg := http.StatusText(status)
 	if errors.Is(err, planner.ErrNotFound) {
 		status = http.StatusNotFound
+		msg = http.StatusText(status)
 	}
-	writeError(w, status, http.StatusText(status), err.Error())
+	if errors.Is(err, opencode.ErrUnavailable) {
+		status = http.StatusServiceUnavailable
+		msg = "opencode no disponible"
+	}
+	writeError(w, status, msg, err.Error())
 }
 
 func assistantFailure(err error) error {

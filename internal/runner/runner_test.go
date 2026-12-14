@@ -151,3 +151,48 @@ func TestComposePromptIncludesTaskDetail(t *testing.T) {
 		}
 	}
 }
+
+// Regression: without opencode, Manager.Client() is a typed nil handed to
+// the runner. Executing a run must mark it failed with a clear
+// "opencode no disponible" error instead of panicking and killing the daemon.
+func TestRunnerWithoutOpenCodeFailsRunControlled(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	defer store.Close()
+	project, _ := store.CreateProject(ctx, planner.Project{Name: "Demo", Path: t.TempDir()})
+	plan, _ := store.CreatePlan(ctx, planner.Plan{
+		ProjectID: project.ID, Name: "Plan", Enabled: true,
+		Steps: []planner.Step{{Stage: "Uno", Title: "Primero", Prompt: "haz uno"}},
+	})
+	run, _ := store.CreateRun(ctx, plan.ID, "", "manual")
+
+	var client *opencode.Client // exactly what Manager.Client() returns without opencode
+	r := New(store, client, "", time.Minute, nil)
+	r.Start(ctx, run.ID)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		got, err := store.GetRun(ctx, run.ID)
+		if err != nil {
+			t.Fatalf("get run: %v", err)
+		}
+		if got.Status == planner.RunFailed {
+			if !strings.Contains(got.Error, "opencode no disponible") {
+				t.Fatalf("run error = %q, want it to mention opencode no disponible", got.Error)
+			}
+			if len(got.Steps) != 1 || got.Steps[0].Status != planner.StepFailed ||
+				!strings.Contains(got.Steps[0].Error, "opencode no disponible") {
+				t.Fatalf("steps = %+v, want one failed step mentioning opencode no disponible", got.Steps)
+			}
+			return
+		}
+		if got.Status == planner.RunCompleted {
+			t.Fatal("run completed without opencode")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal("run did not finish as failed")
+}

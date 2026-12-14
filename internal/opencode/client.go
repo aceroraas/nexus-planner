@@ -152,7 +152,7 @@ type Status struct {
 func (m *Manager) Status(ctx context.Context) Status {
 	st := Status{URL: m.url}
 	if m.client == nil {
-		st.Error = "opencode no iniciado"
+		st.Error = ErrUnavailable.Error()
 		return st
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -168,6 +168,14 @@ func (m *Manager) Status(ctx context.Context) Status {
 }
 
 // ---- client ----
+
+// ErrUnavailable is returned when Nexus has no opencode client to call:
+// the binary was not found, the private server never started, or no server
+// URL was configured. Nexus requires opencode to execute anything; callers
+// must surface this as a controlled failure (a failed run, a 503), never as
+// a panic. A nil *Client is a valid representation of this state, which is
+// why every method funnels through do and do guards the nil receiver.
+var ErrUnavailable = errors.New("opencode no disponible: instalá opencode o configurá NEXUS_OPENCODE_URL y reiniciá Nexus")
 
 type Client struct {
 	baseURL string
@@ -379,6 +387,9 @@ func (c *Client) DeleteSecret(ctx context.Context, name, scope, projectID string
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
+	if c == nil || c.http == nil || strings.TrimSpace(c.baseURL) == "" {
+		return ErrUnavailable
+	}
 	var reader io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)

@@ -22,7 +22,7 @@ func New(store *planner.Store, oc *opencode.Client) *Service {
 
 func (s *Service) ReplyPermission(ctx context.Context, runID, requestID, decision string) error {
 	if s.oc == nil {
-		return fmt.Errorf("opencode no está disponible")
+		return opencode.ErrUnavailable
 	}
 	decision = strings.TrimSpace(decision)
 	if decision != "once" && decision != "always" && decision != "reject" {

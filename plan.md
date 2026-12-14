@@ -65,6 +65,7 @@ Cliente desktop (Mygo) ── HTTP local ──> daemon ──> opencode
 - [x] Análisis por run bajo demanda + chat para mejorar el plan.
 - [x] Secretos cifrados AES-256-GCM y archivos temporales por paso.
 - [x] Recuperación de runs interrumpidos al reiniciar.
+- [x] Sin opencode: el daemon y el planner funcionan; runs y asistente fallan con error controlado `opencode no disponible`, sin panic.
 - [x] UI responsive y estado de opencode.
 - [x] Objetivo y plan: la tarea es el objetivo; el plan es el carril con criterios de aceptación. `create_objective` crea ambos y `create_plan` puede vincular una tarea con `task_id`.
 - [x] Acciones destructivas del asistente como handoff: no borra por chat; devuelve un link a la UI para confirmar.
