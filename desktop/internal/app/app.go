@@ -1,8 +1,9 @@
 // Package app holds the native client's state and screens: Inicio, Proyecto,
-// Plan, Run, Nuevo proyecto, the task/plan editors, the global assistant and
-// Ajustes (connection, daemon start, keyring), plus tray and notifications,
-// over the nexusd API. The daemon stays the source of truth; this package
-// only renders what the API returns and sends actions.
+// Plan, Run, Nuevo proyecto, the task/plan editors, the global assistant,
+// Ajustes (connection, daemon start, keyring) and the P1 configuration
+// screens (secretos globales y de proyecto, skills, MCP global), plus tray
+// and notifications, over the nexusd API. The daemon stays the source of
+// truth; this package only renders what the API returns and sends actions.
 package app
 
 import (
@@ -33,6 +34,9 @@ const (
 	screenPlanEditor
 	screenAssistant
 	screenSettings
+	screenSecrets // globales, o de proyecto si secretsProjectID != ""
+	screenSkills
+	screenMCP
 )
 
 type state struct {
@@ -71,6 +75,25 @@ type state struct {
 	settingsDiag string
 	daemonBusy   bool // starting nexusd from Ajustes/Inicio
 
+	// P1 configuración: secretos, skills y MCP. configLoading es propio
+	// (no st.loading) para que buscar/filtrar no desmonte la pantalla y
+	// para mostrar resultados parciales, como en la web.
+	configLoading      bool
+	secrets            []nexusapi.SecretMeta
+	secretsProjectID   string // "" = secretos globales
+	secretsProjectName string
+	confirmSecretID    string // secreto esperando confirmación de borrado
+	confirmSecretName  string
+	skills             []nexusapi.Skill
+	skillsProjectID    string // "" = catálogo global
+	skillsProjectPath  string // para el badge global/proyecto
+	selectedSkillID    string
+	mcpConfigs         []nexusapi.MCPConfig
+	mcpStatuses        []nexusapi.MCPStatus
+	mcpStatusErr       string // estado runtime caído, config igual visible
+	mcpDraft           *mcpDraft
+	confirmMCPName     string // MCP esperando confirmación de borrado
+
 	// Nuevo proyecto wizard.
 	newPath      string
 	analyzing    bool
@@ -89,6 +112,15 @@ type App struct {
 	newName        *ui.Signal[string]
 	newBrief       *ui.Signal[string]
 	assistantDraft *ui.Signal[string]
+
+	// P1 configuración: campos de formulario y búsqueda, señales propias
+	// como el resto. secretValue vive solo acá hasta guardar; nunca se
+	// renderiza, se loguea ni queda en el estado de pantalla.
+	secretName    *ui.Signal[string]
+	secretValue   *ui.Signal[string]
+	secretsSearch *ui.Signal[string]
+	skillsSearch  *ui.Signal[string]
+	skillsScope   *ui.Signal[string] // projectID, "" = global
 
 	// pickFolder shows the native directory dialog; tests replace it.
 	pickFolder func() (string, error)
@@ -180,6 +212,11 @@ func newConfiguredApp(client *nexusapi.Client, store settingsStore, kr keyring, 
 		newName:        ui.NewSignal(""),
 		newBrief:       ui.NewSignal(""),
 		assistantDraft: ui.NewSignal(""),
+		secretName:     ui.NewSignal(""),
+		secretValue:    ui.NewSignal(""),
+		secretsSearch:  ui.NewSignal(""),
+		skillsSearch:   ui.NewSignal(""),
+		skillsScope:    ui.NewSignal(""),
 		setURL:         ui.NewSignal(boot.Settings.URL),
 		setUser:        ui.NewSignal(boot.Settings.Username),
 		setPassword:    ui.NewSignal(""),
@@ -434,6 +471,16 @@ func (a *App) refresh() {
 		a.openAssistant()
 	case screenSettings:
 		a.refreshSettingsDiag()
+	case screenSecrets:
+		a.loadSecrets()
+	case screenSkills:
+		a.loadSkills()
+	case screenMCP:
+		// Con el formulario abierto no se recarga: Actualizar no debe
+		// tirar una edición MCP sin guardar.
+		if st.mcpDraft == nil {
+			a.loadMCP()
+		}
 	case screenNewProject, screenTaskEditor, screenPlanEditor:
 		// Nothing to reload: editor drafts are local until saved. Refreshing
 		// must never throw away unsaved edits.
@@ -676,6 +723,20 @@ func (a *App) header() {
 			if st.screen != screenHome && st.screen != screenTaskEditor && st.screen != screenPlanEditor {
 				ui.Button("Inicio").OnClick(func() { a.loadHome() })
 			}
+			// Como Inicio, la navegación de configuración se esconde en
+			// los editores: salir de un borrador sin guardar es decisión
+			// del editor (con su confirmación), no de un click al pasar.
+			if st.screen != screenTaskEditor && st.screen != screenPlanEditor {
+				if st.screen != screenSecrets || st.secretsProjectID != "" {
+					ui.Button("Secretos").OnClick(func() { a.openGlobalSecrets() })
+				}
+				if st.screen != screenSkills {
+					ui.Button("Skills").OnClick(func() { a.openSkills() })
+				}
+				if st.screen != screenMCP {
+					ui.Button("MCP").OnClick(func() { a.openMCP() })
+				}
+			}
 			if st.screen != screenSettings {
 				ui.Button("Ajustes").OnClick(func() { a.openSettings() })
 			}
@@ -744,6 +805,12 @@ func (a *App) content(st state) {
 		a.assistantView(st)
 	case screenSettings:
 		a.settingsView(st)
+	case screenSecrets:
+		a.secretsView(st)
+	case screenSkills:
+		a.skillsView(st)
+	case screenMCP:
+		a.mcpView(st)
 	}
 }
 
@@ -868,6 +935,10 @@ func (a *App) projectView(st state) {
 		ui.Row().Style(rowGap).Children(func() {
 			ui.Button("← Proyectos").OnClick(func() { a.loadHome() })
 			ui.Text(detail.Project.Name).Style(head)
+			ui.Spacer()
+			projectID, projectName := detail.Project.ID, detail.Project.Name
+			ui.Button("Secretos del proyecto").OnClick(func() { a.openProjectSecrets(projectID, projectName) })
+			ui.Button("Skills del proyecto").OnClick(func() { a.openProjectSkills(projectID) })
 		})
 		if detail.Project.Path != "" {
 			ui.Text(detail.Project.Path).Style(small)
