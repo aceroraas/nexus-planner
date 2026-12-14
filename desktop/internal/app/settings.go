@@ -48,15 +48,34 @@ const (
 
 // Settings are the persisted, non-secret desktop settings.
 type Settings struct {
-	URL                  string `json:"url"`
-	Username             string `json:"username"`
-	NexusdPath           string `json:"nexusd_path,omitempty"` // empty = autodetect
-	DataDir              string `json:"data_dir,omitempty"`    // empty = standard install dir
-	TrayEnabled          bool   `json:"tray_enabled"`
-	NotificationsEnabled bool   `json:"notifications_enabled"`
-	AutoStartDaemon      bool   `json:"auto_start_daemon"`
+	URL                  string          `json:"url"`
+	Username             string          `json:"username"`
+	NexusdPath           string          `json:"nexusd_path,omitempty"` // empty = autodetect
+	DataDir              string          `json:"data_dir,omitempty"`    // empty = standard install dir
+	TrayEnabled          bool            `json:"tray_enabled"`
+	NotificationsEnabled bool            `json:"notifications_enabled"`
+	AutoStartDaemon      bool            `json:"auto_start_daemon"`
+	WatchedProjects      map[string]bool `json:"watched_projects,omitempty"`
 	// OpenAtLogin is not persisted here: the system (XDG autostart, Windows
 	// Run entry, login item) is the source of truth via mygo.App.
+}
+
+// cloneWatchedProjects copies the per-project watcher opt-ins so callers can
+// edit the map without mutating the live settings.
+func cloneWatchedProjects(in map[string]bool) map[string]bool {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(in))
+	for id, on := range in {
+		if on {
+			out[id] = true
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func defaultSettings() Settings {

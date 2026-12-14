@@ -18,16 +18,18 @@ aprobaciones/permisos y ruteo `nexus://` (entrega 3). Pendiente de
 verificación manual: instalar/desinstalar en Windows real y la ventana
 en el Linux del usuario. P2 iniciado: command palette (Ctrl+K) sobre
 proyectos, tareas, planes, runs, skills, MCP, secretos, Telegram y
-permisos, y mini ventana always-on-top para seguir un run; pendiente de
-verificación manual del instalador en Windows y la ventana en el Linux del
-usuario.
+permisos, mini ventana always-on-top para seguir un run y vigilancia de
+carpetas por proyecto; pendiente de verificación manual del instalador en
+Windows y la ventana en el Linux del usuario.
 
 - **Inicio:** estado de conexión con `nexusd` y de opencode, lista de
   proyectos seleccionable. Sin conexión se ve claro, con reintento, y la app
   no se cae.
 - **Proyecto:** tareas (estado, modelo, skills; ejecutar tarea, ver su plan),
   planes (pasos, modelo/effort, último run; ver plan, ejecutar plan) y runs
-  recientes.
+  recientes. Toggle **Vigilar cambios** opt-in por proyecto: badge
+  `cambios`, aviso, “Marcar como visto”, análisis de carpeta y preview del
+  brief para aplicarlo. Nunca ejecuta runs solo.
 - **Plan:** el carril de nodos en orden, con etapa, modelo/effort —incluido
   cuándo se hereda del plan—, skills, nombres de secretos y marca de
   aprobación humana. Botón **Ejecutar plan**.

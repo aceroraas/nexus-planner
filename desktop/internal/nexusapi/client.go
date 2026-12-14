@@ -248,6 +248,15 @@ func (c *Client) Projects(ctx context.Context) ([]Project, error) {
 	return out.Data, nil
 }
 
+// UpdateProject changes the project's name/path? The daemon's PATCH only
+// accepts name and description; path stays as registered.
+func (c *Client) UpdateProject(ctx context.Context, id, name, description string) (Project, error) {
+	var out Project
+	body := map[string]string{"name": name, "description": description}
+	err := c.do(ctx, http.MethodPatch, "/api/projects/"+url.PathEscape(id), body, &out)
+	return out, err
+}
+
 // AnalyzeProject asks the daemon to analyze a folder and draft its brief.
 func (c *Client) AnalyzeProject(ctx context.Context, path string) (ProjectBrief, error) {
 	var out ProjectBrief

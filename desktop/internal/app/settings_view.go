@@ -271,6 +271,7 @@ func (a *App) saveSettings() {
 		a.post(func(s *state) { s.err = "El usuario de Basic Auth no puede estar vacío." })
 		return
 	}
+	current := a.currentSettings()
 	next := Settings{
 		URL:                  urlValue,
 		Username:             username,
@@ -279,6 +280,7 @@ func (a *App) saveSettings() {
 		TrayEnabled:          a.setTray.Peek(),
 		NotificationsEnabled: a.setNotify.Peek(),
 		AutoStartDaemon:      a.setAutoDaemon.Peek(),
+		WatchedProjects:      cloneWatchedProjects(current.WatchedProjects),
 	}
 	typedPassword := a.setPassword.Peek()
 	openAtLogin := a.setOpenAtLogin.Peek()

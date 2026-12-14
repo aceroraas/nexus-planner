@@ -150,6 +150,14 @@ type state struct {
 	commandLoading   bool
 	commandErr       string
 
+	// Vigilancia de carpetas por proyecto.
+	watchedProjects    map[string]bool
+	projectChanges     map[string]bool
+	projectWatchErrors map[string]string
+	projectBrief       *nexusapi.ProjectBrief
+	projectBriefID     string
+	projectBriefLoad   bool
+
 	// Nuevo proyecto wizard.
 	newPath      string
 	analyzing    bool
@@ -195,6 +203,9 @@ type App struct {
 	miniRunID  string
 	miniState  *ui.Signal[miniRunState]
 	showMain   func()
+	// Folder watchers: one per opted-in project, keyed by project ID.
+	watchMu sync.Mutex
+	watches map[string]*projectWatch
 	// pickFolder shows the native directory dialog; tests replace it.
 	pickFolder func() (string, error)
 	// pickFile shows the native file dialog (nexusd binary); tests replace it.
@@ -312,7 +323,7 @@ func newConfiguredApp(client *nexusapi.Client, store settingsStore, kr keyring, 
 		setOpenAtLogin: ui.NewSignal(false),
 		detector:       newEventDetector(),
 		presenceID:     fmt.Sprintf("nexus-desktop-%d", time.Now().UnixNano()),
-		state: ui.NewSignalFunc(state{screen: screenHome, loading: true},
+		state: ui.NewSignalFunc(state{screen: screenHome, loading: true, watchedProjects: cloneWatchedProjects(boot.Settings.WatchedProjects)},
 			func(a, b state) bool { return false }),
 		pickFolder: func() (string, error) {
 			paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
@@ -490,6 +501,9 @@ func (a *App) loadHome() {
 			}
 			st.projects, st.err = projects, ""
 		})
+		if err == nil {
+			a.startEnabledProjectWatches(projects)
+		}
 	}()
 }
 
@@ -971,6 +985,9 @@ func (a *App) homeView(st state) {
 			ui.Column().Style(card).Children(func() {
 				ui.Row().Style(rowGap).Children(func() {
 					ui.Text(project.Name).Style(head)
+					if a.hasProjectChanges(st, project.ID) {
+						ui.Badge("cambios")
+					}
 					ui.Spacer()
 					ui.PrimaryButton("Abrir proyecto").OnClick(func() { a.openProject(project.ID) })
 				})
@@ -1069,7 +1086,16 @@ func (a *App) projectView(st state) {
 		ui.Row().Style(rowGap).Children(func() {
 			ui.Button("← Proyectos").OnClick(func() { a.loadHome() })
 			ui.Text(detail.Project.Name).Style(head)
+			if a.hasProjectChanges(st, detail.Project.ID) {
+				ui.Badge("cambios")
+			}
 			ui.Spacer()
+			watching := st.watchedProjects[detail.Project.ID]
+			label := "Vigilar cambios"
+			if watching {
+				label = "Dejar de vigilar"
+			}
+			ui.Button(label).OnClick(func() { a.toggleProjectWatch(detail.Project) })
 			projectID, projectName := detail.Project.ID, detail.Project.Name
 			ui.Button("Secretos del proyecto").OnClick(func() { a.openProjectSecrets(projectID, projectName) })
 			ui.Button("Skills del proyecto").OnClick(func() { a.openProjectSkills(projectID) })
@@ -1089,6 +1115,7 @@ func (a *App) projectView(st state) {
 		if detail.Project.Description != "" {
 			ui.Text(truncate(detail.Project.Description, 400)).Style(muted)
 		}
+		a.projectWatchPanel(detail.Project, st)
 
 		ui.Row().Style(rowGap).Children(func() {
 			ui.Text("Tareas").Style(head)
