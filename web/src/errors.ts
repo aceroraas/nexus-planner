@@ -37,3 +37,12 @@ export function friendlyError(err: unknown): string {
   }
   return message || 'Ocurrió un error inesperado.'
 }
+
+/** Same user-facing error plus the server's detail when it adds information. */
+export function errorWithDetail(err: unknown): string {
+  const message = friendlyError(err)
+  if (isApiError(err) && err.detail && !message.includes(err.detail)) {
+    return `${message} — ${err.detail}`
+  }
+  return message
+}

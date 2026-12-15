@@ -359,9 +359,11 @@ func (s *Service) cancelPendingForms(ctx context.Context, sessionID string) ([]s
 	var questions []string
 	var cancelErrs []string
 	for _, form := range items {
-		if q := form.QuestionText(); q != "" {
-			questions = append(questions, q)
+		q := form.QuestionText()
+		if q == "" {
+			q = "(formulario interactivo sin texto)"
 		}
+		questions = append(questions, q)
 		formCtx, cancelForm := context.WithTimeout(ctx, 5*time.Second)
 		err := s.client.CancelForm(formCtx, sessionID, form.ID, assistantFormCancelMessage)
 		cancelForm()
@@ -383,6 +385,50 @@ func (s *Service) cancelPendingForms(ctx context.Context, sessionID string) ([]s
 		return questions, fmt.Errorf("cancelar formulario de opencode: %s", strings.Join(cancelErrs, "; "))
 	}
 	return questions, nil
+}
+
+type formPollError struct {
+	Questions []string
+	Cause     error
+}
+
+func (e *formPollError) Error() string {
+	msg := "no pude consultar/cancelar formularios de opencode"
+	if qs := appendUniqueQuestions(nil, e.Questions); len(qs) > 0 {
+		msg += ": " + strings.Join(qs, "\n")
+	}
+	if e.Cause != nil {
+		msg += " (" + e.Cause.Error() + ")"
+	}
+	return msg
+}
+
+func (e *formPollError) Unwrap() error { return e.Cause }
+
+func capturedFormAbort(err error) (string, bool) {
+	var formErr *formPollError
+	if !errors.As(err, &formErr) {
+		return "", false
+	}
+	return "No pude responder: " + err.Error(), true
+}
+
+func (s *Service) saveAssistantFormFailure(ctx context.Context, projectID string, user planner.AssistantMessage, err error) (planner.AssistantMessage, planner.AssistantMessage, error) {
+	if text, ok := capturedFormAbort(err); ok {
+		if reply, saveErr := s.store.AddAssistantMessage(ctx, planner.AssistantMessage{ProjectID: projectID, Role: "assistant", Content: text}); saveErr == nil {
+			return user, reply, err
+		}
+	}
+	return user, planner.AssistantMessage{}, err
+}
+
+func (s *Service) saveRunFormFailure(ctx context.Context, runID string, user planner.AssistantMessage, err error) (planner.AssistantMessage, planner.AssistantMessage, error) {
+	if text, ok := capturedFormAbort(err); ok {
+		if reply, saveErr := s.store.AddRunMessage(ctx, planner.AssistantMessage{Role: "assistant", Content: text, Actions: "[]"}, runID); saveErr == nil {
+			return user, reply, err
+		}
+	}
+	return user, planner.AssistantMessage{}, err
 }
 
 type formPoller struct {
@@ -417,7 +463,7 @@ func (p *formPoller) poll(ctx context.Context) (time.Duration, error) {
 	}
 	p.failures++
 	if p.failures >= formPollMaxFailures {
-		return 0, fmt.Errorf("no pude consultar/cancelar formularios de opencode: %w", err)
+		return 0, &formPollError{Questions: append([]string{}, p.questions...), Cause: err}
 	}
 	delay := formPollBaseBackoff
 	for i := 1; i < p.failures; i++ {
@@ -428,6 +474,45 @@ func (p *formPoller) poll(ctx context.Context) (time.Duration, error) {
 		}
 	}
 	return delay, nil
+}
+
+// initialFormCheck retries before posting a prompt so a persistently broken
+// forms endpoint aborts the turn instead of leaving an invisible prompt
+// running in opencode.
+func (s *Service) initialFormCheck(ctx context.Context, poller *formPoller) (time.Duration, error) {
+	delay, err := poller.poll(ctx)
+	for err == nil && poller.failures > 0 {
+		if delay <= 0 {
+			break
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return 0, ctx.Err()
+		case <-timer.C:
+		}
+		delay, err = poller.poll(ctx)
+	}
+	return delay, err
+}
+
+func (s *Service) interruptSession(sessionID string) {
+	if s.client == nil || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	callCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_ = s.client.Interrupt(callCtx, sessionID)
+	cancel()
+}
+
+func (s *Service) waitTurn(ctx context.Context, sessionID string, initialFormDelay time.Duration, permInterval time.Duration, poller *formPoller, permTick func(context.Context) error) error {
+	err := s.waitSessionLoop(ctx, sessionID, initialFormDelay, permInterval, poller, permTick)
+	if err != nil {
+		// Never leave the agent running invisibly after Nexus aborted the turn.
+		s.interruptSession(sessionID)
+	}
+	return err
 }
 
 func appendUniqueQuestions(existing, add []string) []string {
@@ -579,15 +664,15 @@ func (s *Service) ReplyWithFiles(ctx context.Context, projectID, text string, fi
 	callCtx, cancel := context.WithTimeout(ctx, 6*time.Minute)
 	defer cancel()
 	poller := s.newFormPoller(sessionID)
-	formDelay, err := poller.poll(callCtx)
+	formDelay, err := s.initialFormCheck(callCtx, poller)
 	if err != nil {
-		return user, planner.AssistantMessage{}, err
+		return s.saveAssistantFormFailure(ctx, projectID, user, err)
 	}
 	if err := s.client.Prompt(callCtx, sessionID, prompt, nil, files); err != nil {
 		return user, planner.AssistantMessage{}, err
 	}
-	if err := s.waitSessionLoop(callCtx, sessionID, formDelay, 0, poller, nil); err != nil {
-		return user, planner.AssistantMessage{}, err
+	if err := s.waitTurn(callCtx, sessionID, formDelay, 0, poller, nil); err != nil {
+		return s.saveAssistantFormFailure(ctx, projectID, user, err)
 	}
 	msgs, err := s.client.Messages(callCtx, sessionID)
 	if err != nil {
@@ -1682,14 +1767,20 @@ func (s *Service) AnalyzeRun(ctx context.Context, runID string) error {
 	callCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	poller := s.newFormPoller(sessionID)
-	formDelay, err := poller.poll(callCtx)
+	formDelay, err := s.initialFormCheck(callCtx, poller)
 	if err != nil {
+		if text, ok := capturedFormAbort(err); ok {
+			_, _ = s.store.AddRunMessage(ctx, planner.AssistantMessage{Role: "assistant", Content: text, Actions: "[]"}, runID)
+		}
 		return err
 	}
 	if err := s.client.Prompt(callCtx, sessionID, prompt, nil, nil); err != nil {
 		return err
 	}
-	if err := s.waitSessionLoop(callCtx, sessionID, formDelay, 0, poller, nil); err != nil {
+	if err := s.waitTurn(callCtx, sessionID, formDelay, 0, poller, nil); err != nil {
+		if text, ok := capturedFormAbort(err); ok {
+			_, _ = s.store.AddRunMessage(ctx, planner.AssistantMessage{Role: "assistant", Content: text, Actions: "[]"}, runID)
+		}
 		return err
 	}
 	msgs, err := s.client.Messages(callCtx, sessionID)
@@ -1799,15 +1890,15 @@ func (s *Service) DiscussRunWithFiles(ctx context.Context, runID, text string, f
 	callCtx, cancel := context.WithTimeout(ctx, 6*time.Minute)
 	defer cancel()
 	poller := s.newFormPoller(sessionID)
-	formDelay, err := poller.poll(callCtx)
+	formDelay, err := s.initialFormCheck(callCtx, poller)
 	if err != nil {
-		return user, planner.AssistantMessage{}, err
+		return s.saveRunFormFailure(ctx, runID, user, err)
 	}
 	if err := s.client.Prompt(callCtx, sessionID, prompt, nil, files); err != nil {
 		return user, planner.AssistantMessage{}, err
 	}
-	if err := s.waitSessionLoop(callCtx, sessionID, formDelay, 0, poller, nil); err != nil {
-		return user, planner.AssistantMessage{}, err
+	if err := s.waitTurn(callCtx, sessionID, formDelay, 0, poller, nil); err != nil {
+		return s.saveRunFormFailure(ctx, runID, user, err)
 	}
 	msgs, err := s.client.Messages(callCtx, sessionID)
 	if err != nil {
@@ -1940,7 +2031,15 @@ func (s *Service) GlobalReplyWithFiles(ctx context.Context, text string, files [
 	if err != nil {
 		return user, planner.AssistantMessage{}, err
 	}
+	_ = s.store.MarkGlobalAssistantLocalOnly(ctx, user.ID)
 	reply, err := s.globalTurn(ctx, text, files, nil, user.ID)
+	if err != nil {
+		if msg, ok := capturedFormAbort(err); ok {
+			if saved, saveErr := s.store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "assistant", Content: msg}); saveErr == nil {
+				reply = saved
+			}
+		}
+	}
 	return user, reply, err
 }
 
@@ -1970,6 +2069,7 @@ func (s *Service) StartGlobalReply(ctx context.Context, text string, files []ope
 		s.endTurn()
 		return user, GlobalJob{}, err
 	}
+	_ = s.store.MarkGlobalAssistantLocalOnly(ctx, user.ID)
 	now := time.Now()
 	job := GlobalJob{
 		ID:        fmt.Sprintf("job-%d", now.UnixNano()),
@@ -1984,33 +2084,37 @@ func (s *Service) StartGlobalReply(ctx context.Context, text string, files []ope
 
 // ResendGlobalMessage rewinds the global chat to before the latest user
 // message (both Nexus history and opencode's native session context) and sends
-// that message again as a fresh background turn. It refuses stale targets and
-// only mutates Nexus after validating attachments and staging the revert;
-// the opencode revert is committed while the DB transaction is still open, so
-// any failure rolls the chat back instead of losing the message.
+// that message again as a fresh background turn. A persistent intent is saved
+// before the external commit so a lost response or crash can be reconciled on
+// retry instead of leaving Nexus and opencode diverged.
 func (s *Service) ResendGlobalMessage(ctx context.Context, messageID string, page *PageContext) (planner.AssistantMessage, GlobalJob, error) {
 	page = normalizePageContext(page)
 	messageID = strings.TrimSpace(messageID)
 	if s.client == nil {
 		return planner.AssistantMessage{}, GlobalJob{}, opencode.ErrUnavailable
 	}
-	// Idempotency across a lost response: the receipt is committed in the same
-	// transaction as the replaced turn. A retry with the same target never
-	// touches newer turns and returns the already-created user message.
+	if rw, ok, err := s.store.GetGlobalAssistantRewind(ctx, messageID); err != nil {
+		return planner.AssistantMessage{}, GlobalJob{}, err
+	} else if ok {
+		if rw.Action != "resend" {
+			return planner.AssistantMessage{}, GlobalJob{}, fmt.Errorf("%w: hay un rebobinado pendiente de otra acción", ErrRewindBoundary)
+		}
+		return s.recoverPendingResend(ctx, rw, page)
+	}
 	if resultID, ok, err := s.store.GlobalAssistantReceipt(ctx, messageID, "resend"); err == nil && ok && resultID != "" {
 		if user, getErr := s.store.GetGlobalAssistantMessage(ctx, resultID); getErr == nil {
-			return user, s.GlobalJobStatus(), nil
+			return s.resumeResendReceipt(ctx, user, page)
 		}
 	}
 	if err := s.beginTurn(); err != nil {
 		return planner.AssistantMessage{}, GlobalJob{}, err
 	}
 	started := false
-	var rewindSession string
-	revertCommitted := false
+	stagedSession := ""
+	clearStaged := false
 	defer func() {
-		if !revertCommitted && rewindSession != "" {
-			s.clearStagedRevert(rewindSession)
+		if clearStaged && stagedSession != "" {
+			s.clearStagedRevert(stagedSession)
 		}
 		if !started {
 			s.endTurn()
@@ -2024,47 +2128,70 @@ func (s *Service) ResendGlobalMessage(ctx context.Context, messageID string, pag
 	if text == "" {
 		return planner.AssistantMessage{}, GlobalJob{}, fmt.Errorf("mensaje vacío")
 	}
-	// Validate and read attachments BEFORE any destructive operation.
 	files, err := s.promptFilesFromMessage(ctx, target)
 	if err != nil {
 		return planner.AssistantMessage{}, GlobalJob{}, err
 	}
-	rewindCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	localOnly := false
+	if strings.TrimSpace(target.OpencodeMessageID) == "" {
+		localOnly, _ = s.store.IsGlobalAssistantLocalOnly(ctx, target.ID)
+	}
+	if localOnly {
+		user, job, err := s.finalizeResendLocal(ctx, target.ID, uuidString(), text, files, page)
+		if err != nil {
+			return planner.AssistantMessage{}, GlobalJob{}, err
+		}
+		started = true
+		return user, job, nil
+	}
+	rewindCtx, cancel := context.WithTimeout(ctx, rewindTimeout)
 	sessionID, boundary, err := s.prepareGlobalRewind(rewindCtx, target)
 	if err != nil {
 		cancel()
 		return planner.AssistantMessage{}, GlobalJob{}, err
 	}
-	rewindSession = sessionID
+	stagedSession = sessionID
 	if err := s.client.RevertStage(rewindCtx, sessionID, boundary, false); err != nil {
 		cancel()
 		return planner.AssistantMessage{}, GlobalJob{}, err
 	}
 	cancel()
-	replacement := planner.AssistantMessage{Role: "user", Content: text}
-	user, removed, err := s.store.ReplaceGlobalAssistantFrom(ctx, target.ID, &replacement, func() error {
-		commitCtx, commitCancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer commitCancel()
-		if err := s.client.RevertCommit(commitCtx, sessionID); err != nil {
-			return err
+	clearStaged = true
+	replacementID := uuidString()
+	rw := planner.GlobalAssistantRewind{
+		TargetID: target.ID, Action: "resend", SessionID: sessionID, BoundaryID: boundary,
+		ReplacementID: replacementID, ReplacementText: text, PageJSON: encodeStoredPage(page),
+	}
+	if err := s.store.SaveGlobalAssistantRewind(ctx, rw); err != nil {
+		return planner.AssistantMessage{}, GlobalJob{}, err
+	}
+	commitCtx, commitCancel := context.WithTimeout(ctx, rewindTimeout)
+	commitErr := s.client.RevertCommit(commitCtx, sessionID)
+	commitCancel()
+	if commitErr != nil {
+		applied, checkErr := s.rewindBoundaryApplied(ctx, sessionID, boundary)
+		if checkErr == nil && applied {
+			clearStaged = false
+		} else {
+			if checkErr == nil {
+				s.clearStagedRevert(sessionID)
+				clearStaged = false
+				_ = s.store.DeleteGlobalAssistantRewind(context.Background(), target.ID)
+			} else {
+				// The external state is unknown; keep the intent so a retry can
+				// reconcile it instead of clearing the staged marker blindly.
+				clearStaged = false
+			}
+			return planner.AssistantMessage{}, GlobalJob{}, commitErr
 		}
-		revertCommitted = true
-		return nil
-	})
+	} else {
+		clearStaged = false
+	}
+	user, job, err := s.finalizeResendLocal(ctx, target.ID, replacementID, text, files, page)
 	if err != nil {
 		return planner.AssistantMessage{}, GlobalJob{}, err
 	}
-	s.deleteAttachmentFiles(removed)
-	now := time.Now()
-	job := GlobalJob{
-		ID:        fmt.Sprintf("job-%d", now.UnixNano()),
-		Status:    "running",
-		StartedAt: &now,
-	}
-	s.setJob(&job)
-	s.logger.Info("assistant.job.started", "job", job.ID)
 	started = true
-	go s.runGlobalJob(job.ID, user.ID, text, files, page)
 	return user, job, nil
 }
 
@@ -2075,6 +2202,14 @@ func (s *Service) UndoGlobalMessagesFrom(ctx context.Context, messageID string) 
 	messageID = strings.TrimSpace(messageID)
 	if s.client == nil {
 		return opencode.ErrUnavailable
+	}
+	if rw, ok, err := s.store.GetGlobalAssistantRewind(ctx, messageID); err != nil {
+		return err
+	} else if ok {
+		if rw.Action != "undo" {
+			return fmt.Errorf("%w: hay un rebobinado pendiente de otra acción", ErrRewindBoundary)
+		}
+		return s.recoverPendingUndo(ctx, rw)
 	}
 	if _, ok, err := s.store.GlobalAssistantReceipt(ctx, messageID, "undo"); err == nil && ok {
 		return nil
@@ -2087,7 +2222,14 @@ func (s *Service) UndoGlobalMessagesFrom(ctx context.Context, messageID string) 
 	if err != nil {
 		return err
 	}
-	rewindCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	localOnly := false
+	if strings.TrimSpace(target.OpencodeMessageID) == "" {
+		localOnly, _ = s.store.IsGlobalAssistantLocalOnly(ctx, target.ID)
+	}
+	if localOnly {
+		return s.finalizeUndoLocal(ctx, target.ID)
+	}
+	rewindCtx, cancel := context.WithTimeout(ctx, rewindTimeout)
 	sessionID, boundary, err := s.prepareGlobalRewind(rewindCtx, target)
 	if err != nil {
 		cancel()
@@ -2098,27 +2240,39 @@ func (s *Service) UndoGlobalMessagesFrom(ctx context.Context, messageID string) 
 		return err
 	}
 	cancel()
-	revertCommitted := false
+	clearStaged := true
 	defer func() {
-		if !revertCommitted {
+		if clearStaged {
 			s.clearStagedRevert(sessionID)
 		}
 	}()
-	_, removed, err := s.store.ReplaceGlobalAssistantFrom(ctx, target.ID, nil, func() error {
-		commitCtx, commitCancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer commitCancel()
-		if err := s.client.RevertCommit(commitCtx, sessionID); err != nil {
-			return err
-		}
-		revertCommitted = true
-		return nil
-	})
-	if err != nil {
+	rw := planner.GlobalAssistantRewind{
+		TargetID: target.ID, Action: "undo", SessionID: sessionID, BoundaryID: boundary,
+	}
+	if err := s.store.SaveGlobalAssistantRewind(ctx, rw); err != nil {
 		return err
 	}
-	s.deleteAttachmentFiles(removed)
-	s.ResetGlobalJob()
-	return nil
+	commitCtx, commitCancel := context.WithTimeout(ctx, rewindTimeout)
+	commitErr := s.client.RevertCommit(commitCtx, sessionID)
+	commitCancel()
+	if commitErr != nil {
+		applied, checkErr := s.rewindBoundaryApplied(ctx, sessionID, boundary)
+		if checkErr == nil && applied {
+			clearStaged = false
+		} else {
+			if checkErr == nil {
+				s.clearStagedRevert(sessionID)
+				clearStaged = false
+				_ = s.store.DeleteGlobalAssistantRewind(context.Background(), target.ID)
+			} else {
+				clearStaged = false
+			}
+			return commitErr
+		}
+	} else {
+		clearStaged = false
+	}
+	return s.finalizeUndoLocal(ctx, target.ID)
 }
 
 func (s *Service) clearStagedRevert(sessionID string) {
@@ -2160,7 +2314,8 @@ func (s *Service) globalUserTarget(ctx context.Context, messageID string) (plann
 }
 
 // prepareGlobalRewind finds the exact opencode user message that starts the
-// turn. It fails when the session is missing/empty, listing fails, or the
+// turn and verifies it is still the newest turn in opencode while the session
+// is idle. It fails when the session is missing/busy, listing fails, or the
 // boundary cannot be identified (including ambiguous repeated legacy prompts).
 func (s *Service) prepareGlobalRewind(ctx context.Context, target planner.AssistantMessage) (string, string, error) {
 	if s.client == nil {
@@ -2174,26 +2329,21 @@ func (s *Service) prepareGlobalRewind(ctx context.Context, target planner.Assist
 	if sessionID == "" {
 		return "", "", fmt.Errorf("%w: no hay sesión de opencode", ErrRewindBoundary)
 	}
+	if err := s.ensureSessionIdle(ctx, sessionID); err != nil {
+		return "", "", err
+	}
 	if id := strings.TrimSpace(target.OpencodeMessageID); id != "" {
-		msg, directErr := s.client.Message(ctx, sessionID, id)
-		if directErr == nil {
-			if msg.Type != "user" {
-				return "", "", fmt.Errorf("%w: el mensaje %s no pertenece a la persona", ErrRewindBoundary, id)
-			}
-			return sessionID, id, nil
-		}
-		// Compatibility with servers/fakes without the single-message route:
-		// fall back to the newest user messages page. Listing errors still fail.
 		msgs, listErr := s.client.UserMessages(ctx, sessionID, 500)
 		if listErr != nil {
-			return "", "", fmt.Errorf("%w: %v (listado: %v)", ErrRewindBoundary, directErr, listErr)
+			return "", "", fmt.Errorf("%w: no pude listar los mensajes de opencode: %v", ErrRewindBoundary, listErr)
 		}
-		for _, msg := range msgs {
-			if msg.ID == id && msg.Type == "user" {
-				return sessionID, id, nil
-			}
+		if len(msgs) == 0 || msgs[0].ID != id {
+			return "", "", fmt.Errorf("%w: el último turno de opencode no coincide con este mensaje", ErrRewindBoundary)
 		}
-		return "", "", fmt.Errorf("%w: %v", ErrRewindBoundary, directErr)
+		if msgs[0].Type != "" && msgs[0].Type != "user" {
+			return "", "", fmt.Errorf("%w: el mensaje %s no pertenece a la persona", ErrRewindBoundary, id)
+		}
+		return sessionID, id, nil
 	}
 	// Legacy rows saved before opencode_message_id: match only the newest
 	// user message and only when the prompt is unique in the bounded recent
@@ -2230,16 +2380,7 @@ func (s *Service) runGlobalJob(id, userID, text string, files []opencode.PromptF
 	defer cancel()
 	reply, err := s.globalTurn(ctx, text, files, page, userID)
 	if err != nil {
-		errText := "No pude responder: " + err.Error()
-		s.finishJob(id, "failed", errText)
-		saveCtx, saveCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		msg, saveErr := s.store.AddGlobalAssistantMessage(saveCtx, planner.AssistantMessage{Role: "assistant", Content: errText})
-		saveCancel()
-		if saveErr != nil {
-			s.logger.Warn("assistant.job.save_error", "job", id, "err", saveErr)
-		}
-		s.notify(msg.Content)
-		s.logger.Warn("assistant.job.failed", "job", id, "err", err)
+		s.failGlobalJob(id, err)
 		return
 	}
 	s.finishJob(id, "completed", "")
@@ -2325,7 +2466,7 @@ func (s *Service) globalTurn(ctx context.Context, text string, files []opencode.
 	callCtx, cancel := context.WithTimeout(ctx, 6*time.Minute)
 	defer cancel()
 	poller := s.newFormPoller(sessionID)
-	formDelay, err := poller.poll(callCtx)
+	formDelay, err := s.initialFormCheck(callCtx, poller)
 	if err != nil {
 		return planner.AssistantMessage{}, err
 	}
@@ -2346,7 +2487,7 @@ func (s *Service) globalTurn(ctx context.Context, text string, files []opencode.
 			return nil
 		}
 	}
-	if err := s.waitSessionLoop(callCtx, sessionID, formDelay, globalPermissionPollInterval, poller, permTick); err != nil {
+	if err := s.waitTurn(callCtx, sessionID, formDelay, globalPermissionPollInterval, poller, permTick); err != nil {
 		return planner.AssistantMessage{}, err
 	}
 	msgs, err := s.client.Messages(callCtx, sessionID)
@@ -2368,11 +2509,11 @@ var globalPermissionPollInterval = time.Second
 
 func (s *Service) waitGlobalWithPermissions(ctx context.Context, sessionID, projectID, root, mode string) error {
 	poller := s.newFormPoller(sessionID)
-	delay, err := poller.poll(ctx)
+	delay, err := s.initialFormCheck(ctx, poller)
 	if err != nil {
 		return err
 	}
-	return s.waitSessionLoop(ctx, sessionID, delay, globalPermissionPollInterval, poller, func(c context.Context) error {
+	return s.waitTurn(ctx, sessionID, delay, globalPermissionPollInterval, poller, func(c context.Context) error {
 		s.processGlobalPermissions(c, sessionID, projectID, root, mode)
 		return nil
 	})

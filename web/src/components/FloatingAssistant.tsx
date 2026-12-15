@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { PaperPlaneTilt, Sparkle, Trash, X } from '@phosphor-icons/react'
 import { api } from '../api'
 import { newClientId } from '../client'
-import { friendlyError } from '../errors'
+import { errorWithDetail } from '../errors'
 import type { AssistantMessage, PageContext } from '../types'
 import { AssistantPermissions } from './AssistantPermissions'
 import { ChatMessage, messagesEqual } from './Chat'
@@ -49,10 +49,10 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
             setMessages((prev) => (messagesEqual(prev, messagesResult.value.data) ? prev : messagesResult.value.data))
           }
         } else {
-          failures.push(friendlyError(messagesResult.reason))
+          failures.push(errorWithDetail(messagesResult.reason))
         }
         if (jobResult.status === 'fulfilled') setSending(jobResult.value.job.status === 'running')
-        else failures.push(friendlyError(jobResult.reason))
+        else failures.push(errorWithDetail(jobResult.reason))
         setPollError(failures[0] ?? null)
       } finally {
         if (first && !cancelled) {
@@ -153,7 +153,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
     } catch (err) {
       setMessages((prev) => prev.filter((msg) => msg.id !== pending.id))
       setText(content)
-      setError(friendlyError(err))
+      setError(errorWithDetail(err))
     } finally {
       postingRef.current = false
       setPosting(false)
@@ -161,13 +161,17 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
   }
 
   const resend = async (messageID: string) => {
-    if (posting || sending || mutating) return
+    if (posting || sending || mutating || mutatingRef.current) return
     const index = messages.findIndex((msg) => msg.id === messageID)
     if (index < 0) return
     const target = messages[index]
     const discard = messages.length - index
     const preview = target.content.length > 140 ? `${target.content.slice(0, 140)}…` : target.content
     if (!window.confirm(`¿Reenviar este mensaje?\n\n"${preview}"\n\nSe descartan ${discard} mensaje(s) del chat desde este turno (incluido el mensaje y sus respuestas posteriores) y se rebobina el contexto de opencode. Se reenvía el texto${target.attachments?.length ? ' con sus imágenes' : ''} como un turno nuevo. No se deshacen archivos del proyecto ni acciones de Nexus ya aplicadas.`)) return
+    mutatingRef.current = true
+    setMutating(true)
+    setError(null)
+    setPollError(null)
     let context: PageContext | undefined
     if (getPageContext) {
       try {
@@ -176,17 +180,13 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
         context = undefined
       }
     }
-    mutatingRef.current = true
-    setMutating(true)
-    setError(null)
-    setPollError(null)
     try {
       const result = await api.globalAssistantResend(messageID, context)
       setMessages((prev) => [...prev.slice(0, index), result.user])
       setSending(result.job.status === 'running')
       forceScroll.current = true
     } catch (err) {
-      setError(friendlyError(err))
+      setError(errorWithDetail(err))
     } finally {
       mutatingRef.current = false
       setMutating(false)
@@ -194,13 +194,13 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
   }
 
   const undo = async (messageID: string) => {
-    if (posting || sending || mutating) return
+    if (posting || sending || mutating || mutatingRef.current) return
     const index = messages.findIndex((msg) => msg.id === messageID)
     if (index < 0) return
     const target = messages[index]
     const discard = messages.length - index
     const preview = target.content.length > 140 ? `${target.content.slice(0, 140)}…` : target.content
-    if (!window.confirm(`¿Deshacer este turno?\n\n"${preview}"\n\nSe eliminarán ${discard} mensaje(s) del chat desde este turno y se rebobina el contexto de opencode. El texto vuelve al composer. No se deshacen archivos del proyecto ni acciones de Nexus ya aplicadas.`)) return
+    if (!window.confirm(`¿Deshacer este turno?\n\n"${preview}"\n\nSe eliminarán ${discard} mensaje(s) del chat desde este turno y se rebobina el contexto de opencode. El texto vuelve al composer si está vacío. No se deshacen archivos del proyecto ni acciones de Nexus ya aplicadas.`)) return
     mutatingRef.current = true
     setMutating(true)
     setError(null)
@@ -212,7 +212,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
       setSending(false)
       forceScroll.current = true
     } catch (err) {
-      setError(friendlyError(err))
+      setError(errorWithDetail(err))
     } finally {
       mutatingRef.current = false
       setMutating(false)
@@ -229,7 +229,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
       setPollError(null)
       stickToBottom.current = true
     } catch (err) {
-      setError(friendlyError(err))
+      setError(errorWithDetail(err))
     }
   }
 
@@ -295,7 +295,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
                   compact
                   onResend={latest ? () => void resend(lastUser.id) : undefined}
                   onUndo={latest ? () => void undo(lastUser.id) : undefined}
-                  actionsDisabled={mutating}
+                  actionsDisabled={posting || sending || mutating}
                 />
               )
             })}

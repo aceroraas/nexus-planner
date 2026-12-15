@@ -506,12 +506,18 @@ ese mensaje y lo posterior del chat, usa el revert nativo de opencode
 (`/api/session/{id}/revert/stage` con `files: false` + `/revert/commit`) y
 devuelve el texto al composer si está vacío. Nexus guarda el ID del mensaje de
 opencode al enviar el prompt; en chats anteriores al enlace se empareja de
-forma estricta por el texto del prompt y falla si hay ambigüedad o no se puede
-rebobinar. Solo se permite el último mensaje de la persona (`409` si es
-anterior), y si el asistente está respondiendo ambas operaciones también
-responden `409` hasta que termine el turno. Los formularios interactivos
-(`question`) se cancelan; en el asistente la pregunta queda registrada en la
-respuesta y en un paso de run el paso falla para revisión humana.
+forma estricta por el texto del prompt. Antes de rebobinar se verifica que el
+boundary sea el último turno de la sesión de opencode y que no haya un turno
+externo activo (`409`). El revert guarda un intento persistente antes del commit
+externo y lo reconcilia ante una respuesta perdida o un reinicio, para que Nexus
+y opencode no queden divergentes. Los adjuntos se validan por MIME, tamaño y
+magic bytes antes de cualquier operación destructiva. Solo se permite el último
+mensaje de la persona (`409` si es anterior), y si el asistente está respondiendo
+ambas operaciones también responden `409` hasta que termine el turno. Los
+formularios interactivos (`question`) se cancelan e interrumpen la sesión; la
+pregunta queda registrada en la respuesta, también al abortar tras fallos
+persistentes, y en un paso de run el paso falla para revisión humana incluso si
+el formulario no tiene texto.
 
 El modelo se elige en **Asistente → Modelo**. Tiene buscador y filtros:
 

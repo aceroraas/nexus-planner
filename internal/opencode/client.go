@@ -439,15 +439,22 @@ type ModelRef struct {
 	Variant    string `json:"variant,omitempty"`
 }
 
+type SessionRevert struct {
+	MessageID string `json:"messageID"`
+	PartID    string `json:"partID,omitempty"`
+	Snapshot  string `json:"snapshot,omitempty"`
+}
+
 type Session struct {
-	ID        string    `json:"id"`
-	ParentID  string    `json:"parentID"`
-	ProjectID string    `json:"projectID"`
-	Title     string    `json:"title"`
-	Model     *ModelRef `json:"model,omitempty"`
-	Cost      float64   `json:"cost"`
-	Tokens    Tokens    `json:"tokens"`
-	Outcome   string    `json:"outcome"`
+	ID        string         `json:"id"`
+	ParentID  string         `json:"parentID"`
+	ProjectID string         `json:"projectID"`
+	Title     string         `json:"title"`
+	Model     *ModelRef      `json:"model,omitempty"`
+	Cost      float64        `json:"cost"`
+	Tokens    Tokens         `json:"tokens"`
+	Outcome   string         `json:"outcome"`
+	Revert    *SessionRevert `json:"revert,omitempty"`
 	Location  struct {
 		Directory string `json:"directory"`
 	} `json:"location"`
@@ -713,6 +720,24 @@ func (c *Client) Session(ctx context.Context, sessionID string) (Session, error)
 	}
 	err := c.do(ctx, http.MethodGet, "/api/session/"+sessionID, nil, &resp)
 	return resp.Data, err
+}
+
+// ActiveSessions lists sessions whose agent is running right now. It is used
+// to avoid rewinding a session while an external turn is still in flight.
+func (c *Client) ActiveSessions(ctx context.Context) (map[string]bool, error) {
+	var resp struct {
+		Data map[string]struct {
+			Type string `json:"type"`
+		} `json:"data"`
+	}
+	err := c.do(ctx, http.MethodGet, "/api/session/active", nil, &resp)
+	out := map[string]bool{}
+	for id, st := range resp.Data {
+		if st.Type == "running" || st.Type == "busy" {
+			out[id] = true
+		}
+	}
+	return out, err
 }
 
 func (c *Client) Interrupt(ctx context.Context, sessionID string) error {

@@ -332,11 +332,17 @@ func (a *App) undoAssistant(messageID string) {
 			if idx >= 0 {
 				st.assistantMessages = st.assistantMessages[:idx]
 			}
+			restored := false
 			if restoreContent != "" && strings.TrimSpace(a.assistantDraft.Peek()) == "" {
 				a.assistantDraft.Set(restoreContent)
+				restored = true
 			}
 			st.assistantJob = nexusapi.AssistantJob{Status: "idle"}
-			st.notice = "Último turno deshecho. El texto volvió al composer."
+			if restored {
+				st.notice = "Último turno deshecho. El texto volvió al composer."
+			} else {
+				st.notice = "Último turno deshecho."
+			}
 		})
 	}()
 }
@@ -420,7 +426,7 @@ func (a *App) assistantView(st state) {
 					verb = "deshacer este turno"
 					action = "Se eliminarán"
 					confirmLabel = "Sí, deshacer"
-					extra = " El texto vuelve al composer."
+					extra = " El texto vuelve al composer si está vacío."
 				}
 				ui.Text("¿" + strings.ToUpper(verb[:1]) + verb[1:] + "?").Style(head)
 				if st.assistantConfirmPreview != "" {

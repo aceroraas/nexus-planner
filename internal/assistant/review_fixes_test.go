@@ -76,7 +76,7 @@ func TestRewindFailsWhenBoundaryMissingAndKeepsNexusHistory(t *testing.T) {
 	}
 	defer store.Close()
 	_ = store.SetGlobalAssistantSession(ctx, "ses_1")
-	att, _ := store.SaveAttachment(ctx, "foto.png", "image/png", []byte("png-data"))
+	att, _ := store.SaveAttachment(ctx, "foto.png", "image/png", []byte("\x89PNG\r\n\x1a\npng-data"))
 	user, _ := store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "user", Content: "hola"})
 	_ = store.LinkMessageAttachments(ctx, user.ID, []planner.Attachment{att})
 	_ = store.SetGlobalAssistantOpencodeMessageID(ctx, user.ID, "msg_missing")
@@ -115,7 +115,7 @@ func TestUndoRollsBackDbWhenRevertCommitFails(t *testing.T) {
 	}
 	defer store.Close()
 	_ = store.SetGlobalAssistantSession(ctx, "ses_1")
-	att, _ := store.SaveAttachment(ctx, "foto.png", "image/png", []byte("png-data"))
+	att, _ := store.SaveAttachment(ctx, "foto.png", "image/png", []byte("\x89PNG\r\n\x1a\npng-data"))
 	user, _ := store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "user", Content: "hola"})
 	_ = store.LinkMessageAttachments(ctx, user.ID, []planner.Attachment{att})
 	_ = store.SetGlobalAssistantOpencodeMessageID(ctx, user.ID, "msg_u1")
@@ -126,6 +126,8 @@ func TestUndoRollsBackDbWhenRevertCommitFails(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message/msg_u1":
 			_, _ = w.Write([]byte(`{"data":{"id":"msg_u1","type":"user","text":"prompt"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message":
+			_, _ = w.Write([]byte(`{"data":[{"id":"msg_u1","type":"user","text":"prompt"}]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/revert/stage":
 			mu.Lock()
 			stageCalls++
@@ -172,7 +174,7 @@ func TestResendRollsBackOnCommitFailureAndValidatesBeforeDestroying(t *testing.T
 	}
 	defer store.Close()
 	_ = store.SetGlobalAssistantSession(ctx, "ses_1")
-	att, _ := store.SaveAttachment(ctx, "foto.png", "image/png", []byte("png-data"))
+	att, _ := store.SaveAttachment(ctx, "foto.png", "image/png", []byte("\x89PNG\r\n\x1a\npng-data"))
 	user, _ := store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "user", Content: "hola"})
 	_ = store.LinkMessageAttachments(ctx, user.ID, []planner.Attachment{att})
 	_ = store.SetGlobalAssistantOpencodeMessageID(ctx, user.ID, "msg_u1")
@@ -182,6 +184,8 @@ func TestResendRollsBackOnCommitFailureAndValidatesBeforeDestroying(t *testing.T
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message/msg_u1":
 			_, _ = w.Write([]byte(`{"data":{"id":"msg_u1","type":"user","text":"prompt"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message":
+			_, _ = w.Write([]byte(`{"data":[{"id":"msg_u1","type":"user","text":"prompt"}]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/revert/stage":
 			stageCalls++
 			_, _ = w.Write([]byte(`{"data":{"messageID":"msg_u1","files":[]}}`))
@@ -429,6 +433,8 @@ func TestUndoIsIdempotentAndDoesNotDeleteNewerTurnsOnRetry(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message/msg_u1":
 			_, _ = w.Write([]byte(`{"data":{"id":"msg_u1","type":"user","text":"prompt"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message":
+			_, _ = w.Write([]byte(`{"data":[{"id":"msg_u1","type":"user","text":"prompt"}]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/revert/stage":
 			_, _ = w.Write([]byte(`{"data":{"messageID":"msg_u1","files":[]}}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/revert/commit":

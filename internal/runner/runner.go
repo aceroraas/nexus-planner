@@ -921,9 +921,11 @@ func (r *Runner) cancelStepForms(ctx context.Context, sessionID string) ([]strin
 	var questions []string
 	var cancelErr error
 	for _, form := range items {
-		if q := form.QuestionText(); q != "" {
-			questions = append(questions, q)
+		q := form.QuestionText()
+		if q == "" {
+			q = "(formulario interactivo sin texto)"
 		}
+		questions = append(questions, q)
 		formCtx, formCancel := context.WithTimeout(ctx, 5*time.Second)
 		err := forms.CancelForm(formCtx, sessionID, form.ID, stepFormCancelMessage)
 		formCancel()

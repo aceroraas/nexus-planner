@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { CornersOut, Gear, Image, Paperclip, PaperPlaneTilt, SpeakerHigh, Sparkle, Trash, X } from '@phosphor-icons/react'
 import { api, attachmentURL } from '../api'
-import { friendlyError } from '../errors'
+import { errorWithDetail } from '../errors'
 import type { AssistantMessage, Attachment, ModelInfo, Project } from '../types'
 import { Spinner } from '../components/Ui'
 import { ChatMessage, messagesEqual } from '../components/Chat'
@@ -43,13 +43,13 @@ export function AssistantPage({ projects, onNewProject }: { projects: Project[];
   const forceScroll = useRef(false)
 
   useEffect(() => {
-    void api.models().then((r) => setModels(r.data)).catch((err) => setActionError((prev) => prev ?? friendlyError(err)))
+    void api.models().then((r) => setModels(r.data)).catch((err) => setActionError((prev) => prev ?? errorWithDetail(err)))
     void api.assistantSettings().then((s) => {
       setModel(s.model)
       setEffort(s.effort)
       setDraftModel(s.model)
       setDraftEffort(s.effort)
-    }).catch((err) => setActionError((prev) => prev ?? friendlyError(err)))
+    }).catch((err) => setActionError((prev) => prev ?? errorWithDetail(err)))
   }, [])
 
   useEffect(() => {
@@ -69,10 +69,10 @@ export function AssistantPage({ projects, onNewProject }: { projects: Project[];
             setMessages((prev) => (messagesEqual(prev, messagesResult.value.data) ? prev : messagesResult.value.data))
           }
         } else {
-          failures.push(friendlyError(messagesResult.reason))
+          failures.push(errorWithDetail(messagesResult.reason))
         }
         if (jobResult.status === 'fulfilled') setSending(jobResult.value.job.status === 'running')
-        else failures.push(friendlyError(jobResult.reason))
+        else failures.push(errorWithDetail(jobResult.reason))
         setLoadError(failures[0] ?? null)
       } finally {
         if (first && !cancelled) {
@@ -142,7 +142,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
       setSaved(true)
       window.setTimeout(() => setSaved(false), 1600)
     } catch (err) {
-      setActionError(friendlyError(err))
+      setActionError(errorWithDetail(err))
     } finally {
       setSavingSettings(false)
     }
@@ -169,7 +169,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
         const uri = await readDataURL(file)
         next.push({ uri, name: file.name, mime: file.type, size: file.size })
       } catch (err) {
-        setActionError(friendlyError(err))
+        setActionError(errorWithDetail(err))
       }
     }
     setFiles((prev) => {
@@ -218,7 +218,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
     } catch (err) {
       setMessages((prev) => prev.filter((msg) => msg.id !== pending.id))
       setText(content)
-      setActionError(friendlyError(err))
+      setActionError(errorWithDetail(err))
       setFiles(outgoing)
     } finally {
       postingRef.current = false
@@ -227,29 +227,29 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
   }
 
   const resend = async (messageID: string) => {
-    if (sending || posting || mutating) return
+    if (sending || posting || mutating || mutatingRef.current) return
     const index = messages.findIndex((msg) => msg.id === messageID)
     if (index < 0) return
     const target = messages[index]
     const discard = messages.length - index
     const preview = target.content.length > 140 ? `${target.content.slice(0, 140)}…` : target.content
     if (!window.confirm(`¿Reenviar este mensaje?\n\n"${preview}"\n\nSe descartan ${discard} mensaje(s) del chat desde este turno (incluido el mensaje y sus respuestas posteriores) y se rebobina el contexto de opencode. Se reenvía el texto${target.attachments?.length ? ' con sus imágenes' : ''} como un turno nuevo. No se deshacen archivos del proyecto ni acciones de Nexus ya aplicadas.`)) return
+    mutatingRef.current = true
+    setMutating(true)
+    setActionError(null)
     let context
     try {
       context = await resolvePageContext('/assistant')
     } catch {
       context = undefined
     }
-    mutatingRef.current = true
-    setMutating(true)
-    setActionError(null)
     try {
       const result = await api.globalAssistantResend(messageID, context)
       setMessages((prev) => [...prev.slice(0, index), result.user])
       setSending(result.job.status === 'running')
       forceScroll.current = true
     } catch (err) {
-      setActionError(friendlyError(err))
+      setActionError(errorWithDetail(err))
     } finally {
       mutatingRef.current = false
       setMutating(false)
@@ -257,13 +257,13 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
   }
 
   const undo = async (messageID: string) => {
-    if (sending || posting || mutating) return
+    if (sending || posting || mutating || mutatingRef.current) return
     const index = messages.findIndex((msg) => msg.id === messageID)
     if (index < 0) return
     const target = messages[index]
     const discard = messages.length - index
     const preview = target.content.length > 140 ? `${target.content.slice(0, 140)}…` : target.content
-    if (!window.confirm(`¿Deshacer este turno?\n\n"${preview}"\n\nSe eliminarán ${discard} mensaje(s) del chat desde este turno y se rebobina el contexto de opencode. El texto vuelve al composer. No se deshacen archivos del proyecto ni acciones de Nexus ya aplicadas.`)) return
+    if (!window.confirm(`¿Deshacer este turno?\n\n"${preview}"\n\nSe eliminarán ${discard} mensaje(s) del chat desde este turno y se rebobina el contexto de opencode. El texto vuelve al composer si está vacío. No se deshacen archivos del proyecto ni acciones de Nexus ya aplicadas.`)) return
     mutatingRef.current = true
     setMutating(true)
     setActionError(null)
@@ -274,7 +274,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
       setSending(false)
       forceScroll.current = true
     } catch (err) {
-      setActionError(friendlyError(err))
+      setActionError(errorWithDetail(err))
     } finally {
       mutatingRef.current = false
       setMutating(false)
@@ -287,7 +287,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
       try {
         await openFloatingAssistant(() => resolvePageContext('/assistant'))
       } catch (err) {
-        setActionError(friendlyError(err))
+        setActionError(errorWithDetail(err))
       }
       return
     }
@@ -304,7 +304,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
       setSending(false)
       stickToBottom.current = true
     } catch (err) {
-      setActionError(friendlyError(err))
+      setActionError(errorWithDetail(err))
     } finally {
       setClearing(false)
     }
@@ -427,14 +427,14 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
           ) : (
             <div className="chat-messages">
               {messages.map((msg) => {
-                const latest = msg.id === lastMessageID && lastUser && !sending && !posting
+                const latest = msg.id === lastMessageID && lastUser && !sending && !posting && !mutating
                 return (
                   <ChatMessage
                     key={msg.id}
                     message={msg}
                     onResend={latest ? () => void resend(lastUser.id) : undefined}
                     onUndo={latest ? () => void undo(lastUser.id) : undefined}
-                    actionsDisabled={mutating}
+                    actionsDisabled={posting || sending || mutating}
                   />
                 )
               })}

@@ -481,8 +481,8 @@ Documentación completa: [`docs/como-arrancar.md`](docs/como-arrancar.md).
   que indica cuántos mensajes se descartan y el alcance: reenviar rewindea el
   turno en opencode y reenvía el texto e imágenes descartando lo posterior;
   deshacer quita el último turno del chat y del contexto de opencode con su
-  revert nativo y devuelve el texto al composer, sin tocar archivos del proyecto
-  ni acciones ya aplicadas.
+  revert nativo y devuelve el texto al composer si está vacío, sin tocar archivos
+  del proyecto ni acciones ya aplicadas.
 - Los turnos corren en segundo plano: navegar o recargar no los corta.
 - Aviso en la app al terminar y mensaje por Telegram si la ventana no está
   visible/enfocada.

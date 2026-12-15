@@ -325,7 +325,7 @@ prioridad (P2).
 - Filtros free/audio/imagen.
 - Limpiar chat.
 - Reenviar y Deshacer el último turno del chat con confirmación de alcance
-  (revert nativo de opencode; Deshacer devuelve el texto al composer).
+  (revert nativo de opencode; Deshacer devuelve el texto al composer si está vacío).
 - Botón Flotante.
 - Tour inicial.
 - Avisos en segundo plano y Telegram.

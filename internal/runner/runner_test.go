@@ -392,3 +392,32 @@ func TestRunnerPersistentFormErrorBacksOffAndFails(t *testing.T) {
 		t.Fatalf("llamadas a Forms esperadas 4 (pre-prompt + 3 con backoff): %d", calls)
 	}
 }
+
+func TestWaitStepEmptyFormFailsWithMark(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	defer store.Close()
+	fake := &formFakeOC{
+		fakeOC: &fakeOC{sessions: map[string]string{}, last: map[string]string{}},
+		done:   make(chan struct{}),
+		form:   opencode.Form{ID: "frm_empty", SessionID: "ses-form", Title: "", Fields: nil},
+	}
+	r := New(store, fake, "", time.Minute, nil)
+	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	err = r.waitStep(waitCtx, "ses-form", t.TempDir(), "p1", "r1", &planner.RunStep{ID: "step1"})
+	if err == nil {
+		t.Fatal("un formulario sin texto debe fallar el paso, no completar sin marca")
+	}
+	if !strings.Contains(err.Error(), "formulario interactivo sin texto") {
+		t.Fatalf("error sin marca de formulario vacío: %v", err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if !fake.cancelled {
+		t.Fatal("formulario vacío no cancelado")
+	}
+}

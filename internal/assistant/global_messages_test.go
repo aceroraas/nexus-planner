@@ -51,6 +51,8 @@ func TestUndoGlobalMessagesUsesOpencodeRevert(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message/msg_u2":
 			_, _ = w.Write([]byte(`{"data":{"id":"msg_u2","type":"user","text":"prompt\nMensaje de la persona:\nhola 2"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message":
+			_, _ = w.Write([]byte(`{"data":[{"id":"msg_u2","type":"user","text":"prompt\nMensaje de la persona:\nhola 2"}]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/revert/stage":
 			var body struct {
 				MessageID string `json:"messageID"`
@@ -145,7 +147,7 @@ func TestResendGlobalMessageRewindsAndRerunsWithAttachment(t *testing.T) {
 	if err := store.SetGlobalAssistantSession(ctx, "ses_1"); err != nil {
 		t.Fatal(err)
 	}
-	att, err := store.SaveAttachment(ctx, "foto.png", "image/png", []byte("png-data"))
+	att, err := store.SaveAttachment(ctx, "foto.png", "image/png", []byte("\x89PNG\r\n\x1a\npng-data"))
 	if err != nil {
 		t.Fatal(err)
 	}

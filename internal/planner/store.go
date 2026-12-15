@@ -261,6 +261,21 @@ CREATE TABLE IF NOT EXISTS global_assistant_receipts (
   created_at TEXT NOT NULL,
   PRIMARY KEY (target_id, action)
 );
+CREATE TABLE IF NOT EXISTS global_assistant_rewinds (
+  target_id TEXT PRIMARY KEY,
+  action TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  boundary_id TEXT NOT NULL,
+  replacement_id TEXT NOT NULL DEFAULT '',
+  replacement_text TEXT NOT NULL DEFAULT '',
+  page_json TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS global_assistant_local_only (
+  message_id TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS app_settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -1878,13 +1893,17 @@ func (s *Store) AddGlobalAssistantMessage(ctx context.Context, msg AssistantMess
 // opencode message created by Prompt, so resend/undo can revert the exact
 // opencode boundary instead of guessing by position.
 func (s *Store) SetGlobalAssistantOpencodeMessageID(ctx context.Context, messageID, opencodeMessageID string) error {
+	id := strings.TrimSpace(opencodeMessageID)
 	res, err := s.db.ExecContext(ctx, `UPDATE global_assistant_messages SET opencode_message_id=? WHERE id=?`,
-		strings.TrimSpace(opencodeMessageID), messageID)
+		id, messageID)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
+	}
+	if id != "" {
+		_, _ = s.db.ExecContext(ctx, `DELETE FROM global_assistant_local_only WHERE message_id=?`, messageID)
 	}
 	return nil
 }
@@ -2043,6 +2062,9 @@ func (s *Store) ReplaceGlobalAssistantFrom(ctx context.Context, targetID string,
 	if _, err := tx.ExecContext(ctx, `DELETE FROM global_assistant_messages WHERE rowid >= ?`, startRowID); err != nil {
 		return out, nil, err
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM global_assistant_local_only WHERE message_id IN (`+placeholders+`)`, args...); err != nil {
+		return out, nil, err
+	}
 	if replacement != nil {
 		if replacement.ID == "" {
 			replacement.ID = newID()
@@ -2058,6 +2080,10 @@ func (s *Store) ReplaceGlobalAssistantFrom(ctx context.Context, targetID string,
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO global_assistant_messages(id,role,content,actions,created_at) VALUES(?,?,?,?,?)`,
 			replacement.ID, replacement.Role, replacement.Content, replacement.Actions, stamp(replacement.CreatedAt)); err != nil {
+			return out, nil, err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO global_assistant_local_only(message_id,created_at) VALUES(?,?)`,
+			replacement.ID, stamp(now())); err != nil {
 			return out, nil, err
 		}
 		for i, a := range targetAttachments {
@@ -2078,6 +2104,9 @@ func (s *Store) ReplaceGlobalAssistantFrom(ctx context.Context, targetID string,
 		targetID, action, resultID, stamp(now())); err != nil {
 		return out, nil, err
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM global_assistant_rewinds WHERE target_id=?`, targetID); err != nil {
+		return out, nil, err
+	}
 	if beforeCommit != nil {
 		if err := beforeCommit(); err != nil {
 			return AssistantMessage{}, nil, err
@@ -2087,6 +2116,79 @@ func (s *Store) ReplaceGlobalAssistantFrom(ctx context.Context, targetID string,
 		return AssistantMessage{}, nil, err
 	}
 	return out, removed, nil
+}
+
+type GlobalAssistantRewind struct {
+	TargetID        string
+	Action          string
+	SessionID       string
+	BoundaryID      string
+	ReplacementID   string
+	ReplacementText string
+	PageJSON        string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
+func (s *Store) SaveGlobalAssistantRewind(ctx context.Context, rw GlobalAssistantRewind) error {
+	rw.TargetID = strings.TrimSpace(rw.TargetID)
+	if rw.TargetID == "" {
+		return fmt.Errorf("rewind target requerido")
+	}
+	if rw.CreatedAt.IsZero() {
+		rw.CreatedAt = now()
+	}
+	rw.UpdatedAt = now()
+	_, err := s.db.ExecContext(ctx, `INSERT INTO global_assistant_rewinds(target_id,action,session_id,boundary_id,replacement_id,replacement_text,page_json,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(target_id) DO UPDATE SET action=excluded.action, session_id=excluded.session_id,
+		boundary_id=excluded.boundary_id, replacement_id=excluded.replacement_id,
+		replacement_text=excluded.replacement_text, page_json=excluded.page_json, updated_at=excluded.updated_at`,
+		rw.TargetID, rw.Action, rw.SessionID, rw.BoundaryID, rw.ReplacementID, rw.ReplacementText, rw.PageJSON,
+		stamp(rw.CreatedAt), stamp(rw.UpdatedAt))
+	return err
+}
+
+func (s *Store) GetGlobalAssistantRewind(ctx context.Context, targetID string) (GlobalAssistantRewind, bool, error) {
+	var rw GlobalAssistantRewind
+	var created, updated string
+	err := s.db.QueryRowContext(ctx, `SELECT target_id,action,session_id,boundary_id,replacement_id,replacement_text,page_json,created_at,updated_at
+		FROM global_assistant_rewinds WHERE target_id=?`, strings.TrimSpace(targetID)).
+		Scan(&rw.TargetID, &rw.Action, &rw.SessionID, &rw.BoundaryID, &rw.ReplacementID, &rw.ReplacementText, &rw.PageJSON, &created, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return rw, false, nil
+	}
+	if err != nil {
+		return rw, false, err
+	}
+	rw.CreatedAt, rw.UpdatedAt = parseStamp(created), parseStamp(updated)
+	return rw, true, nil
+}
+
+func (s *Store) DeleteGlobalAssistantRewind(ctx context.Context, targetID string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM global_assistant_rewinds WHERE target_id=?`, strings.TrimSpace(targetID))
+	return err
+}
+
+func (s *Store) MarkGlobalAssistantLocalOnly(ctx context.Context, messageID string) error {
+	if strings.TrimSpace(messageID) == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO global_assistant_local_only(message_id,created_at) VALUES(?,?)`,
+		messageID, stamp(now()))
+	return err
+}
+
+func (s *Store) IsGlobalAssistantLocalOnly(ctx context.Context, messageID string) (bool, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, `SELECT message_id FROM global_assistant_local_only WHERE message_id=?`, messageID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (s *Store) GlobalAssistantReceipt(ctx context.Context, targetID, action string) (string, bool, error) {
@@ -2134,6 +2236,8 @@ func (s *Store) ClearGlobalAssistantMessages(ctx context.Context) error {
 		_ = s.DeleteMessageAttachments(ctx, ids)
 	}
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM global_assistant_receipts`)
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM global_assistant_rewinds`)
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM global_assistant_local_only`)
 	_, err = s.db.ExecContext(ctx, `DELETE FROM global_assistant_messages`)
 	return err
 }

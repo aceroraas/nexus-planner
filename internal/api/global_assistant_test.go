@@ -121,6 +121,8 @@ func TestGlobalAssistantUndoAndResendRoutes(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses1/message/msg_u1":
 			_, _ = w.Write([]byte(`{"data":{"id":"msg_u1","type":"user","text":"prompt\nMensaje de la persona:\nhola"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses1/message":
+			_, _ = w.Write([]byte(`{"data":[{"id":"msg_u1","type":"user","text":"prompt\nMensaje de la persona:\nhola"}]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses1/revert/stage":
 			var body struct {
 				MessageID string `json:"messageID"`
