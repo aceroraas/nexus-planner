@@ -223,6 +223,20 @@ CREATE TABLE IF NOT EXISTS telegram_channels (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS jev_config (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  provider TEXT NOT NULL DEFAULT 'openrouter',
+  model TEXT NOT NULL DEFAULT 'typesafe/jev-1.14',
+  api_key_enc TEXT NOT NULL,
+  threshold REAL NOT NULL DEFAULT 0.9,
+  activated INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL DEFAULT 'ok',
+  error TEXT NOT NULL DEFAULT '',
+  latency_ms INTEGER NOT NULL DEFAULT 0,
+  last_check_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS global_assistant_messages (
   id TEXT PRIMARY KEY,
   role TEXT NOT NULL,

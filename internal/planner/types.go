@@ -210,3 +210,18 @@ type ProjectTelegram struct {
 	NotifyApproval bool   `json:"notify_approval"`
 	NotifyProgress bool   `json:"notify_progress"`
 }
+
+// JevConfig is the single, global configuration of Decisiones con Jev.
+// KeyEnc is ciphertext from the vault and is never serialized to API clients.
+type JevConfig struct {
+	Provider    string     `json:"provider"`
+	Model       string     `json:"model"`
+	KeyEnc      string     `json:"-"`
+	Threshold   float64    `json:"threshold"`
+	Activated   bool       `json:"activated"`
+	Status      string     `json:"status"`
+	Error       string     `json:"error,omitempty"`
+	LatencyMS   int        `json:"latency_ms"`
+	LastCheckAt *time.Time `json:"last_check_at,omitempty"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+}

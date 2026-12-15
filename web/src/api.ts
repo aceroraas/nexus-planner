@@ -1,4 +1,4 @@
-import type { AssistantJob, AssistantMessage, AutomationInfo, Channel, MCPConfig, MCPInfo, TriggerInfo, TelegramChannel, ModelInfo, OpenCodeProject, OpencodeStatus, OpencodeUpdate, PageContext, Plan, Project, ProjectBrief, ProjectTelegram, PermissionRequest, Attachment, PromptFile, Run, SecretMeta, SessionMessage, SkillInfo, Step, Task, VersionInfo } from './types'
+import type { AssistantJob, AssistantMessage, AutomationInfo, Channel, JevState, MCPConfig, MCPInfo, TriggerInfo, TelegramChannel, ModelInfo, OpenCodeProject, OpencodeStatus, OpencodeUpdate, PageContext, Plan, Project, ProjectBrief, ProjectTelegram, PermissionRequest, Attachment, PromptFile, Run, SecretMeta, SessionMessage, SkillInfo, Step, Task, VersionInfo } from './types'
 import { ApiError } from './errors'
 
 type ErrorBody = { error?: string; detail?: string }
@@ -124,6 +124,11 @@ export const api = {
   updateTelegramChannel: (id: string, input: Partial<{ name: string; token: string; chat_id: string; enabled: boolean }>) =>
     request<TelegramChannel>(`/api/telegram/channels/${id}`, { method: 'PATCH', body: JSON.stringify(input) }),
   deleteTelegramChannel: (id: string) => request<void>(`/api/telegram/channels/${id}`, { method: 'DELETE' }),
+  jevStatus: () => request<JevState>('/api/jev/status'),
+  activateJev: (input: { provider: string; api_key: string }) =>
+    request<JevState>('/api/jev/activate', { method: 'POST', body: JSON.stringify(input) }),
+  testJev: () => request<JevState>('/api/jev/test', { method: 'POST' }),
+  removeJev: () => request<void>('/api/jev/config', { method: 'DELETE' }),
   channels: (projectId: string) => request<{ data: Channel[] }>(`/api/projects/${projectId}/channels`),
   createChannel: (projectId: string, input: { token: string; chat_id: string; enabled: boolean }) =>
     request<Channel>(`/api/projects/${projectId}/channels`, { method: 'POST', body: JSON.stringify(input) }),

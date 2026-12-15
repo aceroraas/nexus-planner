@@ -16,6 +16,7 @@ var (
 	iconSearch     = lineIcon(`<circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/>`)
 	iconSparkle    = lineIcon(`<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M18.5 16.5l.6 1.9 1.9.6-1.9.6-.6 1.9-.6-1.9-1.9-.6 1.9-.6z"/>`)
 	iconTelegram   = lineIcon(`<path d="m21 4-3 16-6.5-4.5L8 19v-5.2L19 6 6 12.4 3 10.5z"/>`)
+	iconJev        = lineIcon(`<path d="M4 6h16M4 12h10M4 18h7"/><circle cx="18" cy="14" r="3"/>`)
 	iconKey        = lineIcon(`<circle cx="8" cy="8" r="4"/><path d="m11 11 9 9M17 17l2-2M20 20l2-2"/>`)
 	iconStack      = lineIcon(`<path d="m12 3-9 5 9 5 9-5z"/><path d="m3 13 9 5 9-5"/><path d="m3 17 9 5 9-5"/>`)
 	iconPlugs      = lineIcon(`<path d="M9 3v6M15 3v6"/><path d="M6 9h12v3a6 6 0 0 1-12 0z"/><path d="M12 18v3"/>`)
@@ -87,6 +88,7 @@ func (a *App) sidebarContent(st state) {
 		if st.screen != screenTaskEditor && st.screen != screenPlanEditor {
 			a.navItem("Asistente", iconSparkle, st.screen == screenAssistant, true, func() { a.openAssistant() }, "")
 			a.navItem("Telegram", iconTelegram, st.screen == screenTelegram || st.screen == screenProjectTelegram, true, func() { a.openTelegram() }, "")
+			a.navItem("Decisiones con Jev", iconJev, st.screen == screenJev, true, func() { a.openJev() }, "")
 			if st.screen != screenSecrets || st.secretsProjectID != "" {
 				a.navItem("Secretos", iconKey, st.screen == screenSecrets, true, func() { a.openGlobalSecrets() }, "")
 			}

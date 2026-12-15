@@ -13,7 +13,7 @@ Prioridades:
 ## Shell global
 
 **Hoy:** sidebar de 264 px con marca, Nuevo proyecto, Asistente, Telegram,
-Secretos, Skills, MCP, lista de proyectos y estado de opencode. El contenido va
+Decisiones con Jev, Secretos, Skills, MCP, lista de proyectos y estado de opencode. El contenido va
 a la derecha. El asistente flotante aparece en todas las rutas menos
 `/assistant`. Toast de respuesta en segundo plano. Presencia para saber si la
 ventana está visible.
@@ -398,6 +398,23 @@ Cambiar token/chat de un bot activo avisa pausar/activar o reiniciar
 `nexusd`. Deep link sigue P2.
 
 **Prioridad:** P1.
+
+---
+
+## 12.b Decisiones con Jev
+
+**Ruta actual:** `/jev` en la web; sidebar **Decisiones con Jev** en desktop.
+
+**Para qué:** activar y probar la capacidad opcional Jev (TypeSafe vía
+OpenRouter) sin que afecte a quien no la usa.
+
+**Hecho (Entrega 1):** estado cacheado sin key (`Jev no configurado`),
+activación con API key de OpenRouter enmascarada, prueba contra el proveedor
+antes de guardar (solo un resultado positivo cifra y persiste la key), botón
+Probar conexión, quitar key y estados claros de error (key rechazada, sin
+acceso, sin saldo, sin conexión/timeout). La key nunca vuelve por API.
+
+**Prioridad:** P1 (siguiente: modo sombra por proyecto y actuación en runs).
 
 ---
 

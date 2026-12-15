@@ -18,6 +18,7 @@ import (
 	"nexus/internal/api"
 	"nexus/internal/assistant"
 	"nexus/internal/config"
+	"nexus/internal/jev"
 	"nexus/internal/mcpconfig"
 	"nexus/internal/opencode"
 	"nexus/internal/permissions"
@@ -94,6 +95,9 @@ func main() {
 	}()
 	presenceTracker := presence.New()
 	mcpStore := mcpconfig.NewGlobal()
+	jevSvc := jev.NewService(store, secVault, jev.Options{Logger: logger})
+	// Una sola comprobación cacheada al arrancar; sin key no llama a nadie.
+	go jevSvc.Startup(ctx)
 	assistantSvc := assistant.New(store, oc.Client(), run, logger)
 	assistantSvc.SetMCPManager(mcpStore)
 	telegramBot := telegram.New(store, assistantSvc, run, logger)
@@ -117,6 +121,7 @@ func main() {
 		MCP:       mcpStore,
 		Runner:    run,
 		Assistant: assistantSvc,
+		Jev:       jevSvc,
 		Vault:     secVault,
 		OC:        oc,
 		WebDir:    cfg.WebDir,

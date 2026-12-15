@@ -1,0 +1,249 @@
+package app
+
+import (
+	"fmt"
+	"strings"
+
+	"nexus/desktop/internal/nexusapi"
+
+	"github.com/egoist/mygo/ui"
+)
+
+// Decisiones con Jev (global, paridad con /jev en la web). La key de
+// OpenRouter se pide al activar, se prueba contra el proveedor antes de
+// guardar y solo un resultado positivo queda persistido cifrado en nexusd.
+// El campo enmascarado se limpia tras activar; un error conserva la key
+// escrita para reintentar y nunca la incluye en el mensaje.
+
+type jevDraft struct {
+	key *ui.Signal[string]
+}
+
+func newJevDraft() *jevDraft {
+	return &jevDraft{key: ui.NewSignal("")}
+}
+
+func (a *App) openJev() {
+	a.post(func(st *state) {
+		st.screen, st.err, st.notice = screenJev, "", ""
+		st.jevDraft = nil
+		st.jevConfirmRemove = false
+	})
+	a.loadJev()
+}
+
+func (a *App) loadJev() {
+	a.post(func(st *state) { st.jevLoading, st.err = true, "" })
+	go func() {
+		ctx, cancel := apiCtx()
+		defer cancel()
+		jev, err := a.client.JevStatus(ctx)
+		a.post(func(st *state) {
+			if st.screen != screenJev {
+				return
+			}
+			st.jevLoading = false
+			if err != nil {
+				st.err = "No pude cargar el estado de Jev: " + err.Error()
+				return
+			}
+			st.connected, st.jev, st.err = true, jev, ""
+		})
+	}()
+}
+
+func (a *App) activateJev() {
+	st := a.snapshot()
+	if st.busy || st.jevDraft == nil {
+		return
+	}
+	key := strings.TrimSpace(st.jevDraft.key.Peek())
+	if key == "" {
+		a.post(func(st *state) { st.err = "La API key de OpenRouter es obligatoria." })
+		return
+	}
+	a.post(func(st *state) { st.busy, st.err, st.notice = true, "", "" })
+	go func() {
+		ctx, cancel := apiCtx()
+		defer cancel()
+		next, err := a.client.ActivateJev(ctx, "openrouter", key)
+		if err != nil {
+			a.post(func(st *state) {
+				st.busy = false
+				st.err = "No pude activar Decisiones con Jev: " + err.Error()
+			})
+			return
+		}
+		a.post(func(st *state) {
+			st.busy, st.err = false, ""
+			st.jev = next
+			st.jevDraft = nil
+			st.notice = fmt.Sprintf("Decisiones con Jev activadas · OpenRouter respondió en %d ms.", next.LatencyMS)
+		})
+	}()
+}
+
+func (a *App) testJev() {
+	if a.snapshot().busy {
+		return
+	}
+	a.post(func(st *state) { st.busy, st.err, st.notice = true, "", "" })
+	go func() {
+		ctx, cancel := apiCtx()
+		defer cancel()
+		next, err := a.client.TestJev(ctx)
+		if err != nil {
+			a.post(func(st *state) {
+				st.busy = false
+				st.err = "No pude probar la conexión con Jev: " + err.Error()
+			})
+			return
+		}
+		a.post(func(st *state) {
+			st.busy, st.err = false, ""
+			st.jev = next
+			if next.Status == "ok" {
+				st.notice = fmt.Sprintf("Conexión con Jev OK · %d ms.", next.LatencyMS)
+			}
+		})
+	}()
+}
+
+func (a *App) removeJev() {
+	if a.snapshot().busy {
+		return
+	}
+	a.post(func(st *state) {
+		st.busy, st.err, st.notice = true, "", ""
+		st.jevConfirmRemove = false
+	})
+	go func() {
+		ctx, cancel := apiCtx()
+		defer cancel()
+		err := a.client.RemoveJev(ctx)
+		if err != nil {
+			a.post(func(st *state) {
+				st.busy = false
+				st.err = "No pude quitar la key de Jev: " + err.Error()
+			})
+			return
+		}
+		a.post(func(st *state) {
+			st.busy = false
+			st.jev = nexusapi.JevState{}
+			st.notice = "Decisiones con Jev desactivadas. La key se borró del daemon."
+		})
+		a.loadJev()
+	}()
+}
+
+func (a *App) jevView(st state) {
+	ui.Column().Style(section).Children(func() {
+		pageHeader("JEV READY", "Decisiones con Jev",
+			"Jev juzga con una probabilidad y el código decide. Es una capacidad detectada: sin key, Nexus funciona exactamente igual que hoy.",
+			func() {
+				ui.Button("Refrescar").Disabled(st.jevLoading || st.busy).OnClick(func() { a.loadJev() })
+			})
+
+		if st.jevDraft != nil {
+			a.jevFormView(st)
+			return
+		}
+
+		if st.jevLoading && st.jev.Provider == "" {
+			ui.Text("Consultando estado de Jev…").Style(muted)
+			return
+		}
+		if st.jev.Provider == "" {
+			ui.Column().Style(card).Children(func() {
+				ui.Text("No pude cargar el estado de Jev.").Style(body)
+				ui.Button("Reintentar").OnClick(func() { a.loadJev() })
+			})
+			return
+		}
+
+		ui.Text(fmt.Sprintf("Proveedor %s · modelo %s · umbral %.2f. La API key se cifra y nunca se muestra de vuelta.",
+			st.jev.ProviderLabel, st.jev.Model, st.jev.Threshold)).Style(muted)
+
+		if !st.jev.KeySet {
+			ui.Column().Style(card).Children(func() {
+				ui.Text("Jev no configurado").Style(head)
+				ui.Text("Sin API key de OpenRouter esta capacidad queda apagada: no hay errores, no hay toggles rotos y no se paga latencia. Al activar se pide la credencial, se prueba con una llamada mínima y solo si responde bien se guarda.").Style(body)
+				ui.Row().Style(rowGap).Children(func() {
+					ui.PrimaryButton("Activar Decisiones con Jev").Disabled(st.busy).OnClick(func() {
+						a.post(func(st *state) {
+							st.jevDraft = newJevDraft()
+							st.err, st.notice = "", ""
+						})
+					})
+				})
+			})
+			return
+		}
+
+		ok := st.jev.Status == "ok" && st.jev.Activated
+		ui.Column().Style(card).Children(func() {
+			ui.Row().Style(rowGap).Children(func() {
+				ui.Text(st.jev.StatusMessage).Style(head)
+				if ok {
+					ui.Badge("activado")
+				} else {
+					ui.Badge("revisar")
+				}
+				ui.Spacer()
+				ui.Button("Probar conexión").Disabled(st.busy).OnClick(func() { a.testJev() })
+				ui.Button("Cambiar key").Disabled(st.busy).OnClick(func() {
+					a.post(func(st *state) {
+						st.jevDraft = newJevDraft()
+						st.err, st.notice = "", ""
+					})
+				})
+				ui.Button("Quitar key").Disabled(st.busy).OnClick(func() {
+					a.post(func(st *state) { st.jevConfirmRemove = true })
+				})
+			})
+			ui.Text("API key cifrada: •••••••••• (no se devuelve por API)").Style(small)
+			if ok {
+				ui.Text(fmt.Sprintf("Última prueba OK · latencia %d ms", st.jev.LatencyMS)).Style(small)
+			}
+			if st.jev.LastCheckAt != nil {
+				ui.Text("Última comprobación: " + st.jev.LastCheckAt.Local().Format("2006-01-02 15:04")).Style(small)
+			}
+		})
+
+		if st.jevConfirmRemove {
+			ui.Column().Style(card).Children(func() {
+				ui.Text("¿Quitar la API key de OpenRouter y desactivar Decisiones con Jev? Sin key, todo vuelve exactamente al comportamiento actual y la key se borra del daemon.").Style(body)
+				ui.Row().Style(rowGap).Children(func() {
+					ui.Button("No quitar").Disabled(st.busy).OnClick(func() {
+						a.post(func(st *state) { st.jevConfirmRemove = false })
+					})
+					ui.PrimaryButton("Sí, quitar key").Disabled(st.busy).OnClick(func() { a.removeJev() })
+				})
+			})
+		}
+	})
+}
+
+func (a *App) jevFormView(st state) {
+	draft := st.jevDraft
+	title := "Activar Decisiones con Jev"
+	if st.jev.KeySet {
+		title = "Cambiar key de OpenRouter"
+	}
+	ui.Text(title).Style(head)
+	ui.Text("Proveedor: OpenRouter (único proveedor por ahora)").Style(body)
+	ui.Text("API key de OpenRouter (enmascarada, nunca se muestra de vuelta)").Style(body)
+	ui.TextInput(draft.key).Password(true).Placeholder("sk-or-…").Label("API key de OpenRouter")
+	ui.Text("Se prueba contra OpenRouter con una llamada mínima antes de guardar. Si responde mal, no se guarda nada; podés crear una en openrouter.ai/keys.").Style(small)
+	ui.Row().Style(rowGap).Children(func() {
+		ui.Button("Cancelar").Disabled(st.busy).OnClick(func() {
+			a.post(func(st *state) { st.jevDraft, st.err = nil, "" })
+		})
+		label := "Probar conexión y activar"
+		if st.busy {
+			label = "Probando conexión…"
+		}
+		ui.PrimaryButton(label).Disabled(st.busy).OnClick(func() { a.activateJev() })
+	})
+}

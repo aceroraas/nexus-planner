@@ -322,6 +322,23 @@ export type ProjectTelegram = {
   notify_progress: boolean
 }
 
+export type JevStatus = 'unconfigured' | 'ok' | 'invalid_key' | 'no_access' | 'no_balance' | 'rate_limited' | 'unreachable' | 'bad_response'
+
+export type JevState = {
+  provider: string
+  provider_label: string
+  model: string
+  key_set: boolean
+  activated: boolean
+  status: JevStatus
+  status_message: string
+  detail?: string
+  threshold: number
+  latency_ms: number
+  last_check_at?: string | null
+  updated_at?: string | null
+}
+
 export type VersionInfo = { service: string; version: string }
 
 export type Attachment = { id?: string; name: string; mime: string; size: number; data?: string; created_at?: string }

@@ -155,6 +155,24 @@ chmod 600 data/nexusd.env
 El instalador genera este archivo por vos. `data/` está ignorado por git y no
 debe subirse al repositorio.
 
+### Decisiones con Jev (opcional)
+
+Jev es el modelo de decisiones de TypeSafe; Nexus lo usa a través de
+**OpenRouter** y solo si configurás una API key. Sin key no hay errores,
+toggles rotos ni latencia extra: todo funciona igual que antes.
+
+En la web entrá a **Decisiones con Jev** (barra lateral) y activá la función.
+Nexus pide la API key de OpenRouter, prueba una llamada mínima contra el
+modelo fijo `typesafe/jev-1.14`, y solo si responde bien la cifra con
+AES-256-GCM y guarda la configuración como activada. Si la prueba falla no se
+guarda nada y se muestra el motivo: key rechazada, sin acceso, sin saldo, sin
+conexión/timeout o respuesta inválida.
+
+La key nunca se devuelve por API (solo `key_set`); se puede **Probar conexión**
+o **Quitar key** desde la misma pantalla. La detección se cachea y se prueba al
+guardar y al arrancar el daemon, no en cada run. Umbral de decisión por
+defecto: `0.90`.
+
 ## 4. Servicio persistente con systemd
 
 El instalador de suite ya crea y activa el servicio. Esta sección es para
