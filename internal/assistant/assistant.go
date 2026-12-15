@@ -157,6 +157,8 @@ const planSupportRules = `- Cómo ayudás con objetivos y planes:
   - No te limites a emitir JSON: explicá el porqué del carril, qué se verifica y qué decide la persona. Al terminar, resumí qué quedó y el próximo paso.
   - Si la persona mezcla objetivo con plan, corregilo con suavidad y mostrá la separación con su caso concreto.`
 
+const noInteractiveFormRule = "- No uses herramientas interactivas de preguntas/formularios (question): Nexus no muestra esos formularios y la sesión quedaría esperando para siempre. Si necesitás preguntar algo, escribilo en texto plano y terminá el turno.\n"
+
 const nexusEcosystemRules = `- Mapa de Nexus (qué hace cada botón):
   - Proyecto → Tareas: objetivos. "Nueva tarea" crea objetivo y detalle; el botón de ejecutar lanza; la papelera borra.
   - Proyecto → Planes: carriles. "Nuevo plan" crea nombre, estrategia y criterios; "Ejecutar" lanza; la papelera borra.
@@ -311,6 +313,61 @@ var (
 	actionRe = regexp.MustCompile(`(?s)<nexus-action>.*?</nexus-action>|` + "```nexus-action.*?```")
 )
 
+const assistantFormCancelMessage = "Este chat de Nexus no puede mostrar formularios interactivos (question/form). Hacé la pregunta en texto plano en tu respuesta final y terminá el turno."
+
+var sessionFormPollInterval = time.Second
+
+// cancelPendingForms dismisses interactive forms (opencode's question tool).
+// Without a form UI in Nexus, the session would stay busy and /wait would
+// block until the turn times out.
+func (s *Service) cancelPendingForms(ctx context.Context, sessionID string) {
+	if s.client == nil || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	pollCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	items, err := s.client.Forms(pollCtx, sessionID)
+	cancel()
+	if err != nil || len(items) == 0 {
+		return
+	}
+	for _, form := range items {
+		formCtx, cancelForm := context.WithTimeout(ctx, 5*time.Second)
+		err := s.client.CancelForm(formCtx, sessionID, form.ID, assistantFormCancelMessage)
+		cancelForm()
+		if err != nil {
+			if s.logger != nil {
+				s.logger.Warn("assistant.form_cancel", "session", sessionID, "form", form.ID, "err", err)
+			}
+			continue
+		}
+		if s.logger != nil {
+			s.logger.Info("assistant.form_cancelled", "session", sessionID, "form", form.ID, "title", form.Title)
+		}
+	}
+}
+
+func (s *Service) waitSession(ctx context.Context, sessionID string, onTick func(context.Context)) error {
+	done := make(chan error, 1)
+	go func() { done <- s.client.Wait(ctx, sessionID) }()
+	if onTick != nil {
+		onTick(ctx)
+	}
+	ticker := time.NewTicker(sessionFormPollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case err := <-done:
+			return err
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+			if onTick != nil {
+				onTick(ctx)
+			}
+		}
+	}
+}
+
 func (s *Service) Reply(ctx context.Context, projectID, text string) (planner.AssistantMessage, planner.AssistantMessage, error) {
 	return s.ReplyWithFiles(ctx, projectID, text, nil)
 }
@@ -345,10 +402,11 @@ func (s *Service) ReplyWithFiles(ctx context.Context, projectID, text string, fi
 	prompt := s.prompt(ctx, project, text)
 	callCtx, cancel := context.WithTimeout(ctx, 6*time.Minute)
 	defer cancel()
+	s.cancelPendingForms(callCtx, sessionID)
 	if err := s.client.Prompt(callCtx, sessionID, prompt, nil, files); err != nil {
 		return user, planner.AssistantMessage{}, err
 	}
-	if err := s.client.Wait(callCtx, sessionID); err != nil {
+	if err := s.waitSession(callCtx, sessionID, func(c context.Context) { s.cancelPendingForms(c, sessionID) }); err != nil {
 		return user, planner.AssistantMessage{}, err
 	}
 	msgs, err := s.client.Messages(callCtx, sessionID)
@@ -418,6 +476,7 @@ func (s *Service) prompt(ctx context.Context, project planner.Project, text stri
 	b.WriteString("Sos el asistente de Nexus Planner, un plano de control sobre opencode, y a la vez una sesión real de opencode en esta carpeta.\n")
 	b.WriteString("Identidad: Nexus ordena, guarda, aprueba y dispara; opencode ejecuta con tools, skills y MCP. No sos un chat externo: pensás con el contexto de Nexus y actuás con las tools de opencode y las acciones de Nexus.\n")
 	b.WriteString("Ayudás a crear, ordenar y mejorar planes, tareas y skills. Respondé breve y concreto para una persona.\n")
+	b.WriteString(noInteractiveFormRule)
 	b.WriteString("Podés leer, buscar, editar y ejecutar dentro de esta carpeta según los permisos de opencode. Para cambios durables de Nexus usá los bloques <nexus-action>; no edites SQLite a mano ni inventes endpoints.\n")
 	b.WriteString("Si el MCP Engram está disponible, buscalo al empezar y guardá memoria del proyecto y de las decisiones importantes.\n\n")
 	b.WriteString(s.systemContext(ctx))
@@ -1441,10 +1500,11 @@ func (s *Service) AnalyzeRun(ctx context.Context, runID string) error {
 	prompt := s.analysisPrompt(ctx, run, plan, project)
 	callCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
+	s.cancelPendingForms(callCtx, sessionID)
 	if err := s.client.Prompt(callCtx, sessionID, prompt, nil, nil); err != nil {
 		return err
 	}
-	if err := s.client.Wait(callCtx, sessionID); err != nil {
+	if err := s.waitSession(callCtx, sessionID, func(c context.Context) { s.cancelPendingForms(c, sessionID) }); err != nil {
 		return err
 	}
 	msgs, err := s.client.Messages(callCtx, sessionID)
@@ -1552,10 +1612,11 @@ func (s *Service) DiscussRunWithFiles(ctx context.Context, runID, text string, f
 	prompt := s.runChatPrompt(ctx, run, plan, project, text)
 	callCtx, cancel := context.WithTimeout(ctx, 6*time.Minute)
 	defer cancel()
+	s.cancelPendingForms(callCtx, sessionID)
 	if err := s.client.Prompt(callCtx, sessionID, prompt, nil, files); err != nil {
 		return user, planner.AssistantMessage{}, err
 	}
-	if err := s.client.Wait(callCtx, sessionID); err != nil {
+	if err := s.waitSession(callCtx, sessionID, func(c context.Context) { s.cancelPendingForms(c, sessionID) }); err != nil {
 		return user, planner.AssistantMessage{}, err
 	}
 	msgs, err := s.client.Messages(callCtx, sessionID)
@@ -1597,7 +1658,8 @@ func (s *Service) analysisPrompt(ctx context.Context, run planner.Run, plan plan
 	direct := plan.Hidden || run.Trigger == "direct"
 	var b strings.Builder
 	b.WriteString("Sos el analista de Nexus Planner. Analizá este run terminado con honestidad y proponé mejoras concretas.\n")
-	b.WriteString("No edites archivos, no ejecutes comandos, no inventes resultados. Respondé breve, en español.\n\n")
+	b.WriteString("No edites archivos, no ejecutes comandos, no inventes resultados. Respondé breve, en español.\n")
+	b.WriteString(noInteractiveFormRule + "\n")
 	b.WriteString("Contexto del run (JSON, salidas recortadas):\n")
 	b.WriteString(s.runContext(ctx, run, plan, project))
 	b.WriteString("\n\nDevolvé exactamente estas secciones:\n")
@@ -1616,6 +1678,7 @@ func (s *Service) runChatPrompt(ctx context.Context, run planner.Run, plan plann
 	b.WriteString("Sos el asistente de Nexus Planner. Estás revisando un run concreto con la persona.\n")
 	b.WriteString("No edites archivos. Si querés cambiar el plan, incluí un bloque <nexus-action>{\"action\":\"update_plan\",...}</nexus-action>.\n")
 	b.WriteString(planSupportRules + "\n")
+	b.WriteString(noInteractiveFormRule)
 	b.WriteString("- Fuentes del run: usá el contexto del run, el proyecto, el plan y la tarea; si falta detalle, leé archivos del proyecto con read/grep/glob/bash. No inventes.\n\n")
 	b.WriteString("Contexto del run:\n")
 	b.WriteString(s.runContext(ctx, run, plan, project))
@@ -1828,6 +1891,7 @@ func (s *Service) globalTurn(ctx context.Context, text string, files []opencode.
 	prompt := s.globalPrompt(ctx, text, page)
 	callCtx, cancel := context.WithTimeout(ctx, 6*time.Minute)
 	defer cancel()
+	s.cancelPendingForms(callCtx, sessionID)
 	if err := s.client.Prompt(callCtx, sessionID, prompt, nil, files); err != nil {
 		return planner.AssistantMessage{}, err
 	}
@@ -1836,7 +1900,7 @@ func (s *Service) globalTurn(ctx context.Context, text string, files []opencode.
 		if err := s.waitGlobalWithPermissions(callCtx, sessionID, projectID, root, mode); err != nil {
 			return planner.AssistantMessage{}, err
 		}
-	} else if err := s.client.Wait(callCtx, sessionID); err != nil {
+	} else if err := s.waitSession(callCtx, sessionID, func(c context.Context) { s.cancelPendingForms(c, sessionID) }); err != nil {
 		return planner.AssistantMessage{}, err
 	}
 	msgs, err := s.client.Messages(callCtx, sessionID)
@@ -1858,6 +1922,7 @@ var globalPermissionPollInterval = time.Second
 func (s *Service) waitGlobalWithPermissions(ctx context.Context, sessionID, projectID, root, mode string) error {
 	done := make(chan error, 1)
 	go func() { done <- s.client.Wait(ctx, sessionID) }()
+	s.cancelPendingForms(ctx, sessionID)
 	ticker := time.NewTicker(globalPermissionPollInterval)
 	defer ticker.Stop()
 	for {
@@ -1867,6 +1932,7 @@ func (s *Service) waitGlobalWithPermissions(ctx context.Context, sessionID, proj
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
+			s.cancelPendingForms(ctx, sessionID)
 			s.processGlobalPermissions(ctx, sessionID, projectID, root, mode)
 		}
 	}
@@ -2040,6 +2106,7 @@ func globalPromptText(system, global string, page *PageContext, text string) str
 	b.WriteString("Sos el asistente global de Nexus Planner y, a la vez, una sesión real de opencode. No pertenecés a un proyecto: ves todos y podés actuar sobre cualquiera.\n")
 	b.WriteString("Identidad: Nexus es el plano de control (proyectos, tareas, planes, runs, aprobaciones, secretos, Telegram, triggers); opencode es el runtime (sesión, tools, skills, MCP, modelos y permisos). No sos un chat externo: pensás con el contexto de Nexus y actuás con las tools de opencode y las acciones de Nexus.\n")
 	b.WriteString("Siempre decí de qué proyecto hablás. Si la persona no lo aclara y la acción lo necesita, preguntá antes de actuar.\n")
+	b.WriteString(noInteractiveFormRule)
 	b.WriteString("Podés leer, buscar, ejecutar y usar MCP si opencode lo permite. Para cambios de código trabajá dentro del proyecto/ruta correcto; tu sesión global no asume una carpeta. Para cambios durables de Nexus usá <nexus-action>; no edites SQLite a mano ni inventes endpoints.\n")
 	b.WriteString("Si el MCP Engram está disponible, buscalo al empezar y guardá decisiones y patrones importantes.\n\n")
 	b.WriteString(system)

@@ -196,3 +196,68 @@ func TestRunnerWithoutOpenCodeFailsRunControlled(t *testing.T) {
 	}
 	t.Fatal("run did not finish as failed")
 }
+
+type formFakeOC struct {
+	*fakeOC
+	mu        sync.Mutex
+	cancelled bool
+	message   string
+	done      chan struct{}
+}
+
+func (f *formFakeOC) Wait(ctx context.Context, id string) error {
+	select {
+	case <-f.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+func (f *formFakeOC) Permissions(context.Context, string) ([]opencode.PermissionRequest, error) {
+	return nil, nil
+}
+func (f *formFakeOC) Forms(_ context.Context, sessionID string) ([]opencode.Form, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.cancelled {
+		return nil, nil
+	}
+	return []opencode.Form{{ID: "frm_1", SessionID: sessionID, Title: "Questions"}}, nil
+}
+func (f *formFakeOC) CancelForm(_ context.Context, _ string, _ string, message string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.cancelled {
+		f.cancelled = true
+		f.message = message
+		close(f.done)
+	}
+	return nil
+}
+
+func TestWaitStepCancelsPendingQuestionForm(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	defer store.Close()
+	fake := &formFakeOC{
+		fakeOC: &fakeOC{sessions: map[string]string{}, last: map[string]string{}},
+		done:   make(chan struct{}),
+	}
+	r := New(store, fake, "", time.Minute, nil)
+	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := r.waitStep(waitCtx, "ses-form", t.TempDir(), "p1", "r1", &planner.RunStep{ID: "step1"}); err != nil {
+		t.Fatalf("waitStep con formulario pendiente: %v", err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if !fake.cancelled || !strings.Contains(fake.message, "formularios") {
+		t.Fatalf("formulario no cancelado: cancelled=%v message=%q", fake.cancelled, fake.message)
+	}
+	if !strings.Contains(composePrompt(planner.Plan{Name: "P"}, planner.Project{Name: "D", Path: "/tmp"}, planner.RunStep{Title: "S"}, 0, 1, "", nil, nil), "question") {
+		t.Fatal("el prompt del paso debe advertir contra herramientas de preguntas interactivas")
+	}
+}

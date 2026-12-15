@@ -75,6 +75,8 @@ func TestNilClientReturnsErrUnavailable(t *testing.T) {
 		"DeleteSession":   func() error { return client.DeleteSession(ctx, "ses_1") },
 		"Permissions":     func() error { _, err := client.Permissions(ctx, ""); return err },
 		"ReplyPermission": func() error { return client.ReplyPermission(ctx, "ses_1", "req_1", "once", "") },
+		"Forms":           func() error { _, err := client.Forms(ctx, "ses_1"); return err },
+		"CancelForm":      func() error { return client.CancelForm(ctx, "ses_1", "frm_1", "") },
 		"ListSecrets":     func() error { _, err := client.ListSecrets(ctx, ""); return err },
 		"SetSecret":       func() error { return client.SetSecret(ctx, "X", "v", "global", "") },
 		"DeleteSecret":    func() error { return client.DeleteSecret(ctx, "X", "global", "") },
@@ -92,5 +94,32 @@ func TestNilClientReturnsErrUnavailable(t *testing.T) {
 	empty := &Client{}
 	if _, err := empty.CreateSession(ctx, "demo", "/tmp", "", "", nil); !errors.Is(err, ErrUnavailable) {
 		t.Errorf("CreateSession on empty client: err = %v, want ErrUnavailable", err)
+	}
+}
+
+func TestFormsListAndCancel(t *testing.T) {
+	var gotMethod, gotPath, gotMessage string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/form":
+			_, _ = w.Write([]byte(`{"data":[{"id":"frm_1","sessionID":"ses_1","title":"Questions"}]}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/session/ses_1/form/frm_1":
+			gotMethod, gotPath, gotMessage = r.Method, r.URL.Path, r.URL.Query().Get("message")
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client := NewClient(server.URL, "")
+	forms, err := client.Forms(context.Background(), "ses_1")
+	if err != nil || len(forms) != 1 || forms[0].ID != "frm_1" {
+		t.Fatalf("forms = %+v, %v", forms, err)
+	}
+	if err := client.CancelForm(context.Background(), "ses_1", "frm_1", "no hay UI & texto plano"); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	if gotMethod != http.MethodDelete || gotPath != "/api/session/ses_1/form/frm_1" || gotMessage != "no hay UI & texto plano" {
+		t.Fatalf("cancel request = %s %s msg=%q", gotMethod, gotPath, gotMessage)
 	}
 }

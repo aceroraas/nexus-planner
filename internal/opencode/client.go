@@ -552,6 +552,50 @@ func (c *Client) ReplyPermission(ctx context.Context, sessionID, requestID, deci
 	return c.do(ctx, http.MethodPost, "/api/session/"+sessionID+"/permission/"+requestID+"/reply", body, nil)
 }
 
+// Form is a pending interactive request created by opencode tools such as
+// "question". Nexus has no form UI for assistant/run sessions, so it must
+// cancel pending forms with an explanation or the session's /wait blocks
+// until the timeout while the agent stays busy forever.
+type Form struct {
+	ID        string         `json:"id"`
+	SessionID string         `json:"sessionID"`
+	Title     string         `json:"title"`
+	Metadata  map[string]any `json:"metadata"`
+	Fields    []FormField    `json:"fields"`
+}
+
+type FormField struct {
+	Key         string       `json:"key"`
+	Title       string       `json:"title"`
+	Description string       `json:"description"`
+	Type        string       `json:"type"`
+	Options     []FormOption `json:"options"`
+}
+
+type FormOption struct {
+	Value       string `json:"value"`
+	Label       string `json:"label"`
+	Description string `json:"description"`
+}
+
+func (c *Client) Forms(ctx context.Context, sessionID string) ([]Form, error) {
+	var resp struct {
+		Data []Form `json:"data"`
+	}
+	err := c.do(ctx, http.MethodGet, "/api/session/"+sessionID+"/form", nil, &resp)
+	return resp.Data, err
+}
+
+// CancelForm dismisses a pending form. The optional message is delivered to
+// the tool caller (the model) as the reason it was not answered.
+func (c *Client) CancelForm(ctx context.Context, sessionID, formID, message string) error {
+	path := "/api/session/" + sessionID + "/form/" + formID
+	if strings.TrimSpace(message) != "" {
+		path += "?message=" + url.QueryEscape(message)
+	}
+	return c.do(ctx, http.MethodDelete, path, nil, nil)
+}
+
 type PromptFile struct {
 	URI  string `json:"uri"`
 	Name string `json:"name,omitempty"`

@@ -624,6 +624,7 @@ func (r *Runner) runStepAttempt(ctx context.Context, plan planner.Plan, project 
 	}
 	prompt := composePrompt(plan, project, *rs, index, total, lastOutput, notes, task)
 	promptCtx, promptCancel := context.WithTimeout(ctx, 2*time.Minute)
+	r.cancelStepForms(promptCtx, session.ID)
 	perr := r.oc.Prompt(promptCtx, session.ID, prompt, rs.Skills, files)
 	promptCancel()
 	if perr != nil {
@@ -843,13 +844,51 @@ type permissionLister interface {
 	Permissions(context.Context, string) ([]opencode.PermissionRequest, error)
 }
 
+type formManager interface {
+	Forms(context.Context, string) ([]opencode.Form, error)
+	CancelForm(context.Context, string, string, string) error
+}
+
+const stepFormCancelMessage = "No hay interfaz para responder formularios interactivos (question) durante la ejecución del paso. No esperes respuesta: continuá con la mejor decisión conservadora y explicá cualquier duda en tu salida final."
+
 // waitStep waits for opencode and, while waiting, polls pending tool
 // permissions so the person can be warned in Telegram even if the web UI is
 // closed. In mode on, low-risk permissions may be auto-approved by Jev after
 // the deterministic destructive guard; everything else stays human.
+// cancelStepForms dismisses interactive forms (opencode's question tool)
+// because a run step has no UI to answer them; otherwise the session stays
+// busy until the step timeout.
+func (r *Runner) cancelStepForms(ctx context.Context, sessionID string) {
+	forms, ok := r.oc.(formManager)
+	if !ok || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	pollCtx, pollCancel := context.WithTimeout(ctx, 5*time.Second)
+	items, err := forms.Forms(pollCtx, sessionID)
+	pollCancel()
+	if err != nil {
+		return
+	}
+	for _, form := range items {
+		formCtx, formCancel := context.WithTimeout(ctx, 5*time.Second)
+		err := forms.CancelForm(formCtx, sessionID, form.ID, stepFormCancelMessage)
+		formCancel()
+		if err != nil {
+			if r.logger != nil {
+				r.logger.Warn("runner.form_cancel", "session", sessionID, "form", form.ID, "err", err)
+			}
+			continue
+		}
+		if r.logger != nil {
+			r.logger.Info("runner.form_cancelled", "session", sessionID, "form", form.ID, "title", form.Title)
+		}
+	}
+}
+
 func (r *Runner) waitStep(ctx context.Context, sessionID, directory, projectID, runID string, rs *planner.RunStep) error {
-	lister, ok := r.oc.(permissionLister)
-	if !ok {
+	lister, canListPermissions := r.oc.(permissionLister)
+	_, canCancelForms := r.oc.(formManager)
+	if !canListPermissions && !canCancelForms {
 		waitCtx, cancel := context.WithTimeout(ctx, r.stepTimeout)
 		defer cancel()
 		return r.oc.Wait(waitCtx, sessionID)
@@ -858,9 +897,10 @@ func (r *Runner) waitStep(ctx context.Context, sessionID, directory, projectID, 
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- r.oc.Wait(waitCtx, sessionID) }()
+	seen := map[string]bool{}
+	r.cancelStepForms(ctx, sessionID)
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
-	seen := map[string]bool{}
 	for {
 		select {
 		case err := <-done:
@@ -868,6 +908,10 @@ func (r *Runner) waitStep(ctx context.Context, sessionID, directory, projectID, 
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
+			r.cancelStepForms(ctx, sessionID)
+			if !canListPermissions {
+				continue
+			}
 			items, err := lister.Permissions(ctx, directory)
 			if err != nil {
 				continue
@@ -887,7 +931,6 @@ func (r *Runner) waitStep(ctx context.Context, sessionID, directory, projectID, 
 		}
 	}
 }
-
 func failureRetrySkipReason(d *planner.JevDecision) string {
 	if d.FailureClass == jev.FailureClassPermanent {
 		if d.FailureProbability > 0 {
@@ -1254,6 +1297,7 @@ func composePrompt(plan planner.Plan, project planner.Project, step planner.RunS
 	}
 	b.WriteString("\nAlcance: ejecutá solo este paso. No hagas un relevamiento general del proyecto ni de otros repos salvo que la instrucción lo pida.\n")
 	b.WriteString("Trabajá en la carpeta actual. No pidas confirmación para tareas normales del proyecto. ")
+	b.WriteString("No uses herramientas interactivas de preguntas/formularios (question): nadie puede responderlas durante el paso y la sesión quedaría esperando para siempre. Si falta un dato, seguí con la opción más conservadora y dejá la duda explícita en el resumen. ")
 	b.WriteString("Al terminar, resumí en pocas líneas qué hiciste, qué archivos tocaste y qué queda pendiente.\n")
 	return b.String()
 }
