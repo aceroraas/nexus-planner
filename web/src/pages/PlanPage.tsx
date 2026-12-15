@@ -349,7 +349,7 @@ export function PlanPage() {
             </select>
           </label>
         </div>
-        <p className="hint">Los pasos heredan el modo del plan si no eligen uno propio. En modo sombra Jev registra su juicio y no cambia el resultado del run.</p>
+        <p className="hint">Los pasos heredan el modo del plan si no eligen uno propio. En sombra Jev registra su juicio y no cambia el resultado; en activo decide con umbral 0.90 y topes de reintentos.</p>
       </section>
 
       <section className="panel plan-overview">

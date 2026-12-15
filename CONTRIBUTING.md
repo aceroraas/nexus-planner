@@ -22,9 +22,12 @@ make build  # binario con la UI embebida
 
 1. Abre un issue o comenta en uno existente si el cambio es grande, para
    acordar el alcance antes de escribir código.
-2. Trabaja en una rama y abre un pull request contra `main`.
-3. El PR debe pasar el CI (`test`) en verde: vet, tests con `-race`,
-   build de la UI y builds de Linux y Windows.
+2. Trabaja en una rama y abre un pull request contra `development`. Las
+   features nuevas salen de `main`; las entregas continuas salen de
+   `development`. Lo aprobado se acumula en `development` y solo pasa a `main`
+   después de revisar y verificar todo development en verde.
+3. El PR debe pasar el CI en verde: vet, tests con `-race`, build de la UI y
+   builds de Linux y Windows. Si toca código de la suite, subí `VERSION`.
 4. Si corriges un bug, agrega un test de regresión que lo reproduzca.
 5. Si cambias comportamiento, actualiza la documentación en el mismo PR
    (`README.md` y `docs/como-arrancar.md`). La doc no queda a medias.

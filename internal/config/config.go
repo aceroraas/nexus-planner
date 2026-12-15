@@ -16,6 +16,7 @@ type Config struct {
 	OpencodePort     int
 	OpencodeBinary   string
 	DefaultModel     string
+	JevStrongModel   string
 	StepTimeout      int // seconds
 	AuthUser         string
 	AuthPassword     string
@@ -31,6 +32,7 @@ func Load() Config {
 		OpencodePort:     envInt("NEXUS_OPENCODE_PORT", 4098),
 		OpencodeBinary:   env("NEXUS_OPENCODE_BIN", "opencode"),
 		DefaultModel:     env("NEXUS_DEFAULT_MODEL", ""),
+		JevStrongModel:   env("NEXUS_JEV_STRONG_MODEL", ""),
 		StepTimeout:      envInt("NEXUS_STEP_TIMEOUT", 1800),
 		AuthUser:         env("NEXUS_AUTH_USER", "nexus"),
 		AuthPassword:     env("NEXUS_AUTH_PASSWORD", ""),

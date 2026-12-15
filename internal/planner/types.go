@@ -136,35 +136,36 @@ type Run struct {
 }
 
 type RunStep struct {
-	ID                string       `json:"id"`
-	RunID             string       `json:"run_id"`
-	StepID            string       `json:"step_id"`
-	Position          int          `json:"position"`
-	Stage             string       `json:"stage"`
-	Title             string       `json:"title"`
-	Prompt            string       `json:"prompt"`
-	Directory         string       `json:"directory"`
-	Model             string       `json:"model"`
-	Effort            string       `json:"effort"`
-	JevMode           string       `json:"jev_mode,omitempty"`
-	Skills            []string     `json:"skills"`
-	Secrets           []string     `json:"secrets"`
-	Approval          bool         `json:"approval"`
-	ModelUsed         string       `json:"model_used,omitempty"`
-	Status            string       `json:"status"`
-	SessionID         string       `json:"session_id,omitempty"`
-	Output            string       `json:"output,omitempty"`
-	Error             string       `json:"error,omitempty"`
-	InputTokens       int          `json:"input_tokens"`
-	OutputTokens      int          `json:"output_tokens"`
-	CostUSD           float64      `json:"cost_usd"`
-	PriorInputTokens  int          `json:"prior_input_tokens,omitempty"`
-	PriorOutputTokens int          `json:"prior_output_tokens,omitempty"`
-	PriorCostUSD      float64      `json:"prior_cost_usd,omitempty"`
-	PriorSessionIDs   []string     `json:"prior_session_ids,omitempty"`
-	StartedAt         *time.Time   `json:"started_at,omitempty"`
-	FinishedAt        *time.Time   `json:"finished_at,omitempty"`
-	JevDecision       *JevDecision `json:"jev_decision,omitempty"`
+	ID                string        `json:"id"`
+	RunID             string        `json:"run_id"`
+	StepID            string        `json:"step_id"`
+	Position          int           `json:"position"`
+	Stage             string        `json:"stage"`
+	Title             string        `json:"title"`
+	Prompt            string        `json:"prompt"`
+	Directory         string        `json:"directory"`
+	Model             string        `json:"model"`
+	Effort            string        `json:"effort"`
+	JevMode           string        `json:"jev_mode,omitempty"`
+	Skills            []string      `json:"skills"`
+	Secrets           []string      `json:"secrets"`
+	Approval          bool          `json:"approval"`
+	ModelUsed         string        `json:"model_used,omitempty"`
+	Status            string        `json:"status"`
+	SessionID         string        `json:"session_id,omitempty"`
+	Output            string        `json:"output,omitempty"`
+	Error             string        `json:"error,omitempty"`
+	InputTokens       int           `json:"input_tokens"`
+	OutputTokens      int           `json:"output_tokens"`
+	CostUSD           float64       `json:"cost_usd"`
+	PriorInputTokens  int           `json:"prior_input_tokens,omitempty"`
+	PriorOutputTokens int           `json:"prior_output_tokens,omitempty"`
+	PriorCostUSD      float64       `json:"prior_cost_usd,omitempty"`
+	PriorSessionIDs   []string      `json:"prior_session_ids,omitempty"`
+	StartedAt         *time.Time    `json:"started_at,omitempty"`
+	FinishedAt        *time.Time    `json:"finished_at,omitempty"`
+	JevDecision       *JevDecision  `json:"jev_decision,omitempty"`
+	JevDecisions      []JevDecision `json:"jev_decisions,omitempty"`
 }
 
 // JevDecision is the audited judgment attached to a run step. In shadow mode
@@ -181,6 +182,7 @@ type JevDecision struct {
 	ThresholdMet   bool               `json:"threshold_met"`
 	WouldAction    string             `json:"would_action,omitempty"`
 	Applied        bool               `json:"applied"`
+	SkippedReason  string             `json:"skipped_reason,omitempty"`
 	Fallback       bool               `json:"fallback"`
 	FallbackReason string             `json:"fallback_reason,omitempty"`
 	Model          string             `json:"model,omitempty"`

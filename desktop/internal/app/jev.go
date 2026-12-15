@@ -20,7 +20,7 @@ func jevModeLabel(mode string) string {
 	case "shadow":
 		return "Sombra (registra, no actúa)"
 	case "on":
-		return "Activo (auditoría por ahora)"
+		return "Activo (decide con umbral 0.90)"
 	case "off", "":
 		return "Apagado"
 	default:

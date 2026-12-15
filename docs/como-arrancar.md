@@ -131,6 +131,7 @@ externo.
 | `NEXUS_OPENCODE_URL` | vacío | Servidor opencode existente. Si se setea, no se spawnéa uno. |
 | `NEXUS_OPENCODE_PASSWORD` | vacío | Password del servidor opencode existente. Basic user: `opencode`. |
 | `NEXUS_DEFAULT_MODEL` | vacío | Modelo por defecto de los pasos. Formato `provider/model`. |
+| `NEXUS_JEV_STRONG_MODEL` | vacío | Modelo fuerte al que escala Jev en modo `on`; si falta, escalar queda auditado como no aplicado. |
 | `NEXUS_STEP_TIMEOUT` | `1800` | Timeout de un paso, en segundos. |
 | `NEXUS_LOG_LEVEL` | `info` | `debug`, `info`, `warn` o `error`. |
 
@@ -177,9 +178,21 @@ Cada proyecto elige su modo Jev (`off`, `shadow` u `on`); el plan y los pasos lo
 heredan y pueden sobrescribir con su propio campo. En **sombra**, al terminar
 cada paso Jev juzga si cumplió el objetivo y registra en el run la probabilidad
 de la opción elegida, el umbral, la acción que habría tomado y, si falló el
-proveedor, el motivo del fallback. El run no cambia su resultado. La actuación
-real con `on` queda para la próxima entrega; por ahora registra el juicio sin
-aplicarlo.
+proveedor, el motivo del fallback. El run no cambia su resultado.
+
+Privacidad: a OpenRouter viaja un estado mínimo acotado con título, objetivo,
+resumen de salida truncado, error, tokens y costo. No se envían valores ni
+nombres de secretos ni rutas del proyecto, pero el texto de objetivo/salida no
+se redacta: no pongas secretos en instrucciones ni salidas.
+
+En **activo** (`on`), si la probabilidad alcanza el umbral `0.90`, Jev decide:
+continuar, reintentar el paso (tope de 2 por paso y 5 por run), escalar a
+`NEXUS_JEV_STRONG_MODEL` (una vez por paso; si no está configurado no adivina
+otro modelo y lo audita como no aplicado) o pedir humano. Pedir humano pausa el run en `waiting_approval` y notifica
+por el canal de aprobación existente (web y Telegram); aprobar continúa y
+rechazar detiene el run. Debajo del umbral o ante fallback, no actúa y sigue el
+comportamiento actual con el motivo auditado. Todos los intentos del paso
+quedan en `jev_decisions` (historial completo).
 
 ## 4. Servicio persistente con systemd
 

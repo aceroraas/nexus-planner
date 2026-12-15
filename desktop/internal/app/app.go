@@ -1151,7 +1151,7 @@ func (a *App) projectView(st state) {
 					ui.Text("Guardando…").Style(small)
 				}
 			})
-			ui.Text("Requiere la API key configurada en Decisiones con Jev. El plan y los pasos heredan este modo si no eligen uno propio; en sombra Jev registra su juicio en el run sin actuar.").Style(small)
+			ui.Text("Requiere la API key configurada en Decisiones con Jev. El plan y los pasos heredan este modo si no eligen uno propio; en sombra Jev registra su juicio sin actuar; en activo decide con umbral 0.90 y topes de reintentos.").Style(small)
 			ui.Button("Cambiar key de OpenRouter").Style(buttonSmall, buttonGhost).
 				OnClick(func() { a.openJev() })
 		})
@@ -1384,14 +1384,24 @@ func (a *App) runView(st state) {
 						ui.Text(truncate(step.Output, 700)).Style(s.Of(s.FontSize(12), s.Font("monospace"), s.TextColor(colorMuted), s.MaxLines(10), s.LineHeight(1.5)))
 					})
 				}
-				if d := step.JevDecision; d != nil {
-					a.jevDecisionView(d)
+				decisions := step.JevDecisions
+				if len(decisions) == 0 && step.JevDecision != nil {
+					decisions = []nexusapi.JevDecision{*step.JevDecision}
+				}
+				for idx := range decisions {
+					d := decisions[idx]
+					a.jevDecisionView(&d, idx+1, len(decisions))
 				}
 				if step.Status == "waiting_approval" {
+					humanGate := jevHumanGate(step, decisions)
+					approveLabel, rejectLabel := "Aprobar paso", "Rechazar paso"
+					if humanGate {
+						approveLabel, rejectLabel = "Aprobar y continuar", "Rechazar"
+					}
 					ui.Row().Style(s.Of(s.Gap(8))).Children(func() {
-						ui.PrimaryButton("Aprobar paso").Style(buttonSmall).Disabled(st.busy).
+						ui.PrimaryButton(approveLabel).Style(buttonSmall).Disabled(st.busy).
 							OnClick(func() { a.approveStep(run.ID, step.ID, true) })
-						ui.Button("Rechazar paso").Style(buttonSmall, buttonGhost).Disabled(st.busy).
+						ui.Button(rejectLabel).Style(buttonSmall, buttonGhost).Disabled(st.busy).
 							OnClick(func() { a.approveStep(run.ID, step.ID, false) })
 					})
 				}
@@ -1403,7 +1413,15 @@ func (a *App) runView(st state) {
 	})
 }
 
-func (a *App) jevDecisionView(d *nexusapi.JevDecision) {
+func jevHumanGate(step nexusapi.RunStep, decisions []nexusapi.JevDecision) bool {
+	if step.Status != "waiting_approval" || len(decisions) == 0 {
+		return false
+	}
+	last := decisions[len(decisions)-1]
+	return last.Mode == "on" && last.Choice == "human" && last.Applied
+}
+
+func (a *App) jevDecisionView(d *nexusapi.JevDecision, attempt, total int) {
 	border := colorViolet.Alpha(0.3)
 	background := colorViolet.Alpha(0.06)
 	if d.Fallback {
@@ -1414,6 +1432,9 @@ func (a *App) jevDecisionView(d *nexusapi.JevDecision) {
 		if d.Fallback {
 			ui.Row().Style(rowGap).Children(func() {
 				ui.Text("Jev no disponible (fallback)").Style(s.Of(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(colorWarn)))
+				if total > 1 {
+					badge(fmt.Sprintf("intento %d de %d", attempt, total), colorFaint)
+				}
 				badge("modo "+jevShortModeLabel(d.Mode), colorFaint)
 			})
 			reason := d.FallbackReason
@@ -1424,23 +1445,36 @@ func (a *App) jevDecisionView(d *nexusapi.JevDecision) {
 			ui.Text(fmt.Sprintf("Umbral %.2f", d.Threshold)).Style(monoText)
 			return
 		}
-		row := ui.Row().Style(s.Of(s.Gap(8), s.Align(s.Center)))
+		row := ui.Row().Style(s.Of(s.Gap(8), s.Align(s.Center), s.Wrap(true)))
 		row.Children(func() {
 			ui.Text("Decisión de Jev").Style(s.Of(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(colorViolet)))
+			if total > 1 {
+				badge(fmt.Sprintf("intento %d de %d", attempt, total), colorFaint)
+			}
 			thresholdText := fmt.Sprintf("probabilidad %.0f%% · debajo del umbral %.2f", d.Probability*100, d.Threshold)
 			if d.ThresholdMet {
 				thresholdText = fmt.Sprintf("probabilidad %.0f%% · supera umbral %.2f", d.Probability*100, d.Threshold)
 			}
 			badge(thresholdText, colorAccent)
 			mode := "modo " + jevShortModeLabel(d.Mode)
-			if d.Applied {
+			switch {
+			case d.Mode == "shadow":
+				mode += " · no aplicada"
+			case d.Applied:
 				mode += " · aplicada"
-			} else {
+			default:
 				mode += " · no aplicada"
 			}
 			badge(mode, colorFaint)
 		})
-		ui.Text(d.Question + " — habría elegido: " + jevActionLabel(d.WouldAction)).Style(body)
+		verb := "habría elegido"
+		if d.Applied {
+			verb = "eligió y se aplicó"
+		}
+		ui.Text(d.Question + " — " + verb + ": " + jevActionLabel(d.WouldAction)).Style(body)
+		if d.SkippedReason != "" {
+			ui.Text("No aplicada: " + d.SkippedReason + ".").Style(small)
+		}
 		meta := []string{}
 		if d.ModelUsed != "" {
 			meta = append(meta, "modelo "+d.ModelUsed)

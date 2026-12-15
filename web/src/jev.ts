@@ -1,7 +1,7 @@
 export const JEV_MODE_OPTIONS = [
   { value: 'off', label: 'Apagado' },
   { value: 'shadow', label: 'Sombra (registra, no actúa)' },
-  { value: 'on', label: 'Activo (auditoría por ahora; actúa en la próxima entrega)' },
+  { value: 'on', label: 'Activo (decide con umbral 0.90)' },
 ] as const
 
 export const JEV_ACTION_LABELS: Record<string, string> = {

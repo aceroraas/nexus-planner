@@ -1,10 +1,13 @@
 # Decisiones con Jev (Jev Ready) — plan de entregas
 
 Fecha: 2026-12-14
-Estado: Entrega 1 en PR #29 (`feat/decisiones-con-jev-entrega-1`); Entrega 2
-implementada en `feat/decisiones-con-jev-entrega-2` (pendiente de PR tras el
-merge de la Entrega 1); Entregas 3–5 pendientes, cada una en su propia rama/PR
-contra `main`.
+Estado: Entregas 1 y 2 mergeadas en `development` (PR #29 y #30). Entrega 3
+implementada en `feat/decisiones-con-jev-entrega-3` (sale de `development`); Entregas 4–5 pendientes, cada una en su propia rama/PR contra `development`.
+
+Flujo acordado: features nuevas salen de `main`, las entregas continuas salen
+de `development`. Las PR se revisan contra `development`; cuando todo
+`development` está en verde y aprobado pasa a `main`. Si una PR toca código de
+la suite, sube `VERSION` según el guard del CI.
 
 ## Intención
 
@@ -32,8 +35,11 @@ latencia extra.
   de la función).
 - **Fallo seguro:** timeout 2 s, sin reintentos de la llamada a Jev dentro del
   run; error/timeout = fallback al comportamiento actual, registrado.
-- **Estado mínimo:** solo el resumen necesario para juzgar; sin secretos, sin
-  rutas locales innecesarias, sin repo completo.
+- **Estado mínimo:** solo el resumen necesario para juzgar; sin valores ni
+  nombres de secretos, sin rutas locales innecesarias, sin repo completo. A
+  OpenRouter viaja un texto acotado con título, objetivo, resumen de salida
+  truncado, error, tokens y costo; ese texto no se redacta, así que no hay que
+  poner secretos en instrucciones ni en salidas.
 - **Nunca:** auto-aprobar acciones destructivas, quitar gates humanos existentes
   o reemplazar el modelo que ejecuta los nodos. Jev juzga, no trabaja.
 - **Desktop:** paridad por API HTTP en cada entrega, sin duplicar lógica.
@@ -72,8 +78,9 @@ latencia extra.
       objetivo del paso (continuar / reintentar / escalar / pedir humano) y
       registra el juicio en el run sin actuar sobre el resultado.
 - [x] Estado mínimo acotado: título y objetivo del paso, resumen de salida
-      acotado, error si lo hubo, tokens y costo; sin secretos ni rutas
-      innecesarias.
+      acotado, error si lo hubo, tokens y costo; sin valores ni nombres de
+      secretos ni rutas innecesarias. El texto truncado que viaja a OpenRouter
+      no se redacta (ver regla de privacidad).
 - [x] Auditoría por run/paso: pregunta, opciones, probabilidad, acción que habría
       tomado, modelo usado, costo del juicio y fallback/motivo.
 - [x] UI del run (web y desktop): decisión visible con probabilidad y acción
@@ -87,20 +94,34 @@ latencia extra.
 - Aceptación: una semana de runs en sombra comparables contra decisiones
   humanas.
 
-### Entrega 3 — Activación con umbral
+### Entrega 3 — Activación con umbral (implementada en `feat/decisiones-con-jev-entrega-3`)
 
-- [ ] Modo `on`: continuar/reintentar/escalar/pedir humano según probabilidad y
-      umbral 0.90.
-- [ ] Tope duro de reintentos por nodo y por run (independiente de Jev).
-- [ ] Notificación Telegram cuando Jev pide humano, reusando el canal existente.
-- [ ] Fallback total ante error/timeout/umbral bajo, auditado.
-- [ ] Tests: umbral sobre `probabilities[choice]`, bucle de reintentos cortado,
-      fallback, auditoría completa.
+- [x] Modo `on`: continuar/reintentar/escalar/pedir humano según probabilidad y
+      umbral 0.90 sobre `probabilities[choice]`.
+- [x] Tope duro de reintentos por nodo (2) y por run (5), independientes de Jev;
+      al tocar el tope sigue el comportamiento actual con motivo auditado.
+- [x] Escalar a modelo fuerte con `NEXUS_JEV_STRONG_MODEL`, una vez por paso y
+      respetando los topes; si falta, no adivina ni cae a un modelo más débil y
+      lo audita como no aplicado.
+- [x] Pedir humano pausa en `waiting_approval`, reusa el canal de aprobación
+      existente (UI + Telegram) y al aprobar continúa / al rechazar falla. Un
+      rechazo humano del gate previo es terminal: no se juzga ni registra Jev.
+- [x] Fallback total ante error/timeout/umbral bajo, auditado; sin key no hay
+      rastro.
+- [x] Historial completo de decisiones por paso (`jev_decisions`) con acción
+      aplicada o salteada y motivo; UI web y desktop muestran todos los intentos.
+- [x] Tests: umbral, ramas continue/retry/escalate/human, tope por paso, tope
+      por run, fallback, sin key, auditoría/costos/tokens previos.
 - Aceptación: el mismo plan corre con Jev apagado, en sombra y activo, con
   resultados auditables.
+- Nota de implementación: `VERSION` sube a `0.4.0` por el guard de CI del flujo
+  `development`.
 
 ### Entrega 4 — Fallos y permisos
 
+- [ ] Circuit breaker de Jev: tras fallos consecutivos del proveedor, cortar
+      llamadas durante una ventana de enfriamiento para no pagar 2 s por nodo
+      ni encolar runs paralelos (detalle anotado desde la revisión de E3).
 - [ ] Clasificación de fallo transitorio/permanente antes de matar el run; solo
       lo transitorio se reintenta, con tope.
 - [ ] Pre-clasificación de riesgo de permisos: riesgo bajo pasa, dudoso llega al
@@ -125,7 +146,8 @@ latencia extra.
 3. Auditoría de cada decisión en el run, visible en web y desktop.
 4. Fallo seguro: timeout 2 s, sin reintentos de la llamada a Jev; fallback
    inmediato y registrado.
-5. Estado mínimo acotado, documentado y sin secretos.
+5. Estado mínimo acotado, documentado y sin valores ni nombres de secretos.
+   Título, objetivo y salida truncada viajan sin redacción a OpenRouter.
 6. Sin key: sin errores, sin toggles rotos, sin latencia ni rastro.
 7. Desktop siempre por API HTTP, sin lógica duplicada en MyGo.
 
@@ -138,6 +160,6 @@ cd web && npm run build
 cd desktop && GOTOOLCHAIN=go1.27.3 go test -race ./... && GOTOOLCHAIN=go1.27.3 go vet ./...
 ```
 
-Cada entrega va en su propia rama y PR chico contra `main`, con tests y
+Cada entrega va en su propia rama y PR chico contra `development`, con tests y
 documentación actualizados en el mismo PR. Sin commit, push ni merge sin ok de
 RAAS.
