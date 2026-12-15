@@ -286,7 +286,8 @@ latencia extra.
         `assistant_permission_audits`. Se purgan a 365 días y con **Borrar
         telemetría guardada** (`DELETE /api/telemetry`).
       - Auditoría de seguridad: `security_permission_audits` (capa propia;
-        sobrevive a limpiar telemetría, se borra con Vaciar aprendizaje).
+        sobrevive a limpiar telemetría, se borra con Vaciar aprendizaje y tiene
+        retención de 365 días y cap de 50.000 filas).
 - [x] **Retención**: registros simples 365 días (configurable por API
       `PUT /api/telemetry {"retention_days":N}`, 1–3650); al purgar se
       compactan los detalles viejos de aprendizaje contra los agregados ya
@@ -318,11 +319,15 @@ latencia extra.
       total, etiquetados, aciertos, FP, FN, aciertos de gate humano, dañinos,
       destructivos auto-aprobados, fallbacks (también por motivo), costo,
       latencia media y cota Wilson 95%; línea base de éxitos (runs/pasos,
-      tokens/caché/razonamiento, costo). Criterio escrito: permisos `low` ≥100
-      etiquetados (los `dubious`/`high` no inflan la muestra) con 0 FP/0 dañinos/0
+      tokens/caché/razonamiento, costo). Criterio escrito: permisos `low` ≥100 aplicados con
+      outcome concluyente (los fallbacks, rechazos humanos, inconclusos,
+      `dubious` y `high` no inflan muestra/Wilson/FP/near) con 0 FP/0 dañinos/0
       destructivos auto, pasos/fallos/ruteo ≥50 y ≥25 cerca del umbral por tipo,
-      tope FP juicio/ruteo/análisis ≤1%; activación manual. Los motivos de
-      fallback se redactan con los mismos patrones que el export.
+      tope FP juicio/ruteo/análisis ≤1%; activación manual. Las auto-aprobaciones
+      se reclaman con una tabla atómica y no se responden si la auditoría no se
+      persiste. Export y reporte redactan todos los campos de texto/opciones con
+      patrones de secretos ampliados y eliminan comandos crudos. Auditorías de
+      seguridad y legacy tienen retención 365 días y cap de 50.000 filas.
 - [x] **Export JSONL seguro**: `GET /api/jev/calibration/export` (deshabilitado
       con telemetría apagada) entrega pregunta, opciones, elección, acción
       (nombre de herramienta), probabilidad, umbral, resultado real, costo y

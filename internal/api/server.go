@@ -2391,6 +2391,10 @@ func (s *Server) replyGlobalAssistantPermission(w http.ResponseWriter, r *http.R
 		return
 	}
 	if err := s.assistant.ReplyGlobalPermission(r.Context(), r.PathValue("requestID"), in.Decision, in.Message); err != nil {
+		if errors.Is(err, planner.ErrPermissionClaimed) {
+			writeError(w, http.StatusConflict, "el permiso ya fue respondido", err.Error())
+			return
+		}
 		s.fail(w, err)
 		return
 	}
@@ -2575,7 +2579,17 @@ func (s *Server) replyRunPermission(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, item := range items {
 		if item.ID == r.PathValue("requestID") && sessions[item.SessionID] {
+			claimed, claimErr := s.store.ClaimPermissionReply(r.Context(), item.SessionID, item.ID, "human-run")
+			if claimErr != nil {
+				s.fail(w, claimErr)
+				return
+			}
+			if !claimed {
+				writeError(w, http.StatusConflict, "el permiso ya fue respondido", planner.ErrPermissionClaimed.Error())
+				return
+			}
 			if err := s.oc.Client().ReplyPermission(r.Context(), item.SessionID, item.ID, in.Decision, in.Message); err != nil {
+				_ = s.store.ReleasePermissionReply(context.Background(), item.SessionID, item.ID)
 				s.fail(w, err)
 				return
 			}

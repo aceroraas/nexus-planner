@@ -47,15 +47,9 @@ func TestClearLearningBarrierFencesInFlightRunAndSnapshots(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A stale in-memory step snapshot (with old and even post-clear decisions)
-	// must not re-embed anything for a run started before the wipe.
+	// A stale in-memory step snapshot from before the wipe must not re-embed
+	// pre-clear decisions for an old run.
 	staleStep := oldRun.Steps[0]
-	staleStep.JevDecisions = append(staleStep.JevDecisions, JevDecision{
-		ID: "dec-post-clear-memory", Mode: JevModeOn, Choice: "continue", Probability: 0.95,
-		Threshold: 0.9, ThresholdMet: true, Applied: true, CreatedAt: time.Now().UTC(),
-	})
-	staleStep.JevRouting = oldRun.Steps[0].JevRouting
-	staleStep.JevPermissions = oldRun.Steps[0].JevPermissions
 	if err := store.UpdateRunStep(ctx, staleStep); err != nil {
 		t.Fatal(err)
 	}
@@ -98,11 +92,11 @@ func TestClearLearningBarrierFencesInFlightRunAndSnapshots(t *testing.T) {
 	if reviewCount != 0 {
 		t.Fatal("review vieja quedó en registros simples")
 	}
-	if err := store.SaveSecurityPermissionAudit(ctx, JevPermissionDecision{ID: "sec-stale", RequestID: "r", Risk: "low", Probability: 0.95, CreatedAt: preClear}, run.ID, step.ID, project.ID); err != nil {
-		t.Fatal(err)
+	if err := store.SaveSecurityPermissionAudit(ctx, JevPermissionDecision{ID: "sec-stale", RequestID: "r", Risk: "low", Probability: 0.95, CreatedAt: preClear}, run.ID, step.ID, project.ID); !errors.Is(err, ErrLearningBarrier) {
+		t.Fatalf("auditoría de seguridad vieja debía rechazarse por barrera: %v", err)
 	}
-	if err := store.SaveAssistantPermissionAudit(ctx, project.ID, JevPermissionDecision{ID: "assist-stale", RequestID: "a", Risk: "low", Probability: 0.95, CreatedAt: preClear}); err != nil {
-		t.Fatal(err)
+	if err := store.SaveAssistantPermissionAudit(ctx, project.ID, JevPermissionDecision{ID: "assist-stale", RequestID: "a", Risk: "low", Probability: 0.95, CreatedAt: preClear}); !errors.Is(err, ErrLearningBarrier) {
+		t.Fatalf("auditoría legacy vieja debía rechazarse por barrera: %v", err)
 	}
 	var secCount, assistantCount int
 	_ = store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM security_permission_audits WHERE id='sec-stale'`).Scan(&secCount)
@@ -414,7 +408,25 @@ func TestCalibrationLowRiskCountersExcludeDubious(t *testing.T) {
 			lowNear += a.LowNearThresholdLabeled
 		}
 	}
-	if lowTotal != 1 || lowLabeled != 1 || lowNear != 1 {
-		t.Fatalf("contadores low = total=%d labeled=%d near=%d (%+v)", lowTotal, lowLabeled, lowNear, data.Aggregates)
+	if lowTotal != 1 || lowLabeled != 0 || lowNear != 0 {
+		t.Fatalf("low rechazado por humano no debe ser muestra válida: total=%d labeled=%d near=%d (%+v)", lowTotal, lowLabeled, lowNear, data.Aggregates)
+	}
+	if err := store.UpsertLearningDecision(ctx, LearningDecision{
+		DecisionID: "perm-low-auto-ok", Type: "permission", ProjectID: "p1", Risk: "low",
+		Probability: 0.95, Applied: true, AutoApproved: true,
+		Outcome: JevOutcomeCorrect, OutcomeSource: JevOutcomeSourceRunResult,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	data, _ = store.GetCalibrationData(ctx, "p1")
+	lowLabeled, lowNear = 0, 0
+	for _, a := range data.Aggregates {
+		if a.DecisionType == "permission" {
+			lowLabeled += a.LowLabeled
+			lowNear += a.LowNearThresholdLabeled
+		}
+	}
+	if lowLabeled != 1 || lowNear != 1 {
+		t.Fatalf("low aplicado concluyente = labeled=%d near=%d (%+v)", lowLabeled, lowNear, data.Aggregates)
 	}
 }

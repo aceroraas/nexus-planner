@@ -52,10 +52,18 @@ func (s *Service) ReplyPermission(ctx context.Context, runID, requestID, decisio
 	}
 	for _, item := range items {
 		if item.ID == requestID && sessions[item.SessionID] {
+			claimed, claimErr := s.store.ClaimPermissionReply(ctx, item.SessionID, item.ID, "human-run")
+			if claimErr != nil {
+				return claimErr
+			}
+			if !claimed {
+				return planner.ErrPermissionClaimed
+			}
 			if decision == "always" {
 				_ = s.store.SetToolPolicy(ctx, project.ID, item.Action, "allow")
 			}
 			if err := s.oc.ReplyPermission(ctx, item.SessionID, item.ID, decision, ""); err != nil {
+				_ = s.store.ReleasePermissionReply(context.Background(), item.SessionID, item.ID)
 				return err
 			}
 			_ = s.store.ResolvePermissionDecision(ctx, project.ID, run.ID, "", item.ID, decision, s.store.TelemetryEnabled(ctx))

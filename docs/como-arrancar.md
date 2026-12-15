@@ -301,8 +301,9 @@ muestra por tipo y rango de probabilidad (`<0.70`, `0.70-0.85`, `0.85-0.90`,
 `0.90-0.95`, `0.95-0.99`, `0.99+`) total, aciertos, FP, FN, gate humano,
 dañinos, destructivos auto-aprobados, fallbacks por motivo, costo, latencia
 media, cota FP 95% (Wilson) y línea base de éxitos. El criterio de activación
-manual es: permisos `low` ≥100 etiquetados (los `dubious`/`high` no cuentan
-para la muestra) con 0 FP/0 dañinos/0 destructivos auto-aprobados;
+manual es: permisos `low` ≥100 aplicados con outcome concluyente (fallbacks,
+rechazos humanos, inconclusos, `dubious` y `high` no cuentan para muestra,
+Wilson, FP ni near-threshold) con 0 FP/0 dañinos/0 destructivos auto-aprobados;
 pasos/fallos/ruteo ≥50 etiquetados y ≥25 cerca del umbral por tipo; tope FP de
 juicio/ruteo/análisis ≤1%. Vaciar aprendizaje usa una barrera atómica para que
 runs en curso y snapshots previos no resuciten decisiones; etiquetar actualiza

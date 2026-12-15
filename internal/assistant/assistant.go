@@ -1808,10 +1808,18 @@ func (s *Service) ReplyGlobalPermission(ctx context.Context, requestID, decision
 		if item.ID != requestID || item.SessionID != sessionID {
 			continue
 		}
+		claimed, claimErr := s.store.ClaimPermissionReply(ctx, item.SessionID, item.ID, "human-global")
+		if claimErr != nil {
+			return claimErr
+		}
+		if !claimed {
+			return planner.ErrPermissionClaimed
+		}
 		if decision == "always" {
 			_ = s.store.SetToolPolicy(ctx, "", item.Action, "allow")
 		}
 		if err := s.client.ReplyPermission(ctx, item.SessionID, item.ID, decision, message); err != nil {
+			_ = s.store.ReleasePermissionReply(context.Background(), item.SessionID, item.ID)
 			return err
 		}
 		_ = s.store.ResolvePermissionDecision(ctx, "", "", item.SessionID, item.ID, decision, s.store.TelemetryEnabled(ctx))
@@ -1919,7 +1927,7 @@ func (s *Service) processGlobalPermissions(ctx context.Context, sessionID, proje
 
 func uuidString() string { return uuid.NewString() }
 
-func (s *Service) saveAssistantPermissionAudit(ctx context.Context, projectID string, record planner.JevPermissionDecision) {
+func (s *Service) saveAssistantPermissionAudit(ctx context.Context, projectID string, record planner.JevPermissionDecision) error {
 	telemetryOn := s.store.TelemetryEnabled(ctx)
 	if record.ID == "" {
 		record.ID = uuidString()
@@ -1938,11 +1946,19 @@ func (s *Service) saveAssistantPermissionAudit(ctx context.Context, projectID st
 		record.Damaging = false
 		record.WaitMS, record.ResolvedAt = 0, nil
 	}
-	if err := s.store.SaveAssistantPermissionAudit(ctx, projectID, record); err != nil {
-		s.logger.Warn("assistant.jev_permission_save", "request", record.RequestID, "err", err)
-	}
+	// Persist the minimal security audit first. Any failure (including the
+	// learning barrier) must stop auto-approval before replying to opencode.
 	if err := s.store.SaveSecurityPermissionAudit(ctx, record, "", "", projectID); err != nil {
 		s.logger.Warn("assistant.jev_permission_security", "request", record.RequestID, "err", err)
+		return err
+	}
+	if err := s.store.SaveAssistantPermissionAudit(ctx, projectID, record); err != nil {
+		s.logger.Warn("assistant.jev_permission_save", "request", record.RequestID, "err", err)
+		rollback := record
+		rollback.AutoApproved = false
+		rollback.SkippedReason = "no se pudo persistir la auditoría del asistente"
+		_ = s.store.SaveSecurityPermissionAudit(ctx, rollback, "", "", projectID)
+		return err
 	}
 	if telemetryOn && (record.Probability > 0 || record.Fallback) {
 		row := planner.LearningDecision{
@@ -1962,6 +1978,7 @@ func (s *Service) saveAssistantPermissionAudit(ctx context.Context, projectID st
 			s.logger.Warn("assistant.jev_learning_save", "request", record.RequestID, "err", err)
 		}
 	}
+	return nil
 }
 
 // handleAssistantPermission runs the same flow as run permissions: allowlist
@@ -2058,10 +2075,25 @@ func (s *Service) handleAssistantPermission(ctx context.Context, projectID, root
 		s.saveAssistantPermissionAudit(ctx, projectID, record)
 		return false
 	}
-	// Audit before answering: a crash right after the reply must not leave an
-	// auto-approval without a persisted record.
+	// Claim exactly one reply before persisting the approval audit. If another
+	// caller (human or auto) already claimed/answered, never reply twice.
+	claimed, claimErr := s.store.ClaimPermissionReply(ctx, item.SessionID, item.ID, "assistant")
+	if claimErr != nil {
+		s.logger.Warn("assistant.jev_permission_claim", "request", item.ID, "err", claimErr)
+		return false
+	}
+	if !claimed {
+		s.logger.Info("assistant.jev_permission_already_claimed", "request", item.ID)
+		return false
+	}
+	// Audit before answering: a persistence failure or crash right after must
+	// never leave an auto-approval without a persisted record.
 	record.AutoApproved = true
-	s.saveAssistantPermissionAudit(ctx, projectID, record)
+	if err := s.saveAssistantPermissionAudit(ctx, projectID, record); err != nil {
+		_ = s.store.ReleasePermissionReply(context.Background(), item.SessionID, item.ID)
+		s.logger.Warn("assistant.jev_permission_auto_rejected", "request", item.ID, "err", err)
+		return false
+	}
 	replyCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	err = s.client.ReplyPermission(replyCtx, item.SessionID, item.ID, "once", "")
 	cancel()
@@ -2070,7 +2102,10 @@ func (s *Service) handleAssistantPermission(ctx context.Context, projectID, root
 		record.SkippedReason = "no se pudo responder a opencode: " + err.Error()
 		record.Fallback = true
 		record.FallbackReason = err.Error()
-		s.saveAssistantPermissionAudit(ctx, projectID, record)
+		rollbackCtx, rollbackCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = s.saveAssistantPermissionAudit(rollbackCtx, projectID, record)
+		rollbackCancel()
+		_ = s.store.ReleasePermissionReply(context.Background(), item.SessionID, item.ID)
 		return false
 	}
 	if telemetryOn && eventID != "" {

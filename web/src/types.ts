@@ -232,6 +232,8 @@ export type CalibrationBucket = {
   low_total?: number
   low_labeled?: number
   low_near_threshold_labeled?: number
+  low_false_positives?: number
+  low_damaging_false_positives?: number
   cost_usd: number
   avg_latency_ms: number
   latency_samples?: number
@@ -260,6 +262,8 @@ export type CalibrationType = {
   low_total?: number
   low_labeled?: number
   low_near_threshold_labeled?: number
+  low_false_positives?: number
+  low_damaging_false_positives?: number
   buckets: CalibrationBucket[]
 }
 

@@ -466,7 +466,8 @@ En **Decisiones con Jev** (barra lateral):
     seguro (pregunta, opciones, elección, herramienta, probabilidad, outcome,
     costo; nunca comandos crudos, recursos ni salidas) y se deshabilita con
     telemetría apagada. Criterio de activación manual: permisos `low` ≥100
-    etiquetados (los `dubious`/`high` no cuentan) con 0 FP/0 dañinos/0
+    aplicados con outcome concluyente (fallbacks, rechazos humanos, inconclusos,
+    `dubious` y `high` no cuentan para muestra/Wilson/FP/near) con 0 FP/0 dañinos/0
     destructivos auto; pasos/fallos/ruteo ≥50
     y ≥25 cerca del umbral por tipo; tope de FP de juicio/ruteo/análisis ≤1%.
     Reglas humanas: `low` aprobado = falso negativo de activación; `low`

@@ -40,6 +40,8 @@ type CalibrationBucket struct {
 	LowTotal                int     `json:"low_total,omitempty"`
 	LowLabeled              int     `json:"low_labeled,omitempty"`
 	LowNearThresholdLabeled int     `json:"low_near_threshold_labeled,omitempty"`
+	LowFalsePositives       int     `json:"low_false_positives,omitempty"`
+	LowDamagingFP           int     `json:"low_damaging_false_positives,omitempty"`
 	CostUSD                 float64 `json:"cost_usd"`
 	AvgLatencyMS            float64 `json:"avg_latency_ms"`
 	LatencySamples          int     `json:"latency_samples,omitempty"`
@@ -68,6 +70,8 @@ type CalibrationType struct {
 	LowTotal                int                 `json:"low_total,omitempty"`
 	LowLabeled              int                 `json:"low_labeled,omitempty"`
 	LowNearThresholdLabeled int                 `json:"low_near_threshold_labeled,omitempty"`
+	LowFalsePositives       int                 `json:"low_false_positives,omitempty"`
+	LowDamagingFP           int                 `json:"low_damaging_false_positives,omitempty"`
 	Buckets                 []CalibrationBucket `json:"buckets"`
 }
 
@@ -199,10 +203,17 @@ func addLearningToBucket(b *CalibrationBucket, row planner.LearningDecision) {
 	b.Total++
 	if row.Type == "permission" && strings.EqualFold(strings.TrimSpace(row.Risk), "low") {
 		b.LowTotal++
-		if row.Outcome != "" {
+		valid := row.Applied && !row.Fallback && (row.Outcome == planner.JevOutcomeCorrect || row.Outcome == planner.JevOutcomeIncorrect)
+		if valid {
 			b.LowLabeled++
 			if row.Probability >= CalibrationNearThresholdLow && row.Probability <= 1 {
 				b.LowNearThresholdLabeled++
+			}
+			if row.Outcome == planner.JevOutcomeIncorrect {
+				b.LowFalsePositives++
+				if row.Damaging {
+					b.LowDamagingFP++
+				}
 			}
 		}
 	}
@@ -316,6 +327,8 @@ func buildReport(projectID string, rows map[string]map[int]*CalibrationBucket, f
 				dst.LowTotal += src.LowTotal
 				dst.LowLabeled += src.LowLabeled
 				dst.LowNearThresholdLabeled += src.LowNearThresholdLabeled
+				dst.LowFalsePositives += src.LowFalsePositives
+				dst.LowDamagingFP += src.LowDamagingFP
 				dst.CostUSD += src.CostUSD
 				dst.AvgLatencyMS += src.AvgLatencyMS
 				dst.LatencySamples += src.LatencySamples
@@ -335,6 +348,8 @@ func buildReport(projectID string, rows map[string]map[int]*CalibrationBucket, f
 			st.LowTotal += b.LowTotal
 			st.LowLabeled += b.LowLabeled
 			st.LowNearThresholdLabeled += b.LowNearThresholdLabeled
+			st.LowFalsePositives += b.LowFalsePositives
+			st.LowDamagingFP += b.LowDamagingFP
 			st.CostUSD += b.CostUSD
 			if b.Label == "0.85-0.90" || b.Label == "0.90-0.95" || b.Label == "0.95-0.99" || b.Label == "0.99+" {
 				st.NearThreshold += b.Total
@@ -357,13 +372,20 @@ func buildReport(projectID string, rows map[string]map[int]*CalibrationBucket, f
 		} else {
 			st.AvgLatencyMS = 0
 		}
-		st.FPUpper95 = WilsonUpper95(st.FalsePositives, st.Labeled)
-		for i := range st.Buckets {
-			st.Buckets[i].FPUpper95 = WilsonUpper95(st.Buckets[i].FalsePositives, st.Buckets[i].Labeled)
+		if t == "permission" {
+			st.FPUpper95 = WilsonUpper95(st.LowFalsePositives, st.LowLabeled)
+			for i := range st.Buckets {
+				st.Buckets[i].FPUpper95 = WilsonUpper95(st.Buckets[i].LowFalsePositives, st.Buckets[i].LowLabeled)
+			}
+		} else {
+			st.FPUpper95 = WilsonUpper95(st.FalsePositives, st.Labeled)
+			for i := range st.Buckets {
+				st.Buckets[i].FPUpper95 = WilsonUpper95(st.Buckets[i].FalsePositives, st.Buckets[i].Labeled)
+			}
 		}
 		fallbackTotal := 0
 		for reason, count := range fallbacks[t] {
-			reason = strings.TrimSpace(redactAnalysisText(reason))
+			reason = redactExportText(reason)
 			if reason == "" {
 				reason = "sin motivo"
 			}
@@ -394,11 +416,11 @@ func buildReport(projectID string, rows map[string]map[int]*CalibrationBucket, f
 	if perm := typeBy["permission"]; perm.LowNearThresholdLabeled < CalibrationMinNearThreshold {
 		reasons = append(reasons, fmt.Sprintf("permission low cerca del umbral (0.85-1.00) etiquetados: %d/%d", perm.LowNearThresholdLabeled, CalibrationMinNearThreshold))
 	}
-	if perm := typeBy["permission"]; perm.FalsePositives > CalibrationMaxPermissionFP {
-		reasons = append(reasons, fmt.Sprintf("permisos con falsos positivos: %d (máximo %d)", perm.FalsePositives, CalibrationMaxPermissionFP))
+	if perm := typeBy["permission"]; perm.LowFalsePositives > CalibrationMaxPermissionFP {
+		reasons = append(reasons, fmt.Sprintf("permisos low con falsos positivos: %d (máximo %d)", perm.LowFalsePositives, CalibrationMaxPermissionFP))
 	}
-	if perm := typeBy["permission"]; perm.DamagingFalsePositives > CalibrationMaxDamagingFP {
-		reasons = append(reasons, fmt.Sprintf("permisos con falsos positivos dañinos: %d (máximo %d)", perm.DamagingFalsePositives, CalibrationMaxDamagingFP))
+	if perm := typeBy["permission"]; perm.LowDamagingFP > CalibrationMaxDamagingFP {
+		reasons = append(reasons, fmt.Sprintf("permisos low con falsos positivos dañinos: %d (máximo %d)", perm.LowDamagingFP, CalibrationMaxDamagingFP))
 	}
 	if perm := typeBy["permission"]; perm.DestructiveAutoApproved > CalibrationMaxDestructiveOK {
 		reasons = append(reasons, fmt.Sprintf("permisos destructivos auto-aprobados: %d (máximo %d)", perm.DestructiveAutoApproved, CalibrationMaxDestructiveOK))
@@ -458,6 +480,8 @@ func BuildReport(data planner.CalibrationData) CalibrationReport {
 		b.LowTotal += a.LowTotal
 		b.LowLabeled += a.LowLabeled
 		b.LowNearThresholdLabeled += a.LowNearThresholdLabeled
+		b.LowFalsePositives += a.LowFalsePositives
+		b.LowDamagingFP += a.LowDamagingFP
 		b.CostUSD += a.CostUSD
 		if a.LatencyCount > 0 {
 			b.AvgLatencyMS += float64(a.LatencySumMS)
@@ -637,6 +661,17 @@ func Calibrate(projectID string, records []planner.JevAuditRecord) CalibrationRe
 	return buildReport(projectID, rows, fallbacks, nil, &state, len(records))
 }
 
+func redactExportOptions(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[redactExportText(k)] = redactExportText(v)
+	}
+	return out
+}
+
 // EncodeCalibrationJSONL serializes safe audit records as one JSON object per
 // line (legacy projection kept for compatibility).
 func EncodeCalibrationJSONL(records []planner.JevAuditRecord) ([]byte, error) {
@@ -645,9 +680,14 @@ func EncodeCalibrationJSONL(records []planner.JevAuditRecord) ([]byte, error) {
 	enc.SetEscapeHTML(false)
 	for _, record := range records {
 		safe := record
-		safe.FallbackReason = redactAnalysisText(safe.FallbackReason)
-		safe.SkippedReason = redactAnalysisText(safe.SkippedReason)
-		safe.OutcomeNote = redactAnalysisText(safe.OutcomeNote)
+		safe.Question = redactExportText(safe.Question)
+		safe.Options = redactExportOptions(safe.Options)
+		safe.Choice = redactExportText(safe.Choice)
+		safe.FallbackReason = redactExportText(safe.FallbackReason)
+		safe.SkippedReason = redactExportText(safe.SkippedReason)
+		safe.OutcomeNote = redactExportText(safe.OutcomeNote)
+		safe.HumanDecision = redactExportText(safe.HumanDecision)
+		safe.AnalysisWeakTitle = redactExportText(safe.AnalysisWeakTitle)
 		if err := enc.Encode(safe); err != nil {
 			return nil, err
 		}
@@ -702,14 +742,15 @@ func EncodeLearningJSONL(rows []planner.LearningDecision) ([]byte, error) {
 			PermissionWaitMS     int               `json:"permission_wait_ms,omitempty"`
 		}{
 			DecisionID: row.DecisionID, Type: row.Type, ProjectID: row.ProjectID, Mode: row.Mode,
-			Question: row.Question, Options: row.Options, Choice: row.Choice, Risk: row.Risk, Action: row.Action,
+			Question: redactExportText(row.Question), Options: redactExportOptions(row.Options),
+			Choice: redactExportText(row.Choice), Risk: redactExportText(row.Risk), Action: redactExportAction(row.Action),
 			Probability: row.Probability, Threshold: row.Threshold, ThresholdMet: row.ThresholdMet, Applied: row.Applied,
 			Allowlisted: row.Allowlisted, Destructive: row.Destructive, AutoApproved: row.AutoApproved,
-			Fallback: row.Fallback, FallbackReason: redactAnalysisText(row.FallbackReason),
-			SkippedReason: redactAnalysisText(row.SkippedReason),
+			Fallback: row.Fallback, FallbackReason: redactExportText(row.FallbackReason),
+			SkippedReason: redactExportText(row.SkippedReason),
 			CostUSD:       row.CostUSD, LatencyMS: row.LatencyMS, Outcome: row.Outcome, OutcomeSource: row.OutcomeSource,
-			OutcomeNote: redactAnalysisText(row.OutcomeNote),
-			Damaging:    row.Damaging, HumanDecision: row.HumanDecision, RetryOutcome: row.RetryOutcome,
+			OutcomeNote: redactExportText(row.OutcomeNote),
+			Damaging:    row.Damaging, HumanDecision: redactExportText(row.HumanDecision), RetryOutcome: redactExportText(row.RetryOutcome),
 			Attempt: row.Attempt, StepInputTokens: row.StepInputTokens, StepCacheReadTokens: row.StepCacheReadTokens,
 			StepCacheWriteTokens: row.StepCacheWriteTokens, StepOutputTokens: row.StepOutputTokens,
 			StepReasoningTokens: row.StepReasoningTokens, StepCostUSD: row.StepCostUSD,

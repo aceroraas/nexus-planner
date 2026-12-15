@@ -112,9 +112,7 @@ func (s *Store) SaveRunAnalysis(ctx context.Context, runID string, analysis *Jev
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if stale, err := learningRunStaleTx(ctx, tx, runID); err != nil {
-		return err
-	} else if stale {
+	if staleForLearningClear(learningClearTime(ctx, tx), analysis.CreatedAt) {
 		return nil
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE runs SET jev_analysis=? WHERE id=?`, string(raw), runID)
@@ -129,6 +127,8 @@ func (s *Store) SaveRunAnalysis(ctx context.Context, runID string, analysis *Jev
 }
 
 // SaveAssistantPermissionAudit persists one global-assistant permission audit.
+// Its barrier check and insert are atomic; callers that auto-approve must fail
+// closed when this persistence fails.
 func (s *Store) SaveAssistantPermissionAudit(ctx context.Context, projectID string, rec JevPermissionDecision) error {
 	if rec.ID == "" {
 		rec.ID = newID()
@@ -136,23 +136,44 @@ func (s *Store) SaveAssistantPermissionAudit(ctx context.Context, projectID stri
 	if rec.CreatedAt.IsZero() {
 		rec.CreatedAt = now()
 	}
-	if staleForLearningClear(learningClearTime(ctx, s.db), rec.CreatedAt) {
-		return nil
-	}
 	raw, err := json.Marshal(rec)
 	if err != nil {
 		return err
 	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if staleForLearningClear(learningClearTime(ctx, tx), rec.CreatedAt) {
+		return fmt.Errorf("%w: auditoría del asistente rechazada", ErrLearningBarrier)
+	}
 	sessionID := rec.SessionID
-	return s.execAssistantAudit(ctx, rec.ID, projectID, sessionID, raw, rec.CreatedAt)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO assistant_permission_audits(id,project_id,session_id,record,created_at)
+		VALUES(?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id, session_id=excluded.session_id, record=excluded.record, created_at=excluded.created_at`,
+		rec.ID, projectID, sessionID, string(raw), stamp(rec.CreatedAt)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) execAssistantAudit(ctx context.Context, id, projectID, sessionID string, raw []byte, createdAt time.Time) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO assistant_permission_audits(id,project_id,session_id,record,created_at)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if staleForLearningClear(learningClearTime(ctx, tx), createdAt) {
+		return fmt.Errorf("%w: auditoría legacy del asistente rechazada", ErrLearningBarrier)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO assistant_permission_audits(id,project_id,session_id,record,created_at)
 		VALUES(?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id, session_id=excluded.session_id, record=excluded.record, created_at=excluded.created_at`,
-		id, projectID, sessionID, string(raw), stamp(createdAt))
-	return err
+		id, projectID, sessionID, string(raw), stamp(createdAt)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 type runScope struct {
@@ -423,10 +444,29 @@ func (s *Store) LabelJevDecision(ctx context.Context, decisionID, outcome, sourc
 			}
 			attemptByStep[a.StepID][a.Attempt] = a
 		}
-		metricFor := func(stepID string, attempt int) TelemetryStepAttempt {
-			byAttempt := attemptByStep[stepID]
+		metricFor := func(rs *RunStep, attempt int) TelemetryStepAttempt {
+			byAttempt := attemptByStep[rs.ID]
 			if len(byAttempt) == 0 {
-				return TelemetryStepAttempt{}
+				m := TelemetryStepAttempt{
+					InputTokens:      rs.InputTokens + rs.PriorInputTokens,
+					OutputTokens:     rs.OutputTokens + rs.PriorOutputTokens,
+					CacheReadTokens:  rs.CacheReadTokens + rs.PriorCacheReadTokens,
+					CacheWriteTokens: rs.CacheWriteTokens + rs.PriorCacheWriteTokens,
+					ReasoningTokens:  rs.ReasoningTokens + rs.PriorReasoningTokens,
+					CostUSD:          rs.CostUSD + rs.PriorCostUSD,
+					HumanWaitMS:      rs.HumanWaitMS,
+					PermissionWaitMS: rs.PermissionWaitMS,
+				}
+				if rs.StartedAt != nil {
+					end := now()
+					if rs.FinishedAt != nil {
+						end = *rs.FinishedAt
+					}
+					if ms := int(end.Sub(*rs.StartedAt).Milliseconds()); ms > 0 {
+						m.DurationMS = ms
+					}
+				}
+				return m
 			}
 			if a, ok := byAttempt[attempt]; ok {
 				return a
@@ -458,7 +498,7 @@ func (s *Store) LabelJevDecision(ctx context.Context, decisionID, outcome, sourc
 					changed = true
 					kind = "step"
 					foundSimple = true
-					m := metricFor(rs.ID, d.Attempt)
+					m := metricFor(rs, d.Attempt)
 					row := LearningDecision{
 						DecisionID: d.ID, Type: "step", ProjectID: sc.ProjectID, RunID: run.ID, StepID: rs.ID, PlanID: sc.PlanID,
 						Mode: d.Mode, Question: d.Question, Options: d.Options, Choice: d.Choice, Probability: d.Probability,
@@ -501,7 +541,7 @@ func (s *Store) LabelJevDecision(ctx context.Context, decisionID, outcome, sourc
 					kind = "failure"
 					foundSimple = true
 					if d.FailureClass != "" && d.FailureProbability > 0 {
-						m := metricFor(rs.ID, d.Attempt)
+						m := metricFor(rs, d.Attempt)
 						failureRow := LearningDecision{
 							DecisionID: d.ID + "#failure", Type: "failure", ProjectID: sc.ProjectID, RunID: run.ID, StepID: rs.ID, PlanID: sc.PlanID,
 							Mode: d.Mode, Question: "failure_transient", Options: map[string]string{"transient": "Fallo transitorio o recuperable", "permanent": "Fallo permanente o no recuperable"},
@@ -530,7 +570,7 @@ func (s *Store) LabelJevDecision(ctx context.Context, decisionID, outcome, sourc
 				kind = "route"
 				foundSimple = true
 				if simpleRow == nil {
-					m := metricFor(rs.ID, r.Attempt)
+					m := metricFor(rs, r.Attempt)
 					row := LearningDecision{
 						DecisionID: r.ID, Type: "route", ProjectID: sc.ProjectID, RunID: run.ID, StepID: rs.ID, PlanID: sc.PlanID,
 						Mode: r.Mode, Question: r.Question, Options: r.Options, Choice: r.Choice, Probability: r.Probability,
@@ -559,7 +599,7 @@ func (s *Store) LabelJevDecision(ctx context.Context, decisionID, outcome, sourc
 					kind = "permission"
 					foundSimple = true
 					if simpleRow == nil && (p.Probability > 0 || p.Fallback) {
-						m := metricFor(rs.ID, p.Attempt)
+						m := metricFor(rs, p.Attempt)
 						row := learningFromPermission(sc.ProjectID, sc.PlanID, run.ID, rs.ID, *p)
 						row.Attempt = p.Attempt
 						row.StepInputTokens, row.StepCacheReadTokens = m.InputTokens, m.CacheReadTokens

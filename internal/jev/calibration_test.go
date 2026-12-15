@@ -287,3 +287,176 @@ func TestCalibrationReportSanitizesFallbackReasonsAtExportLevel(t *testing.T) {
 		}
 	}
 }
+
+func calibrationOtherEvidence() []planner.JevAuditRecord {
+	records := make([]planner.JevAuditRecord, 0, 200)
+	for i := 0; i < 100; i++ {
+		records = append(records,
+			planner.JevAuditRecord{
+				DecisionID: fmt.Sprintf("support-step-%d", i), Type: "step", Choice: "continue", Probability: 0.93,
+				Threshold: 0.90, ThresholdMet: true, Applied: true,
+				Outcome: planner.JevOutcomeCorrect, OutcomeSource: planner.JevOutcomeSourceRunResult,
+				FailureClass: "transient", FailureProbability: 0.91, FailureThresholdMet: true,
+			},
+			planner.JevAuditRecord{
+				DecisionID: fmt.Sprintf("support-route-%d", i), Type: "route", Choice: "economic", Probability: 0.92,
+				Threshold: 0.90, ThresholdMet: true, Applied: true,
+				Outcome: planner.JevOutcomeCorrect, OutcomeSource: planner.JevOutcomeSourceRunResult,
+			},
+		)
+	}
+	return records
+}
+
+func TestLowEvidenceRequiresAppliedConclusiveOutcome(t *testing.T) {
+	cases := []struct {
+		name string
+		make func(i int) planner.JevAuditRecord
+	}{
+		{
+			name: "fallback",
+			make: func(i int) planner.JevAuditRecord {
+				return planner.JevAuditRecord{
+					DecisionID: fmt.Sprintf("low-fb-%d", i), Type: "permission", Choice: "low", Risk: "low",
+					Probability: 0.95, Fallback: true, FallbackReason: "timeout", Outcome: planner.JevOutcomeCorrect,
+					Applied: true, AutoApproved: true, OutcomeSource: planner.JevOutcomeSourceRunResult,
+				}
+			},
+		},
+		{
+			name: "human-rejected",
+			make: func(i int) planner.JevAuditRecord {
+				return planner.JevAuditRecord{
+					DecisionID: fmt.Sprintf("low-rej-%d", i), Type: "permission", Choice: "low", Risk: "low",
+					Probability: 0.95, Outcome: planner.JevOutcomeHumanGateHit, OutcomeSource: planner.JevOutcomeSourceHuman,
+				}
+			},
+		},
+		{
+			name: "inconclusive",
+			make: func(i int) planner.JevAuditRecord {
+				return planner.JevAuditRecord{
+					DecisionID: fmt.Sprintf("low-inc-%d", i), Type: "permission", Choice: "low", Risk: "low",
+					Probability: 0.95, Applied: true, AutoApproved: true,
+					Outcome: planner.JevOutcomeInconclusive, OutcomeSource: planner.JevOutcomeSourceRunResult,
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			records := calibrationOtherEvidence()
+			for i := 0; i < 100; i++ {
+				records = append(records, tc.make(i))
+			}
+			report := Calibrate("p1", records)
+			if report.ReadyForOn || report.Criterion.Ready {
+				t.Fatalf("%s no debe dar ready: %+v", tc.name, report.Criterion)
+			}
+			joined := strings.Join(report.Criterion.Reasons, " | ")
+			if !strings.Contains(joined, "permisos low etiquetados: 0/100") {
+				t.Fatalf("%s reasons = %v", tc.name, report.Criterion.Reasons)
+			}
+			for _, typ := range report.Types {
+				if typ.Type == "permission" && (typ.LowLabeled != 0 || typ.LowNearThresholdLabeled != 0) {
+					t.Fatalf("%s contó evidencia inválida: %+v", tc.name, typ)
+				}
+			}
+		})
+	}
+}
+
+func TestHighAndDubiousPermissionsDoNotDistortLowCriterionOrWilson(t *testing.T) {
+	records := calibrationOtherEvidence()
+	for i := 0; i < 100; i++ {
+		records = append(records, planner.JevAuditRecord{
+			DecisionID: fmt.Sprintf("low-ok-%d", i), Type: "permission", Choice: "low", Risk: "low",
+			Probability: 0.95, Threshold: 0.90, ThresholdMet: true, Applied: true, AutoApproved: true, Allowlisted: true,
+			Outcome: planner.JevOutcomeCorrect, OutcomeSource: planner.JevOutcomeSourceRunResult,
+		})
+	}
+	// A high-risk human approval is a risk false positive overall, but high is
+	// never auto-approved and must not block low-risk readiness.
+	records = append(records, planner.JevAuditRecord{
+		DecisionID: "high-approved", Type: "permission", Choice: "high", Risk: "high",
+		Probability: 0.90, Applied: false, AutoApproved: false, HumanDecision: "always",
+		Outcome: planner.JevOutcomeIncorrect, OutcomeSource: planner.JevOutcomeSourceHuman,
+	})
+	for i := 0; i < 1000; i++ {
+		records = append(records, planner.JevAuditRecord{
+			DecisionID: fmt.Sprintf("dubious-%d", i), Type: "permission", Choice: "dubious", Risk: "dubious",
+			Probability: 0.95, Applied: false, AutoApproved: false,
+			Outcome: planner.JevOutcomeHumanGateHit, OutcomeSource: planner.JevOutcomeSourceHuman,
+		})
+	}
+	report := Calibrate("p1", records)
+	if !report.ReadyForOn || !report.Criterion.Ready || len(report.Criterion.Reasons) != 0 {
+		t.Fatalf("high/dubious no deben bloquear ni inflar low: %+v", report.Criterion)
+	}
+	for _, typ := range report.Types {
+		if typ.Type != "permission" {
+			continue
+		}
+		if typ.LowLabeled != 100 || typ.LowFalsePositives != 0 || typ.LowNearThresholdLabeled != 100 {
+			t.Fatalf("muestra low = %+v", typ)
+		}
+		wantWilson := WilsonUpper95(0, 100)
+		if math.Abs(typ.FPUpper95-wantWilson) > 1e-12 {
+			t.Fatalf("Wilson permission debe usar low 0/100: got=%f want=%f", typ.FPUpper95, wantWilson)
+		}
+		if typ.FalsePositives < 1 {
+			t.Fatalf("el FP alto debe seguir visible en el total: %+v", typ)
+		}
+	}
+}
+
+func TestLearningJSONLRedactsAllFieldsAndCommands(t *testing.T) {
+	jwt := "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+	rows := []planner.LearningDecision{
+		{
+			DecisionID: "d-bad", Type: "permission", ProjectID: "p1", Mode: "on",
+			Question: "¿Seguir con FOO_TOKEN=supersecreto1?",
+			Options:  map[string]string{"low": "api_key=opsecret2", "jwt": jwt},
+			Choice:   "ghp_1234567890abcdefghij",
+			Risk:     "low", Action: "curl -H 'Authorization: Bearer tokensecret3'",
+			Probability: 0.95, Applied: true, Outcome: planner.JevOutcomeIncorrect,
+			OutcomeNote:    "corrí rm -rf /tmp/secreto4",
+			FallbackReason: "fallo con db_secret=supersecret5 y --token otrosecret6",
+			SkippedReason:  "AIza1234567890abcdefghijklmnopqrstuv y glpat-abcdef123456",
+		},
+		{
+			DecisionID: "d-good", Type: "step", ProjectID: "p1",
+			Probability: 0.95, Outcome: planner.JevOutcomeCorrect, Applied: true,
+			OutcomeNote: "el plan funcionó bien",
+		},
+	}
+	raw, err := EncodeLearningJSONL(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	for _, forbidden := range []string{
+		"supersecreto1", "opsecret2", jwt, "ghp_1234567890abcdefghij", "tokensecret3",
+		"rm -rf", "/tmp/secreto4", "supersecret5", "otrosecret6", "AIza1234567890", "glpat-abcdef123456", "curl -H",
+	} {
+		if strings.Contains(text, forbidden) {
+			t.Fatalf("export filtró %q: %s", forbidden, text)
+		}
+	}
+	if !strings.Contains(text, "REDACTADO") || !strings.Contains(text, "el plan funcionó bien") {
+		t.Fatalf("export sin redacción o perdió nota segura: %s", text)
+	}
+	legacy, err := EncodeCalibrationJSONL([]planner.JevAuditRecord{{
+		DecisionID: "legacy-bad", Type: "permission",
+		Question: "¿Token? FOO_TOKEN=legacysecret", Choice: "ghp_abcdef1234567890",
+		Options: map[string]string{"low": "api_key=legacyopt"}, OutcomeNote: "corrí curl https://x.test",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"legacysecret", "ghp_abcdef1234567890", "legacyopt", "curl https"} {
+		if strings.Contains(string(legacy), forbidden) {
+			t.Fatalf("export legacy filtró %q: %s", forbidden, legacy)
+		}
+	}
+}

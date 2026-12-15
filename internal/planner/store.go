@@ -272,6 +272,13 @@ CREATE TABLE IF NOT EXISTS security_permission_audits (
 );
 CREATE INDEX IF NOT EXISTS idx_security_permission_audits_run ON security_permission_audits(run_id, request_id);
 CREATE INDEX IF NOT EXISTS idx_security_permission_audits_session ON security_permission_audits(session_id, request_id);
+CREATE INDEX IF NOT EXISTS idx_security_permission_audits_created ON security_permission_audits(created_at);
+CREATE TABLE IF NOT EXISTS permission_reply_claims (
+  claim_key TEXT PRIMARY KEY,
+  owner TEXT NOT NULL DEFAULT '',
+  claimed_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_permission_reply_claims_claimed ON permission_reply_claims(claimed_at);
 CREATE TABLE IF NOT EXISTS telemetry_step_attempts (
   id TEXT PRIMARY KEY,
   run_id TEXT NOT NULL,
@@ -394,6 +401,8 @@ CREATE TABLE IF NOT EXISTS jev_calibration_aggregates (
   low_total INTEGER NOT NULL DEFAULT 0,
   low_labeled INTEGER NOT NULL DEFAULT 0,
   low_near_threshold_labeled INTEGER NOT NULL DEFAULT 0,
+  low_false_positives INTEGER NOT NULL DEFAULT 0,
+  low_damaging_false_positives INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (project_id, decision_type, bucket)
 );
 CREATE TABLE IF NOT EXISTS jev_calibration_fallbacks (
@@ -518,6 +527,8 @@ CREATE TABLE IF NOT EXISTS secrets (
 		{"jev_calibration_aggregates", "low_total", "INTEGER NOT NULL DEFAULT 0"},
 		{"jev_calibration_aggregates", "low_labeled", "INTEGER NOT NULL DEFAULT 0"},
 		{"jev_calibration_aggregates", "low_near_threshold_labeled", "INTEGER NOT NULL DEFAULT 0"},
+		{"jev_calibration_aggregates", "low_false_positives", "INTEGER NOT NULL DEFAULT 0"},
+		{"jev_calibration_aggregates", "low_damaging_false_positives", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		if err := s.ensureColumn(ctx, col.table, col.name, col.def); err != nil {
 			return err
@@ -1343,14 +1354,34 @@ func (s *Store) UpdateRunStep(ctx context.Context, rs RunStep) error {
 		finished = stamp(*rs.FinishedAt)
 	}
 	ensureRunStepJevIDs(&rs)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	clear := learningClearTime(ctx, tx)
+	afterBarrier := func(at time.Time) bool {
+		if clear.IsZero() {
+			return true
+		}
+		return !at.IsZero() && at.After(clear)
+	}
 	decision := ""
 	if len(rs.JevDecisions) > 0 {
-		raw, err := json.Marshal(rs.JevDecisions)
-		if err != nil {
-			return err
+		kept := make([]JevDecision, 0, len(rs.JevDecisions))
+		for _, d := range rs.JevDecisions {
+			if afterBarrier(d.CreatedAt) {
+				kept = append(kept, d)
+			}
 		}
-		decision = string(raw)
-	} else if rs.JevDecision != nil {
+		if len(kept) > 0 {
+			raw, err := json.Marshal(kept)
+			if err != nil {
+				return err
+			}
+			decision = string(raw)
+		}
+	} else if rs.JevDecision != nil && afterBarrier(rs.JevDecision.CreatedAt) {
 		raw, err := json.Marshal(rs.JevDecision)
 		if err != nil {
 			return err
@@ -1358,7 +1389,7 @@ func (s *Store) UpdateRunStep(ctx context.Context, rs RunStep) error {
 		decision = string(raw)
 	}
 	routing := ""
-	if rs.JevRouting != nil {
+	if rs.JevRouting != nil && afterBarrier(rs.JevRouting.CreatedAt) {
 		raw, err := json.Marshal(rs.JevRouting)
 		if err != nil {
 			return err
@@ -1367,24 +1398,18 @@ func (s *Store) UpdateRunStep(ctx context.Context, rs RunStep) error {
 	}
 	permissions := "[]"
 	if len(rs.JevPermissions) > 0 {
-		raw, err := json.Marshal(rs.JevPermissions)
-		if err != nil {
-			return err
+		kept := make([]JevPermissionDecision, 0, len(rs.JevPermissions))
+		for _, p := range rs.JevPermissions {
+			if afterBarrier(p.CreatedAt) {
+				kept = append(kept, p)
+			}
 		}
-		permissions = string(raw)
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	// A run that started before the last Vaciar aprendizaje is stale: its
-	// in-memory decisions must never be re-embedded after the wipe.
-	if clear := learningClearTime(ctx, tx); !clear.IsZero() {
-		var runStarted sql.NullString
-		if err := tx.QueryRowContext(ctx, `SELECT r.started_at FROM run_steps rs JOIN runs r ON r.id=rs.run_id WHERE rs.id=?`, rs.ID).Scan(&runStarted); err == nil &&
-			staleForLearningClear(clear, parseStamp(strings.TrimSpace(runStarted.String))) {
-			decision, routing, permissions = "", "", "[]"
+		if len(kept) > 0 {
+			raw, err := json.Marshal(kept)
+			if err != nil {
+				return err
+			}
+			permissions = string(raw)
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE run_steps SET status=?,session_id=?,output=?,error=?,model_used=?,input_tokens=?,output_tokens=?,cache_read_tokens=?,cache_write_tokens=?,reasoning_tokens=?,cost_usd=?,prior_input_tokens=?,prior_output_tokens=?,prior_cache_read_tokens=?,prior_cache_write_tokens=?,prior_reasoning_tokens=?,prior_cost_usd=?,prior_session_ids=?,attempt=?,human_wait_ms=?,permission_wait_ms=?,started_at=?,finished_at=?,jev_decision=?,jev_routing=?,jev_permissions=? WHERE id=?`,

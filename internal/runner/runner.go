@@ -409,7 +409,11 @@ outer:
 					_, gateWaitMS, gateErr := r.gateStep(ctx, plan, &run, rs, "jev_human")
 					dec.WaitMS = gateWaitMS
 					if gateErr != nil {
-						dec.HumanDecision = "rejected"
+						if errors.Is(gateErr, errRunCanceled) {
+							dec.HumanDecision = "canceled"
+						} else {
+							dec.HumanDecision = "rejected"
+						}
 						if errors.Is(gateErr, errStepRejected) {
 							r.failStep(rs, errStepRejected)
 							failure = rs.Title + ": rechazado"
@@ -750,14 +754,18 @@ func (r *Runner) gateStep(ctx context.Context, plan planner.Plan, run *planner.R
 	} else if canceled {
 		decision = "canceled"
 	}
-	if r.store.TelemetryEnabled(ctx) {
+	auditCtx := ctx
+	if canceled {
+		auditCtx = context.Background()
+	}
+	if r.store.TelemetryEnabled(auditCtx) {
 		rs.HumanWaitMS += waitMS
 		nowTime := time.Now().UTC()
-		_ = r.store.RecordTelemetryEvent(ctx, planner.TelemetryEvent{
+		_ = r.store.RecordTelemetryEvent(auditCtx, planner.TelemetryEvent{
 			ProjectID: plan.ProjectID, RunID: run.ID, StepID: rs.ID, Kind: kind,
 			Actor: "human", Decision: decision, WaitMS: waitMS, CreatedAt: nowTime, ResolvedAt: &nowTime,
 		})
-		_ = r.store.UpdateRunStep(ctx, *rs)
+		_ = r.store.UpdateRunStep(auditCtx, *rs)
 	}
 	if canceled {
 		return false, waitMS, errRunCanceled
@@ -1087,7 +1095,7 @@ func (r *Runner) routeStep(ctx context.Context, plan planner.Plan, rs *planner.R
 	return current
 }
 
-func (r *Runner) appendPermissionDecision(ctx context.Context, projectID, runID string, rs *planner.RunStep, record planner.JevPermissionDecision) {
+func (r *Runner) appendPermissionDecision(ctx context.Context, projectID, runID string, rs *planner.RunStep, record planner.JevPermissionDecision) error {
 	if record.ID == "" {
 		record.ID = uuid.NewString()
 	}
@@ -1113,25 +1121,42 @@ func (r *Runner) appendPermissionDecision(ctx context.Context, projectID, runID 
 		record.Damaging = false
 		record.WaitMS, record.ResolvedAt = 0, nil
 	}
+	// Security audit first: if persistence fails (barrier or DB error), do not
+	// mutate the embedded step or let a caller auto-approve.
+	if err := r.store.SaveSecurityPermissionAudit(ctx, record, runID, rs.ID, projectID); err != nil {
+		r.logger.Warn("run.jev_permission_security", "step", rs.ID, "err", err)
+		return err
+	}
+	next := *rs
+	next.JevPermissions = append([]planner.JevPermissionDecision(nil), rs.JevPermissions...)
 	idx := -1
-	for i := range rs.JevPermissions {
-		if (record.ID != "" && rs.JevPermissions[i].ID == record.ID) ||
-			(record.RequestID != "" && rs.JevPermissions[i].RequestID == record.RequestID) {
+	for i := range next.JevPermissions {
+		if (record.ID != "" && next.JevPermissions[i].ID == record.ID) ||
+			(record.RequestID != "" && next.JevPermissions[i].RequestID == record.RequestID) {
 			idx = i
 			break
 		}
 	}
 	if idx >= 0 {
-		rs.JevPermissions[idx] = record
+		next.JevPermissions[idx] = record
 	} else {
-		rs.JevPermissions = append(rs.JevPermissions, record)
+		next.JevPermissions = append(next.JevPermissions, record)
 	}
-	if err := r.store.UpdateRunStep(ctx, *rs); err != nil {
+	if err := r.store.UpdateRunStep(ctx, next); err != nil {
 		r.logger.Warn("run.jev_permission_save", "step", rs.ID, "err", err)
+		// Roll back the security audit so a failed persistence never leaves a
+		// ghost auto-approval. If the learning barrier raced us, the wipe has
+		// already removed the security row.
+		rollback := record
+		rollback.AutoApproved = false
+		rollback.SkippedReason = "no se pudo persistir el permiso en el paso"
+		rollbackCtx, rollbackCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = r.store.SaveSecurityPermissionAudit(rollbackCtx, rollback, runID, rs.ID, projectID)
+		rollbackCancel()
+		return err
 	}
-	if err := r.store.SaveSecurityPermissionAudit(ctx, record, runID, rs.ID, projectID); err != nil {
-		r.logger.Warn("run.jev_permission_security", "step", rs.ID, "err", err)
-	}
+	*rs = next
+	return nil
 }
 
 // autoApprovePermission implements the E4 permission pre-classification.
@@ -1245,10 +1270,25 @@ func (r *Runner) autoApprovePermission(ctx context.Context, projectRoot, runID s
 		r.appendPermissionDecision(ctx, projectID, runID, rs, record)
 		return false
 	}
-	// Persist the audit before replying to opencode: a crash after the reply
-	// must never leave an auto-approval without a record.
+	// Claim exactly one reply before persisting the approval audit. If another
+	// caller (human or auto) already claimed/answered, never reply twice.
+	claimed, claimErr := r.store.ClaimPermissionReply(ctx, item.SessionID, item.ID, "runner")
+	if claimErr != nil {
+		r.logger.Warn("run.jev_permission_claim", "run", runID, "step", rs.ID, "err", claimErr)
+		return false
+	}
+	if !claimed {
+		r.logger.Info("run.jev_permission_already_claimed", "run", runID, "step", rs.ID, "request", item.ID)
+		return false
+	}
+	// Persist the audit before replying to opencode: a crash or persistence
+	// failure after the reply must never leave an auto-approval without a record.
 	record.AutoApproved = true
-	r.appendPermissionDecision(ctx, projectID, runID, rs, record)
+	if err := r.appendPermissionDecision(ctx, projectID, runID, rs, record); err != nil {
+		_ = r.store.ReleasePermissionReply(context.Background(), item.SessionID, item.ID)
+		r.logger.Warn("run.jev_permission_auto_rejected", "run", runID, "step", rs.ID, "err", err)
+		return false
+	}
 	replyCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	err = replier.ReplyPermission(replyCtx, item.SessionID, item.ID, "once", "")
 	cancel()
@@ -1257,7 +1297,10 @@ func (r *Runner) autoApprovePermission(ctx context.Context, projectRoot, runID s
 		record.SkippedReason = "no se pudo responder a opencode: " + err.Error()
 		record.Fallback = true
 		record.FallbackReason = err.Error()
-		r.appendPermissionDecision(ctx, projectID, runID, rs, record)
+		rollbackCtx, rollbackCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = r.appendPermissionDecision(rollbackCtx, projectID, runID, rs, record)
+		rollbackCancel()
+		_ = r.store.ReleasePermissionReply(context.Background(), item.SessionID, item.ID)
 		return false
 	}
 	r.logger.Info("jev.permission_auto_approved", "run", runID, "step", rs.ID, "action", item.Action, "probability", decision.Probability)

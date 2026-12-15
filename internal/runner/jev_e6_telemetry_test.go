@@ -465,7 +465,7 @@ func (f *releasableWaitOC) Wait(ctx context.Context, _ string) error {
 	}
 }
 
-func TestRunnerInFlightClearLearningDoesNotResurrectDecisions(t *testing.T) {
+func TestRunnerInFlightClearLearningLearnsNewDecisionFull(t *testing.T) {
 	ctx, store, run := e3Fixture(t, planner.JevModeOn, "", []planner.Step{{Title: "Uno", Prompt: "uno"}})
 	judge := &scriptedJudge{decisions: []jev.Decision{e3Decision(jev.StepActionContinue, 0.95)}}
 	oc := &releasableWaitOC{scriptedOC: &scriptedOC{}, started: make(chan struct{}), release: make(chan struct{})}
@@ -482,16 +482,151 @@ func TestRunnerInFlightClearLearningDoesNotResurrectDecisions(t *testing.T) {
 	}
 	close(oc.release)
 	got := waitRunStatus(t, ctx, store, run.ID, planner.RunCompleted)
-	if len(got.Steps[0].JevDecisions) != 0 || got.Steps[0].JevDecision != nil {
-		t.Fatalf("run en curso re-embebió decisiones tras vaciar: %+v", got.Steps[0])
+	if len(got.Steps[0].JevDecisions) != 1 || got.Steps[0].JevDecision == nil {
+		t.Fatalf("decisión nueva post-vaciado debía persistir una vez: %+v", got.Steps[0])
 	}
 	plan, _ := store.GetPlan(ctx, run.PlanID)
 	rows, _ := store.ListLearningDecisions(ctx, plan.ProjectID)
 	data, _ := store.GetCalibrationData(ctx, plan.ProjectID)
-	if len(rows) != 0 || len(data.Aggregates) != 0 || len(data.Fallbacks) != 0 || data.Baseline != nil {
-		t.Fatalf("run en curso resucitó aprendizaje: rows=%+v data=%+v", rows, data)
+	foundFull := false
+	for _, row := range rows {
+		if row.Type == "step" && row.RunID == run.ID && row.StepID == got.Steps[0].ID && row.PlanID != "" && row.StepInputTokens == 12 && row.StepCacheReadTokens == 5 {
+			foundFull = true
+		}
+	}
+	if !foundFull {
+		t.Fatalf("decisión nueva post-vaciado aprendió degradada: rows=%+v", rows)
+	}
+	if len(data.Aggregates) == 0 || data.Baseline != nil {
+		t.Fatalf("aprendizaje nuevo/baseline tras vaciado = aggregates=%+v baseline=%+v", data.Aggregates, data.Baseline)
 	}
 	if attempts, _ := store.StepAttempts(ctx, run.ID); len(attempts) == 0 {
 		t.Fatal("el intento del run post-vaciado debe seguir en registros simples")
+	}
+}
+
+type blockingPermJudge struct {
+	*scriptedJudge
+	decision jev.PermissionDecision
+	entered  chan struct{}
+	release  chan struct{}
+	once     sync.Once
+}
+
+func (j *blockingPermJudge) JudgePermission(context.Context, jev.PermissionInput) (jev.PermissionDecision, error) {
+	j.once.Do(func() { close(j.entered) })
+	<-j.release
+	return j.decision, nil
+}
+
+func TestRunnerAutoApprovalFailsClosedWhenLearningBarrierRejectsAudit(t *testing.T) {
+	ctx, store, run := e3Fixture(t, planner.JevModeOn, "", []planner.Step{{Title: "Uno", Prompt: "uno"}})
+	plan, _ := store.GetPlan(ctx, run.PlanID)
+	judge := &blockingPermJudge{
+		scriptedJudge: &scriptedJudge{},
+		decision:      permissionDecision(jev.PermissionRiskLow, 0.96),
+		entered:       make(chan struct{}),
+		release:       make(chan struct{}),
+	}
+	oc := &permissionOC{scriptedOC: &scriptedOC{}}
+	r := New(store, oc, "", time.Minute, nil)
+	r.SetJev(judge)
+	rs := run.Steps[0]
+	item := opencode.PermissionRequest{ID: "perm-clear-during-judge", SessionID: "ses_1", Action: "bash", Resources: []string{"go test ./..."}}
+	result := make(chan bool, 1)
+	go func() { result <- r.autoApprovePermission(ctx, plan.ProjectID, run.ID, &rs, item) }()
+	select {
+	case <-judge.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("el juicio no empezó")
+	}
+	if err := store.ClearLearning(ctx); err != nil {
+		t.Fatal(err)
+	}
+	close(judge.release)
+	approved := <-result
+	if approved {
+		t.Fatal("no debe auto-aprobar si la auditoría no se pudo persistir")
+	}
+	if oc.replyCount() != 0 {
+		t.Fatalf("respondió opencode sin auditoría: %d", oc.replyCount())
+	}
+	sec, _ := store.SecurityPermissionAudits(ctx, plan.ProjectID)
+	if len(sec) != 0 {
+		t.Fatalf("auditoría no debía persistir tras barrera: %+v", sec)
+	}
+	if got, _ := store.GetRun(ctx, run.ID); len(got.Steps[0].JevPermissions) != 0 {
+		t.Fatalf("quedó aprobación fantasma embebida: %+v", got.Steps[0].JevPermissions)
+	}
+}
+
+func TestRunnerAutoApprovalClaimPreventsDoubleReply(t *testing.T) {
+	ctx, store, run := e3Fixture(t, planner.JevModeOn, "", []planner.Step{{Title: "Uno", Prompt: "uno"}})
+	plan, _ := store.GetPlan(ctx, run.PlanID)
+	judge := &featureJudge{scriptedJudge: &scriptedJudge{}, permDecision: permissionDecision(jev.PermissionRiskLow, 0.96)}
+	oc := &permissionOC{scriptedOC: &scriptedOC{}}
+	r := New(store, oc, "", time.Minute, nil)
+	r.SetJev(judge)
+	rs := run.Steps[0]
+	item := opencode.PermissionRequest{ID: "perm-claim-once", SessionID: "ses_1", Action: "bash", Resources: []string{"go test ./..."}}
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		step := rs
+		go func() {
+			defer wg.Done()
+			r.autoApprovePermission(ctx, plan.ProjectID, run.ID, &step, item)
+		}()
+	}
+	wg.Wait()
+	if oc.replyCount() != 1 {
+		t.Fatalf("doble respuesta sin claim: replies=%d", oc.replyCount())
+	}
+	sec, _ := store.SecurityPermissionAudits(ctx, plan.ProjectID)
+	approved := 0
+	for _, rec := range sec {
+		if rec.AutoApproved {
+			approved++
+		}
+	}
+	if approved != 1 {
+		t.Fatalf("auditorías auto-aprobadas = %d: %+v", approved, sec)
+	}
+}
+
+func TestRunnerHumanGateCancelRecordsEventAndNotRejection(t *testing.T) {
+	ctx, store, run := e3Fixture(t, planner.JevModeOn, "", []planner.Step{{Title: "Uno", Prompt: "uno"}})
+	judge := &scriptedJudge{decisions: []jev.Decision{e3Decision(jev.StepActionHuman, 0.95)}}
+	r := New(store, &scriptedOC{}, "", time.Minute, nil)
+	r.SetJev(judge)
+	notified := make(chan struct{}, 1)
+	r.SetNotifier(func(context.Context, string, string, string, string) { notified <- struct{}{} })
+	r.Start(ctx, run.ID)
+	select {
+	case <-notified:
+	case <-time.After(3 * time.Second):
+		t.Fatal("no se notificó el pedido humano")
+	}
+	r.Cancel(run.ID)
+	got := waitRunStatus(t, ctx, store, run.ID, planner.RunCanceled)
+	if got.Steps[0].JevDecision == nil || got.Steps[0].JevDecision.HumanDecision == "rejected" {
+		t.Fatalf("cancelación marcada como rechazo humano: %+v", got.Steps[0].JevDecision)
+	}
+	plan, _ := store.GetPlan(ctx, run.PlanID)
+	events, err := store.TelemetryEvents(ctx, plan.ProjectID, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundCanceled := false
+	for _, ev := range events {
+		if ev.Kind == "jev_human" && ev.Decision == "rejected" {
+			t.Fatalf("evento de gate cancelado marcado rechazado: %+v", ev)
+		}
+		if ev.Kind == "jev_human" && ev.Decision == "canceled" {
+			foundCanceled = true
+		}
+	}
+	if !foundCanceled {
+		t.Fatalf("cancelación en gate perdió evento: %+v", events)
 	}
 }

@@ -60,6 +60,8 @@ type CalibrationBucket struct {
 	LowTotal                int     `json:"low_total,omitempty"`
 	LowLabeled              int     `json:"low_labeled,omitempty"`
 	LowNearThresholdLabeled int     `json:"low_near_threshold_labeled,omitempty"`
+	LowFalsePositives       int     `json:"low_false_positives,omitempty"`
+	LowDamagingFP           int     `json:"low_damaging_false_positives,omitempty"`
 	CostUSD                 float64 `json:"cost_usd"`
 	AvgLatencyMS            float64 `json:"avg_latency_ms"`
 	LatencySamples          int     `json:"latency_samples,omitempty"`
@@ -88,6 +90,8 @@ type CalibrationType struct {
 	LowTotal                int                 `json:"low_total,omitempty"`
 	LowLabeled              int                 `json:"low_labeled,omitempty"`
 	LowNearThresholdLabeled int                 `json:"low_near_threshold_labeled,omitempty"`
+	LowFalsePositives       int                 `json:"low_false_positives,omitempty"`
+	LowDamagingFP           int                 `json:"low_damaging_false_positives,omitempty"`
 	Buckets                 []CalibrationBucket `json:"buckets"`
 }
 
