@@ -96,6 +96,7 @@ func main() {
 	presenceTracker := presence.New()
 	mcpStore := mcpconfig.NewGlobal()
 	jevSvc := jev.NewService(store, secVault, jev.Options{Logger: logger})
+	run.SetJev(jevSvc)
 	// Una sola comprobación cacheada al arrancar; sin key no llama a nadie.
 	go jevSvc.Startup(ctx)
 	assistantSvc := assistant.New(store, oc.Client(), run, logger)

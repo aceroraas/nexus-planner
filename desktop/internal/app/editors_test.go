@@ -27,11 +27,13 @@ func editorNexusd(t *testing.T, recorded *[]recordedRequest) *httptest.Server {
 	var mu sync.Mutex
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
+		var requestBody map[string]any
+		if len(raw) > 0 {
+			_ = json.Unmarshal(raw, &requestBody)
+		}
 		if r.Method != http.MethodGet {
-			var body map[string]any
-			_ = json.Unmarshal(raw, &body)
 			mu.Lock()
-			*recorded = append(*recorded, recordedRequest{r.Method, r.URL.Path, body})
+			*recorded = append(*recorded, recordedRequest{r.Method, r.URL.Path, requestBody})
 			mu.Unlock()
 		}
 		switch r.Method + " " + r.URL.Path {
@@ -109,7 +111,13 @@ func editorNexusd(t *testing.T, recorded *[]recordedRequest) *httptest.Server {
 		case "PATCH /api/plans/pl1":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id": "pl1", "project_id": "p1", "name": "Carril desktop", "enabled": true,
-				"steps": []map[string]any{{"id": "s1", "position": 0, "title": "Inicio"}},
+				"jev_mode": "shadow",
+				"steps":    []map[string]any{{"id": "s1", "position": 0, "title": "Inicio", "jev_mode": "on"}},
+			})
+		case "PATCH /api/projects/p1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "p1", "name": "Nexus Planner", "path": "/home/raas/nexus-planner",
+				"jev_mode": requestBody["jev_mode"],
 			})
 		default:
 			http.NotFound(w, r)
@@ -122,7 +130,7 @@ func openProjectInTester(t *testing.T, server *httptest.Server) (*App, *ui.Teste
 	a := New(nexusapi.New(server.URL, "nexus", ""))
 	// Tall window: the whole editor form is reachable for clicks, as it is
 	// by scrolling in the real window.
-	tt := ui.NewTester(a.View, 1400, 2800)
+	tt := ui.NewTester(a.View, 1400, 3400)
 	waitText(t, tt, "Nexus Planner")
 	if err := tt.Click("Abrir proyecto"); err != nil {
 		t.Fatalf("click abrir proyecto: %v", err)
@@ -292,6 +300,8 @@ func TestPlanEditorEditStepsFlow(t *testing.T) {
 	waitText(t, tt, "Editar plan")
 	waitText(t, tt, "Paso 1")
 	waitText(t, tt, "Paso 2")
+	waitText(t, tt, "Decisiones con Jev del plan")
+	waitText(t, tt, "Decisiones con Jev del paso")
 	// Inheritance is visible on steps without their own model/effort.
 	waitText(t, tt, "Heredar del plan (opencode/modelo-fuerte)")
 	waitText(t, tt, "Heredar del plan (high)")
@@ -319,6 +329,8 @@ func TestPlanEditorEditStepsFlow(t *testing.T) {
 	// Approval checkbox of the (now second) step: labels repeat, so set the
 	// signal the checkbox binds and verify it round-trips in the payload.
 	draft.steps[1].approval.Set(true)
+	draft.jevMode.Set("shadow")
+	draft.steps[0].jevMode.Set("on")
 
 	if err := tt.Click("Guardar plan"); err != nil {
 		t.Fatal(err)
@@ -328,7 +340,7 @@ func TestPlanEditorEditStepsFlow(t *testing.T) {
 	if !ok {
 		t.Fatalf("no llegó PATCH /api/plans/pl1: %+v", recorded)
 	}
-	if body["model"] != "opencode/modelo-fuerte" || body["effort"] != "high" || body["enabled"] != true {
+	if body["model"] != "opencode/modelo-fuerte" || body["effort"] != "high" || body["enabled"] != true || body["jev_mode"] != "shadow" {
 		t.Fatalf("PATCH plan body = %v", body)
 	}
 	steps, ok := body["steps"].([]any)
@@ -343,7 +355,7 @@ func TestPlanEditorEditStepsFlow(t *testing.T) {
 		t.Fatalf("títulos = %v", titles)
 	}
 	first := steps[0].(map[string]any)
-	if first["id"] != "s1" || first["approval"] != true {
+	if first["id"] != "s1" || first["approval"] != true || first["jev_mode"] != "on" {
 		t.Fatalf("primer paso = %v", first)
 	}
 	if skills := first["skills"].([]any); len(skills) != 1 || skills[0] != "go-review" {

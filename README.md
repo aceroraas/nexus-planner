@@ -309,9 +309,18 @@ En **Decisiones con Jev** (barra lateral):
   comportamiento sin Jev.
 - La detección se cachea: se prueba al guardar la key y al arrancar el daemon;
   no en cada run.
-- Umbral de decisión: **0.90**. Esta entrega cubre detección y configuración;
-  el modo sombra por proyecto y la actuación sobre runs llegan en las entregas
-  siguientes.
+- **Modo por capas**: proyecto (`off` / `shadow` / `on`), plan y paso heredan y
+  pueden sobrescribir con el mismo patrón que modelo/effort. El primer modo
+  activado es `shadow`.
+- **Modo sombra**: al terminar cada paso (completado o fallido), Jev juzga si
+  cumplió el objetivo y elige entre continuar, reintentar, escalar a modelo
+  fuerte o pedir humano. El juicio queda auditado en el run con pregunta,
+  opciones, probabilidad, umbral **0.90** (`probabilities[choice]`), acción que
+  habría tomado, modelo usado, latencia y costo del juicio; no cambia el
+  resultado del run. Si Jev falla o no responde (timeout 2 s, sin reintentos),
+  se registra el fallback y el run sigue normal; sin key no se registra nada.
+- **Actuación sobre el run** (`on`): llega en la entrega siguiente; por ahora
+  guarda y audita el juicio sin aplicarlo igual que sombra.
 
 ## Seguridad
 

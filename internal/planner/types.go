@@ -10,6 +10,14 @@ const (
 	TaskModeDirect = "direct"
 )
 
+// Jev Ready modes. Empty on plan/step means inherit from the parent layer;
+// the project layer always stores one of off/shadow/on.
+const (
+	JevModeOff    = "off"
+	JevModeShadow = "shadow"
+	JevModeOn     = "on"
+)
+
 // MaxProjectDescription is the compact brief budget for a project. The runner
 // sends this text with every step, so it must stay short enough to be useful
 // without repeating a full repository survey on every step.
@@ -49,6 +57,7 @@ type Project struct {
 	Name        string    `json:"name"`
 	Path        string    `json:"path"`
 	Description string    `json:"description"`
+	JevMode     string    `json:"jev_mode"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }
@@ -86,6 +95,7 @@ type Plan struct {
 	Hidden      bool      `json:"-"`
 	Model       string    `json:"model"`
 	Effort      string    `json:"effort"`
+	JevMode     string    `json:"jev_mode,omitempty"`
 	Steps       []Step    `json:"steps"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
@@ -106,6 +116,7 @@ type Step struct {
 	Directory string   `json:"directory"`
 	Model     string   `json:"model"`
 	Effort    string   `json:"effort"`
+	JevMode   string   `json:"jev_mode,omitempty"`
 	Skills    []string `json:"skills"`
 	Secrets   []string `json:"secrets"`
 	Approval  bool     `json:"approval"`
@@ -125,33 +136,60 @@ type Run struct {
 }
 
 type RunStep struct {
-	ID                string     `json:"id"`
-	RunID             string     `json:"run_id"`
-	StepID            string     `json:"step_id"`
-	Position          int        `json:"position"`
-	Stage             string     `json:"stage"`
-	Title             string     `json:"title"`
-	Prompt            string     `json:"prompt"`
-	Directory         string     `json:"directory"`
-	Model             string     `json:"model"`
-	Effort            string     `json:"effort"`
-	Skills            []string   `json:"skills"`
-	Secrets           []string   `json:"secrets"`
-	Approval          bool       `json:"approval"`
-	ModelUsed         string     `json:"model_used,omitempty"`
-	Status            string     `json:"status"`
-	SessionID         string     `json:"session_id,omitempty"`
-	Output            string     `json:"output,omitempty"`
-	Error             string     `json:"error,omitempty"`
-	InputTokens       int        `json:"input_tokens"`
-	OutputTokens      int        `json:"output_tokens"`
-	CostUSD           float64    `json:"cost_usd"`
-	PriorInputTokens  int        `json:"prior_input_tokens,omitempty"`
-	PriorOutputTokens int        `json:"prior_output_tokens,omitempty"`
-	PriorCostUSD      float64    `json:"prior_cost_usd,omitempty"`
-	PriorSessionIDs   []string   `json:"prior_session_ids,omitempty"`
-	StartedAt         *time.Time `json:"started_at,omitempty"`
-	FinishedAt        *time.Time `json:"finished_at,omitempty"`
+	ID                string       `json:"id"`
+	RunID             string       `json:"run_id"`
+	StepID            string       `json:"step_id"`
+	Position          int          `json:"position"`
+	Stage             string       `json:"stage"`
+	Title             string       `json:"title"`
+	Prompt            string       `json:"prompt"`
+	Directory         string       `json:"directory"`
+	Model             string       `json:"model"`
+	Effort            string       `json:"effort"`
+	JevMode           string       `json:"jev_mode,omitempty"`
+	Skills            []string     `json:"skills"`
+	Secrets           []string     `json:"secrets"`
+	Approval          bool         `json:"approval"`
+	ModelUsed         string       `json:"model_used,omitempty"`
+	Status            string       `json:"status"`
+	SessionID         string       `json:"session_id,omitempty"`
+	Output            string       `json:"output,omitempty"`
+	Error             string       `json:"error,omitempty"`
+	InputTokens       int          `json:"input_tokens"`
+	OutputTokens      int          `json:"output_tokens"`
+	CostUSD           float64      `json:"cost_usd"`
+	PriorInputTokens  int          `json:"prior_input_tokens,omitempty"`
+	PriorOutputTokens int          `json:"prior_output_tokens,omitempty"`
+	PriorCostUSD      float64      `json:"prior_cost_usd,omitempty"`
+	PriorSessionIDs   []string     `json:"prior_session_ids,omitempty"`
+	StartedAt         *time.Time   `json:"started_at,omitempty"`
+	FinishedAt        *time.Time   `json:"finished_at,omitempty"`
+	JevDecision       *JevDecision `json:"jev_decision,omitempty"`
+}
+
+// JevDecision is the audited judgment attached to a run step. In shadow mode
+// Applied is false: Jev's proposed action is recorded without changing the
+// run. Fallback decisions record why Jev could not be used.
+type JevDecision struct {
+	Mode           string             `json:"mode,omitempty"`
+	Question       string             `json:"question"`
+	Options        map[string]string  `json:"options,omitempty"`
+	Choice         string             `json:"choice,omitempty"`
+	Probability    float64            `json:"probability,omitempty"`
+	Probabilities  map[string]float64 `json:"probabilities,omitempty"`
+	Threshold      float64            `json:"threshold"`
+	ThresholdMet   bool               `json:"threshold_met"`
+	WouldAction    string             `json:"would_action,omitempty"`
+	Applied        bool               `json:"applied"`
+	Fallback       bool               `json:"fallback"`
+	FallbackReason string             `json:"fallback_reason,omitempty"`
+	Model          string             `json:"model,omitempty"`
+	ModelUsed      string             `json:"model_used,omitempty"`
+	InputTokens    int                `json:"input_tokens,omitempty"`
+	OutputTokens   int                `json:"output_tokens,omitempty"`
+	CostUSD        float64            `json:"cost_usd,omitempty"`
+	LatencyMS      int                `json:"latency_ms,omitempty"`
+	CreatedAt      time.Time          `json:"created_at"`
 }
 
 type Channel struct {

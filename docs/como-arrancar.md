@@ -173,6 +173,14 @@ o **Quitar key** desde la misma pantalla. La detección se cachea y se prueba al
 guardar y al arrancar el daemon, no en cada run. Umbral de decisión por
 defecto: `0.90`.
 
+Cada proyecto elige su modo Jev (`off`, `shadow` u `on`); el plan y los pasos lo
+heredan y pueden sobrescribir con su propio campo. En **sombra**, al terminar
+cada paso Jev juzga si cumplió el objetivo y registra en el run la probabilidad
+de la opción elegida, el umbral, la acción que habría tomado y, si falló el
+proveedor, el motivo del fallback. El run no cambia su resultado. La actuación
+real con `on` queda para la próxima entrega; por ahora registra el juicio sin
+aplicarlo.
+
 ## 4. Servicio persistente con systemd
 
 El instalador de suite ya crea y activa el servicio. Esta sección es para

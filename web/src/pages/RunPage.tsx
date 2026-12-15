@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowLeft,
   ArrowsClockwise,
+  Brain,
   Clock,
   PaperPlaneTilt,
   Sparkle,
@@ -17,12 +18,13 @@ import {
 } from '@phosphor-icons/react'
 import { api } from '../api'
 import { friendlyError, isAbortError, isNotFound } from '../errors'
-import type { AssistantMessage, PermissionRequest, Plan, Run, RunStep, SessionMessage, SessionPart } from '../types'
+import type { AssistantMessage, JevDecision, PermissionRequest, Plan, Run, RunStep, SessionMessage, SessionPart } from '../types'
 import { Track } from '../components/Track'
 import { ErrorBox, Spinner, StatusPill } from '../components/Ui'
 import { ChatMessage, messagesEqual } from '../components/Chat'
 import { runLabel } from './ProjectPage'
 import { stepsLabel } from '../text'
+import { jevActionLabel, jevModeLabel } from '../jev'
 
 export function RunPage() {
   const { id = '' } = useParams()
@@ -584,6 +586,7 @@ function StepDetail({
         </div>
       )}
       {decideError && <div className="error-box" role="alert">{decideError}</div>}
+      {step.jev_decision && <JevDecisionBox decision={step.jev_decision} />}
       <div className="step-cite-row">
         <button className="btn btn-ghost" onClick={onCite}>Citar este paso en el chat</button>
         {canRetry && (step.status === 'failed' || step.status === 'pending') && (
@@ -622,6 +625,62 @@ function StepDetail({
         {step.started_at && <span><Clock size={14} /> {duration(step.started_at, step.finished_at)}</span>}
       </div>
     </section>
+  )
+}
+
+function JevDecisionBox({ decision }: { decision: JevDecision }) {
+  const percent = Math.round((decision.probability ?? 0) * 100)
+  const thresholdPercent = Math.round((decision.threshold ?? 0) * 100)
+  if (decision.fallback) {
+    return (
+      <div className="jev-decision fallback">
+        <div className="jev-decision-head">
+          <Brain size={14} aria-hidden="true" />
+          <strong>Jev no disponible (fallback)</strong>
+          <span className="mini-badge">modo {jevModeLabel(decision.mode)}</span>
+        </div>
+        <p>
+          {decision.fallback_reason || 'No se pudo obtener el juicio de Jev.'} El run siguió el comportamiento actual.
+        </p>
+        <div className="jev-decision-meta">
+          <span>umbral {decision.threshold?.toFixed(2)}</span>
+          {decision.created_at && <span>{formatTime(decision.created_at)}</span>}
+        </div>
+      </div>
+    )
+  }
+  const appliedLabel = decision.applied ? 'aplicada' : 'no aplicada (sombra)'
+  return (
+    <div className="jev-decision">
+      <div className="jev-decision-head">
+        <Brain size={14} aria-hidden="true" />
+        <strong>Decisión de Jev</strong>
+        <span className={`mini-badge ${decision.threshold_met ? 'jev-active' : 'jev-inactive'}`}>
+          probabilidad {percent}% · {decision.threshold_met ? 'supera' : 'debajo del'} umbral {thresholdPercent}%
+        </span>
+        <span className="mini-badge">modo {jevModeLabel(decision.mode)} · {appliedLabel}</span>
+      </div>
+      <p>
+        <strong>{decision.question || '¿Cumplió el objetivo del paso?'}</strong>{' '}
+        — habría elegido <strong>{jevActionLabel(decision.would_action || decision.choice)}</strong>.
+      </p>
+      {decision.probabilities && Object.keys(decision.probabilities).length > 0 && (
+        <div className="jev-decision-probs">
+          {Object.entries(decision.probabilities).map(([key, value]) => (
+            <span key={key} className={key === decision.choice ? 'chosen' : ''}>
+              {jevActionLabel(key)} {Math.round(value * 100)}%
+            </span>
+          ))}
+        </div>
+      )}
+      <div className="jev-decision-meta">
+        {decision.model_used && <span>modelo {decision.model_used}</span>}
+        {decision.latency_ms !== undefined && <span>latencia {decision.latency_ms} ms</span>}
+        {decision.cost_usd !== undefined && <span>costo US$ {decision.cost_usd.toFixed(6)}</span>}
+        {decision.input_tokens !== undefined && <span>{decision.input_tokens} tokens</span>}
+        {decision.created_at && <span>{formatTime(decision.created_at)}</span>}
+      </div>
+    </div>
   )
 }
 
@@ -755,7 +814,8 @@ function sameRun(a: Run, b: Run): boolean {
       step.output_tokens === other.output_tokens &&
       step.cost_usd === other.cost_usd &&
       step.finished_at === other.finished_at &&
-      step.session_id === other.session_id
+      step.session_id === other.session_id &&
+      JSON.stringify(step.jev_decision ?? null) === JSON.stringify(other.jev_decision ?? null)
     )
   })
 }

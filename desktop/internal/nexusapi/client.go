@@ -45,6 +45,7 @@ type Project struct {
 	Name        string    `json:"name"`
 	Path        string    `json:"path"`
 	Description string    `json:"description"`
+	JevMode     string    `json:"jev_mode"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }
@@ -91,6 +92,7 @@ type Step struct {
 	Directory string   `json:"directory"`
 	Model     string   `json:"model"`
 	Effort    string   `json:"effort"`
+	JevMode   string   `json:"jev_mode,omitempty"`
 	Skills    []string `json:"skills"`
 	Secrets   []string `json:"secrets"`
 	Approval  bool     `json:"approval"`
@@ -104,6 +106,7 @@ type Plan struct {
 	Enabled       bool       `json:"enabled"`
 	Model         string     `json:"model"`
 	Effort        string     `json:"effort"`
+	JevMode       string     `json:"jev_mode,omitempty"`
 	Steps         []Step     `json:"steps"`
 	CreatedAt     time.Time  `json:"created_at"`
 	UpdatedAt     time.Time  `json:"updated_at"`
@@ -112,30 +115,54 @@ type Plan struct {
 	LastRunAt     *time.Time `json:"last_run_at,omitempty"`
 }
 
+type JevDecision struct {
+	Mode           string             `json:"mode,omitempty"`
+	Question       string             `json:"question"`
+	Options        map[string]string  `json:"options,omitempty"`
+	Choice         string             `json:"choice,omitempty"`
+	Probability    float64            `json:"probability,omitempty"`
+	Probabilities  map[string]float64 `json:"probabilities,omitempty"`
+	Threshold      float64            `json:"threshold"`
+	ThresholdMet   bool               `json:"threshold_met"`
+	WouldAction    string             `json:"would_action,omitempty"`
+	Applied        bool               `json:"applied"`
+	Fallback       bool               `json:"fallback"`
+	FallbackReason string             `json:"fallback_reason,omitempty"`
+	Model          string             `json:"model,omitempty"`
+	ModelUsed      string             `json:"model_used,omitempty"`
+	InputTokens    int                `json:"input_tokens,omitempty"`
+	OutputTokens   int                `json:"output_tokens,omitempty"`
+	CostUSD        float64            `json:"cost_usd,omitempty"`
+	LatencyMS      int                `json:"latency_ms,omitempty"`
+	CreatedAt      time.Time          `json:"created_at"`
+}
+
 type RunStep struct {
-	ID           string     `json:"id"`
-	RunID        string     `json:"run_id"`
-	StepID       string     `json:"step_id"`
-	Position     int        `json:"position"`
-	Stage        string     `json:"stage"`
-	Title        string     `json:"title"`
-	Prompt       string     `json:"prompt"`
-	Directory    string     `json:"directory"`
-	Model        string     `json:"model"`
-	Effort       string     `json:"effort"`
-	Skills       []string   `json:"skills"`
-	Secrets      []string   `json:"secrets"`
-	Approval     bool       `json:"approval"`
-	ModelUsed    string     `json:"model_used,omitempty"`
-	Status       string     `json:"status"`
-	SessionID    string     `json:"session_id,omitempty"`
-	Output       string     `json:"output,omitempty"`
-	Error        string     `json:"error,omitempty"`
-	InputTokens  int        `json:"input_tokens"`
-	OutputTokens int        `json:"output_tokens"`
-	CostUSD      float64    `json:"cost_usd"`
-	StartedAt    *time.Time `json:"started_at,omitempty"`
-	FinishedAt   *time.Time `json:"finished_at,omitempty"`
+	ID           string       `json:"id"`
+	RunID        string       `json:"run_id"`
+	StepID       string       `json:"step_id"`
+	Position     int          `json:"position"`
+	Stage        string       `json:"stage"`
+	Title        string       `json:"title"`
+	Prompt       string       `json:"prompt"`
+	Directory    string       `json:"directory"`
+	Model        string       `json:"model"`
+	Effort       string       `json:"effort"`
+	JevMode      string       `json:"jev_mode,omitempty"`
+	Skills       []string     `json:"skills"`
+	Secrets      []string     `json:"secrets"`
+	Approval     bool         `json:"approval"`
+	ModelUsed    string       `json:"model_used,omitempty"`
+	Status       string       `json:"status"`
+	SessionID    string       `json:"session_id,omitempty"`
+	Output       string       `json:"output,omitempty"`
+	Error        string       `json:"error,omitempty"`
+	InputTokens  int          `json:"input_tokens"`
+	OutputTokens int          `json:"output_tokens"`
+	CostUSD      float64      `json:"cost_usd"`
+	StartedAt    *time.Time   `json:"started_at,omitempty"`
+	FinishedAt   *time.Time   `json:"finished_at,omitempty"`
+	JevDecision  *JevDecision `json:"jev_decision,omitempty"`
 }
 
 type Run struct {
@@ -267,6 +294,15 @@ func (c *Client) Projects(ctx context.Context) ([]Project, error) {
 func (c *Client) UpdateProject(ctx context.Context, id, name, description string) (Project, error) {
 	var out Project
 	body := map[string]string{"name": name, "description": description}
+	err := c.do(ctx, http.MethodPatch, "/api/projects/"+url.PathEscape(id), body, &out)
+	return out, err
+}
+
+// UpdateProjectJevMode sets the project-level Decisiones con Jev mode
+// (PATCH /api/projects/{id}, jev_mode: off|shadow|on).
+func (c *Client) UpdateProjectJevMode(ctx context.Context, id, mode string) (Project, error) {
+	var out Project
+	body := map[string]string{"jev_mode": strings.TrimSpace(mode)}
 	err := c.do(ctx, http.MethodPatch, "/api/projects/"+url.PathEscape(id), body, &out)
 	return out, err
 }

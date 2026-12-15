@@ -862,11 +862,37 @@ func (s *Server) analyzeProjectPath(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, brief)
 }
 
+func normalizeJevMode(raw string, allowInherit bool) (string, bool) {
+	mode := strings.TrimSpace(raw)
+	if mode == "" {
+		if allowInherit {
+			return "", true
+		}
+		return planner.JevModeOff, true
+	}
+	switch mode {
+	case planner.JevModeOff, planner.JevModeShadow, planner.JevModeOn:
+		return mode, true
+	default:
+		return "", false
+	}
+}
+
+func validateStepJevModes(steps []planner.Step) error {
+	for _, st := range steps {
+		if _, ok := normalizeJevMode(st.JevMode, true); !ok {
+			return fmt.Errorf("el paso %q tiene un modo Jev inválido (%q); usá off, shadow u on", st.Title, st.JevMode)
+		}
+	}
+	return nil
+}
+
 func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Name        string `json:"name"`
 		Path        string `json:"path"`
 		Description string `json:"description"`
+		JevMode     string `json:"jev_mode"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -875,6 +901,11 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 	in.Path = strings.TrimSpace(in.Path)
 	if in.Name == "" || in.Path == "" {
 		writeError(w, http.StatusBadRequest, "name and path are required", "")
+		return
+	}
+	jevMode, ok := normalizeJevMode(in.JevMode, false)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "modo Jev inválido", "usá off, shadow u on")
 		return
 	}
 	if len([]rune(in.Description)) > planner.MaxProjectDescription {
@@ -886,7 +917,7 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid project path", err.Error())
 		return
 	}
-	p, err := s.store.CreateProject(r.Context(), planner.Project{Name: in.Name, Path: path, Description: strings.TrimSpace(in.Description)})
+	p, err := s.store.CreateProject(r.Context(), planner.Project{Name: in.Name, Path: path, Description: strings.TrimSpace(in.Description), JevMode: jevMode})
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -930,9 +961,18 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) {
 		Name        *string `json:"name"`
 		Path        *string `json:"path"`
 		Description *string `json:"description"`
+		JevMode     *string `json:"jev_mode"`
 	}
 	if !decode(w, r, &in) {
 		return
+	}
+	if in.JevMode != nil {
+		mode, ok := normalizeJevMode(*in.JevMode, false)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "modo Jev inválido", "usá off, shadow u on")
+			return
+		}
+		p.JevMode = mode
 	}
 	if in.Name != nil {
 		p.Name = strings.TrimSpace(*in.Name)
@@ -1608,6 +1648,7 @@ type planInput struct {
 	Enabled     *bool          `json:"enabled"`
 	Model       *string        `json:"model"`
 	Effort      *string        `json:"effort"`
+	JevMode     *string        `json:"jev_mode"`
 	Steps       []planner.Step `json:"steps"`
 }
 
@@ -1627,6 +1668,10 @@ func (s *Server) createPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	steps := cleanSteps(in.Steps)
+	if err := validateStepJevModes(steps); err != nil {
+		writeError(w, http.StatusBadRequest, "modo Jev inválido", err.Error())
+		return
+	}
 	if err := validateStepDirs(project.Path, steps); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid step directory", err.Error())
 		return
@@ -1642,9 +1687,18 @@ func (s *Server) createPlan(w http.ResponseWriter, r *http.Request) {
 	if in.Effort != nil {
 		effort = strings.TrimSpace(*in.Effort)
 	}
+	jevMode := ""
+	if in.JevMode != nil {
+		var ok bool
+		jevMode, ok = normalizeJevMode(*in.JevMode, true)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "modo Jev inválido", "usá heredar (vacío), off, shadow u on")
+			return
+		}
+	}
 	p, err := s.store.CreatePlan(r.Context(), planner.Plan{
 		ProjectID: in.ProjectID, Name: in.Name, Description: strings.TrimSpace(in.Description),
-		Enabled: enabled, Model: model, Effort: effort, Steps: steps,
+		Enabled: enabled, Model: model, Effort: effort, JevMode: jevMode, Steps: steps,
 	})
 	if err != nil {
 		s.fail(w, err)
@@ -1681,8 +1735,20 @@ func (s *Server) updatePlan(w http.ResponseWriter, r *http.Request) {
 	if in.Effort != nil {
 		p.Effort = strings.TrimSpace(*in.Effort)
 	}
+	if in.JevMode != nil {
+		mode, ok := normalizeJevMode(*in.JevMode, true)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "modo Jev inválido", "usá heredar (vacío), off, shadow u on")
+			return
+		}
+		p.JevMode = mode
+	}
 	if in.Steps != nil {
 		p.Steps = cleanSteps(in.Steps)
+		if err := validateStepJevModes(p.Steps); err != nil {
+			writeError(w, http.StatusBadRequest, "modo Jev inválido", err.Error())
+			return
+		}
 		if err := validateStepDirs(project.Path, p.Steps); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid step directory", err.Error())
 			return
@@ -1739,6 +1805,9 @@ func cleanSteps(in []planner.Step) []planner.Step {
 		st.Directory = strings.TrimSpace(st.Directory)
 		st.Model = strings.TrimSpace(st.Model)
 		st.Effort = strings.TrimSpace(st.Effort)
+		if mode, ok := normalizeJevMode(st.JevMode, true); ok {
+			st.JevMode = mode
+		}
 		if st.Skills == nil {
 			st.Skills = []string{}
 		}
