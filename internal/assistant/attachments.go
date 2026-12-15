@@ -12,36 +12,75 @@ import (
 	"nexus/internal/planner"
 )
 
-// savePromptAttachments stores the images a client attached to a user
-// message. Prompt file URIs from secrets (file://) are not persisted.
-func (s *Service) savePromptAttachments(ctx context.Context, messageID string, files []opencode.PromptFile) ([]planner.Attachment, error) {
-	out := make([]planner.Attachment, 0, len(files))
+type parsedPromptAttachment struct {
+	Name string
+	MIME string
+	Data []byte
+}
+
+func parsePromptAttachments(files []opencode.PromptFile) ([]parsedPromptAttachment, error) {
 	if len(files) > 6 {
-		return out, errors.New("hasta 6 imágenes por mensaje")
+		return nil, errors.New("hasta 6 imágenes por mensaje")
 	}
+	out := make([]parsedPromptAttachment, 0, len(files))
 	for _, f := range files {
 		if !strings.HasPrefix(f.URI, "data:") {
 			continue
 		}
 		mime, data, err := decodeDataURL(f.URI)
 		if err != nil {
-			return out, err
+			return nil, err
 		}
 		if err := planner.ValidateImageAttachment(f.Name, mime, data); err != nil {
-			return out, err
+			return nil, err
 		}
-		meta, err := s.store.SaveAttachment(ctx, f.Name, mime, data)
+		out = append(out, parsedPromptAttachment{Name: f.Name, MIME: mime, Data: data})
+	}
+	return out, nil
+}
+
+func (s *Service) validatePromptAttachments(files []opencode.PromptFile) error {
+	_, err := parsePromptAttachments(files)
+	return err
+}
+
+// savePromptAttachments stores the images a client attached to a user
+// message. Prompt file URIs from secrets (file://) are not persisted. All
+// attachments are validated before the message is inserted and before writing
+// any file; if saving/linking fails, already written files are cleaned up.
+func (s *Service) savePromptAttachments(ctx context.Context, messageID string, files []opencode.PromptFile) ([]planner.Attachment, error) {
+	parsed, err := parsePromptAttachments(files)
+	if err != nil {
+		return []planner.Attachment{}, err
+	}
+	out := make([]planner.Attachment, 0, len(parsed))
+	for _, p := range parsed {
+		meta, err := s.store.SaveAttachment(ctx, p.Name, p.MIME, p.Data)
 		if err != nil {
-			return out, err
+			if ids := attachmentIDs(out); len(ids) > 0 {
+				_ = s.store.DeleteAttachments(context.Background(), ids)
+			}
+			return []planner.Attachment{}, err
 		}
 		out = append(out, meta)
 	}
 	if len(out) > 0 {
 		if err := s.store.LinkMessageAttachments(ctx, messageID, out); err != nil {
-			return out, err
+			_ = s.store.DeleteAttachments(context.Background(), attachmentIDs(out))
+			return []planner.Attachment{}, err
 		}
 	}
 	return out, nil
+}
+
+func attachmentIDs(attachments []planner.Attachment) []string {
+	ids := make([]string, 0, len(attachments))
+	for _, a := range attachments {
+		if strings.TrimSpace(a.ID) != "" {
+			ids = append(ids, a.ID)
+		}
+	}
+	return ids
 }
 
 func decodeDataURL(uri string) (string, []byte, error) {

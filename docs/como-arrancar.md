@@ -507,17 +507,21 @@ ese mensaje y lo posterior del chat, usa el revert nativo de opencode
 devuelve el texto al composer si está vacío. Nexus guarda el ID del mensaje de
 opencode al enviar el prompt; en chats anteriores al enlace se empareja de
 forma estricta por el texto del prompt. Antes de rebobinar se verifica que el
-boundary sea el último turno de la sesión de opencode y que no haya un turno
-externo activo (`409`). El revert guarda un intento persistente antes del commit
-externo y lo reconcilia ante una respuesta perdida o un reinicio, para que Nexus
-y opencode no queden divergentes. Los adjuntos se validan por MIME, tamaño y
-magic bytes antes de cualquier operación destructiva. Solo se permite el último
-mensaje de la persona (`409` si es anterior), y si el asistente está respondiendo
-ambas operaciones también responden `409` hasta que termine el turno. Los
-formularios interactivos (`question`) se cancelan e interrumpen la sesión; la
-pregunta queda registrada en la respuesta, también al abortar tras fallos
-persistentes, y en un paso de run el paso falla para revisión humana incluso si
-el formulario no tiene texto.
+boundary sea el último turno de la sesión de opencode —también al recuperar un
+intento pendiente— y que no haya un turno externo activo, permisos o
+formularios pendientes (`409`; un 404 de estado activo falla cerrado). El revert
+guarda un intento persistente antes del commit externo y lo reconcilia ante una
+respuesta perdida o un reinicio; un receipt sin link consulta opencode antes de
+repostear y el atajo local-only también verifica si el prompt llegó a aplicarse.
+Los adjuntos se validan por MIME, tamaño y magic bytes antes de insertar el
+mensaje o de cualquier operación destructiva. Solo se permite el último mensaje
+de la persona (`409` si es anterior), y si el asistente está respondiendo ambas
+operaciones también responden `409` hasta que termine el turno. Los formularios
+interactivos (`question`) propios del turno se cancelan e interrumpen la sesión
+—los preexistentes o de sesión hija no se tocan—; la pregunta queda registrada
+también en cancelación/timeout, el formulario vacío falla con marca, y en un
+paso de run el paso falla para revisión humana incluso si el formulario no tiene
+texto y un Forms caído aborta antes del prompt con backoff.
 
 El modelo se elige en **Asistente → Modelo**. Tiene buscador y filtros:
 

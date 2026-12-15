@@ -629,15 +629,13 @@ func (r *Runner) runStepAttempt(ctx context.Context, plan planner.Plan, project 
 		}
 	}
 	prompt := composePrompt(plan, project, *rs, index, total, lastOutput, notes, task)
+	formPoller := &runnerFormPoller{sessionID: session.ID, run: r, ignore: map[string]bool{}}
 	promptCtx, promptCancel := context.WithTimeout(ctx, 2*time.Minute)
-	questions, formErr := r.cancelStepForms(promptCtx, session.ID)
+	_, formErr := formPoller.warmup(promptCtx)
 	promptCancel()
-	if len(questions) > 0 {
+	if formErr != nil {
 		cleanup()
-		return &stepFormError{Questions: questions, Cause: formErr}
-	}
-	if formErr != nil && !formErrorNotFound(formErr) {
-		r.logger.Warn("runner.form_check", "step", rs.ID, "err", formErr)
+		return formErr
 	}
 	promptCtx, promptCancel = context.WithTimeout(ctx, 2*time.Minute)
 	perr := r.oc.Prompt(promptCtx, session.ID, prompt, rs.Skills, files)
@@ -647,7 +645,7 @@ func (r *Runner) runStepAttempt(ctx context.Context, plan planner.Plan, project 
 		return fmt.Errorf("enviar prompt: %w", perr)
 	}
 
-	werr := r.waitStep(ctx, session.ID, project.Path, plan.ProjectID, run.ID, rs)
+	werr := r.waitStepWithPoller(ctx, session.ID, project.Path, plan.ProjectID, run.ID, rs, formPoller)
 	cleanup()
 	if ctx.Err() != nil {
 		r.finishStepCanceled(ctx, rs)
@@ -907,7 +905,7 @@ func (e *stepFormError) Unwrap() error { return e.Cause }
 // because a run step has no UI to answer them. It returns the deterministic
 // question texts and any error so callers fail the step for human review
 // instead of silently completing it.
-func (r *Runner) cancelStepForms(ctx context.Context, sessionID string) ([]string, error) {
+func (r *Runner) cancelStepFormsFiltered(ctx context.Context, sessionID string, ignore map[string]bool) ([]string, error) {
 	forms, ok := r.oc.(formManager)
 	if !ok || strings.TrimSpace(sessionID) == "" {
 		return nil, nil
@@ -921,6 +919,12 @@ func (r *Runner) cancelStepForms(ctx context.Context, sessionID string) ([]strin
 	var questions []string
 	var cancelErr error
 	for _, form := range items {
+		if owner := strings.TrimSpace(form.SessionID); owner != "" && owner != sessionID {
+			continue
+		}
+		if ignore != nil && ignore[form.ID] {
+			continue
+		}
 		q := form.QuestionText()
 		if q == "" {
 			q = "(formulario interactivo sin texto)"
@@ -945,9 +949,14 @@ func (r *Runner) cancelStepForms(ctx context.Context, sessionID string) ([]strin
 	return questions, cancelErr
 }
 
+func (r *Runner) cancelStepForms(ctx context.Context, sessionID string) ([]string, error) {
+	return r.cancelStepFormsFiltered(ctx, sessionID, nil)
+}
+
 type runnerFormPoller struct {
 	sessionID string
 	run       *Runner
+	ignore    map[string]bool
 	failures  int
 	questions []string
 	disabled  bool
@@ -969,11 +978,64 @@ func appendUniqueRunnerQuestions(existing, add []string) []string {
 	return existing
 }
 
+// warmup checks the Forms endpoint before posting the prompt, with backoff,
+// and records pre-existing forms as ignored. Persistent failures fail the step
+// before an invisible prompt can be posted.
+func (p *runnerFormPoller) warmup(ctx context.Context) (time.Duration, error) {
+	if p == nil || p.disabled || p.run == nil {
+		return 0, nil
+	}
+	forms, ok := p.run.oc.(formManager)
+	if !ok {
+		return 0, nil
+	}
+	if p.ignore == nil {
+		p.ignore = map[string]bool{}
+	}
+	for {
+		pollCtx, pollCancel := context.WithTimeout(ctx, 5*time.Second)
+		items, err := forms.Forms(pollCtx, p.sessionID)
+		pollCancel()
+		if err == nil {
+			for _, form := range items {
+				if owner := strings.TrimSpace(form.SessionID); owner == "" || owner == p.sessionID {
+					p.ignore[form.ID] = true
+				}
+			}
+			p.failures = 0
+			return 0, nil
+		}
+		if formErrorNotFound(err) {
+			p.disabled = true
+			return 0, nil
+		}
+		p.failures++
+		if p.failures >= runnerFormMaxFailures {
+			return 0, &stepFormError{Questions: p.questions, Cause: fmt.Errorf("no pude consultar/cancelar formularios de opencode: %w", err)}
+		}
+		delay := runnerFormBaseBackoff
+		for i := 1; i < p.failures; i++ {
+			delay *= 2
+			if delay >= runnerFormMaxBackoff {
+				delay = runnerFormMaxBackoff
+				break
+			}
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return 0, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
 func (p *runnerFormPoller) poll(ctx context.Context) (time.Duration, error) {
 	if p == nil || p.disabled {
 		return 0, nil
 	}
-	qs, err := p.run.cancelStepForms(ctx, p.sessionID)
+	qs, err := p.run.cancelStepFormsFiltered(ctx, p.sessionID, p.ignore)
 	if len(qs) > 0 {
 		p.questions = appendUniqueRunnerQuestions(p.questions, qs)
 	}
@@ -1009,6 +1071,14 @@ func (p *runnerFormPoller) poll(ctx context.Context) (time.Duration, error) {
 }
 
 func (r *Runner) waitStep(ctx context.Context, sessionID, directory, projectID, runID string, rs *planner.RunStep) error {
+	var poller *runnerFormPoller
+	if _, can := r.oc.(formManager); can {
+		poller = &runnerFormPoller{sessionID: sessionID, run: r, ignore: map[string]bool{}}
+	}
+	return r.waitStepWithPoller(ctx, sessionID, directory, projectID, runID, rs, poller)
+}
+
+func (r *Runner) waitStepWithPoller(ctx context.Context, sessionID, directory, projectID, runID string, rs *planner.RunStep, poller *runnerFormPoller) error {
 	lister, canListPermissions := r.oc.(permissionLister)
 	_, canCancelForms := r.oc.(formManager)
 	if !canListPermissions && !canCancelForms {
@@ -1025,7 +1095,10 @@ func (r *Runner) waitStep(ctx context.Context, sessionID, directory, projectID, 
 	var formTimer *time.Timer
 	var formC <-chan time.Time
 	if canCancelForms {
-		formPoller = &runnerFormPoller{sessionID: sessionID, run: r}
+		if poller == nil {
+			poller = &runnerFormPoller{sessionID: sessionID, run: r, ignore: map[string]bool{}}
+		}
+		formPoller = poller
 		delay, err := formPoller.poll(waitCtx)
 		if err != nil {
 			cancel()
@@ -1042,8 +1115,14 @@ func (r *Runner) waitStep(ctx context.Context, sessionID, directory, projectID, 
 	for {
 		select {
 		case err := <-done:
+			if formPoller != nil && len(formPoller.questions) > 0 {
+				return &stepFormError{Questions: formPoller.questions, Cause: err}
+			}
 			return err
 		case <-ctx.Done():
+			if formPoller != nil && len(formPoller.questions) > 0 {
+				return &stepFormError{Questions: formPoller.questions, Cause: ctx.Err()}
+			}
 			return ctx.Err()
 		case <-formC:
 			delay, err := formPoller.poll(waitCtx)

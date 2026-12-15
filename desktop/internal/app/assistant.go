@@ -119,6 +119,7 @@ func (a *App) sendAssistant() {
 	files := append([]nexusapi.Attachment{}, st.assistantFiles...)
 	a.post(func(st *state) {
 		st.busy, st.err, st.notice = true, "", ""
+		st.assistantConfirmMode, st.assistantConfirmID, st.assistantConfirmPreview, st.assistantConfirmDiscard = "", "", "", 0
 		a.assistantDraft.Set("")
 		st.assistantFiles = nil
 	})

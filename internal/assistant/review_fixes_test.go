@@ -123,6 +123,10 @@ func TestUndoRollsBackDbWhenRevertCommitFails(t *testing.T) {
 	var mu sync.Mutex
 	stageCalls, commitCalls, clearCalls := 0, 0, 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
+			_, _ = w.Write([]byte(`{"data":{}}`))
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message/msg_u1":
 			_, _ = w.Write([]byte(`{"data":{"id":"msg_u1","type":"user","text":"prompt"}}`))
@@ -181,6 +185,10 @@ func TestResendRollsBackOnCommitFailureAndValidatesBeforeDestroying(t *testing.T
 	_, _ = store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "assistant", Content: "respuesta"})
 	stageCalls, commitCalls, clearCalls := 0, 0, 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
+			_, _ = w.Write([]byte(`{"data":{}}`))
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message/msg_u1":
 			_, _ = w.Write([]byte(`{"data":{"id":"msg_u1","type":"user","text":"prompt"}}`))
@@ -246,6 +254,10 @@ func TestLegacyAmbiguousRepeatedPromptFailsWithoutDeleting(t *testing.T) {
 	user, _ := store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "user", Content: "repetida"})
 	stageCalls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
+			_, _ = w.Write([]byte(`{"data":{}}`))
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message":
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": []opencode.Message{
@@ -292,6 +304,10 @@ func TestAssistantCancelsFormAndPreservesQuestionDeterministically(t *testing.T)
 	cancelCh := make(chan struct{})
 	deleteCalls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
+			_, _ = w.Write([]byte(`{"data":{}}`))
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1":
 			_, _ = w.Write([]byte(`{"data":{"id":"ses_1"}}`))
@@ -374,6 +390,10 @@ func TestAssistantPersistentFormErrorBacksOffAndFailsFast(t *testing.T) {
 	var mu sync.Mutex
 	formCalls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
+			_, _ = w.Write([]byte(`{"data":{}}`))
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1":
 			_, _ = w.Write([]byte(`{"data":{"id":"ses_1"}}`))
@@ -430,6 +450,10 @@ func TestUndoIsIdempotentAndDoesNotDeleteNewerTurnsOnRetry(t *testing.T) {
 	_, _ = store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "assistant", Content: "respuesta"})
 	commitCalls, clearCalls := 0, 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
+			_, _ = w.Write([]byte(`{"data":{}}`))
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message/msg_u1":
 			_, _ = w.Write([]byte(`{"data":{"id":"msg_u1","type":"user","text":"prompt"}}`))

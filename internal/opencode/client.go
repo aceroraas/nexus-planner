@@ -771,7 +771,10 @@ type Message struct {
 	Cost    float64 `json:"cost"`
 	Tokens  Tokens  `json:"tokens"`
 	Finish  string  `json:"finish"`
-	Error   *struct {
+	Time    struct {
+		Created float64 `json:"created"`
+	} `json:"time"`
+	Error *struct {
 		Type    string `json:"type"`
 		Message string `json:"message"`
 	} `json:"error"`

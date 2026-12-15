@@ -345,8 +345,16 @@ func TestRunnerFormQuestionFailsStepInsteadOfSilentCompletion(t *testing.T) {
 
 type persistentFormErrorOC struct {
 	*scriptedOC
-	mu    sync.Mutex
-	calls int
+	mu          sync.Mutex
+	calls       int
+	promptCalls int
+}
+
+func (f *persistentFormErrorOC) Prompt(ctx context.Context, sessionID, text string, skills []string, files []opencode.PromptFile) error {
+	f.mu.Lock()
+	f.promptCalls++
+	f.mu.Unlock()
+	return f.scriptedOC.Prompt(ctx, sessionID, text, skills, files)
 }
 
 func (f *persistentFormErrorOC) Forms(context.Context, string) ([]opencode.Form, error) {
@@ -386,10 +394,13 @@ func TestRunnerPersistentFormErrorBacksOffAndFails(t *testing.T) {
 		t.Fatalf("error sin detalle de formularios: %q", got.Steps[0].Error)
 	}
 	oc.mu.Lock()
-	calls := oc.calls
+	calls, promptCalls := oc.calls, oc.promptCalls
 	oc.mu.Unlock()
-	if calls != 4 {
-		t.Fatalf("llamadas a Forms esperadas 4 (pre-prompt + 3 con backoff): %d", calls)
+	if calls != 3 {
+		t.Fatalf("llamadas a Forms esperadas 3 con backoff inicial: %d", calls)
+	}
+	if promptCalls != 0 {
+		t.Fatalf("Forms caído no debe postear el prompt: %d", promptCalls)
 	}
 }
 
@@ -419,5 +430,119 @@ func TestWaitStepEmptyFormFailsWithMark(t *testing.T) {
 	defer fake.mu.Unlock()
 	if !fake.cancelled {
 		t.Fatal("formulario vacío no cancelado")
+	}
+}
+
+type foreignFormOC struct {
+	*scriptedOC
+	mu             sync.Mutex
+	form           opencode.Form
+	cancellations  int
+	promptCalls    int
+	preexistingAll bool
+}
+
+func (f *foreignFormOC) Prompt(ctx context.Context, sessionID, text string, skills []string, files []opencode.PromptFile) error {
+	f.mu.Lock()
+	f.promptCalls++
+	f.mu.Unlock()
+	return f.scriptedOC.Prompt(ctx, sessionID, text, skills, files)
+}
+
+func (f *foreignFormOC) Forms(context.Context, string) ([]opencode.Form, error) {
+	return []opencode.Form{f.form}, nil
+}
+
+func (f *foreignFormOC) CancelForm(context.Context, string, string, string) error {
+	f.mu.Lock()
+	f.cancellations++
+	f.mu.Unlock()
+	return nil
+}
+
+func TestRunnerForeignOrPreexistingFormIsNotCanceledOrPasted(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		form   opencode.Form
+		expect int
+	}{
+		{
+			name: "preexisting-own-session",
+			form: opencode.Form{
+				ID: "frm_pre", SessionID: "ses_1", Title: "Questions",
+				Fields: []opencode.FormField{{Key: "q0", Description: "¿Pregunta vieja?"}},
+			},
+		},
+		{
+			name: "child-session",
+			form: opencode.Form{
+				ID: "frm_child", SessionID: "ses_child", Title: "Questions",
+				Fields: []opencode.FormField{{Key: "q0", Description: "¿Pregunta hija?"}},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, store, run := e3Fixture(t, planner.JevModeOff, "", []planner.Step{{Title: "Uno", Prompt: "uno"}})
+			oc := &foreignFormOC{scriptedOC: &scriptedOC{}, form: tc.form, preexistingAll: true}
+			r := New(store, oc, "", time.Minute, nil)
+			r.Start(ctx, run.ID)
+			got := waitRunStatus(t, ctx, store, run.ID, planner.RunCompleted)
+			if got.Steps[0].Status != planner.StepCompleted {
+				t.Fatalf("paso con formulario ajeno debía completar sin marca: %+v", got.Steps[0])
+			}
+			if len(got.Steps[0].JevDecisions) != 0 {
+				t.Fatalf("formulario ajeno agregó decisión: %+v", got.Steps[0])
+			}
+			oc.mu.Lock()
+			cancellations := oc.cancellations
+			oc.mu.Unlock()
+			if cancellations != 0 {
+				t.Fatalf("canceló formulario ajeno/preexistente: %d", cancellations)
+			}
+		})
+	}
+}
+
+type capturedFormTimeoutOC struct {
+	*scriptedOC
+	form opencode.Form
+}
+
+func (f *capturedFormTimeoutOC) Forms(context.Context, string) ([]opencode.Form, error) {
+	return []opencode.Form{f.form}, nil
+}
+
+func (f *capturedFormTimeoutOC) CancelForm(context.Context, string, string, string) error {
+	return fmt.Errorf("cancel endpoint caído")
+}
+
+func (f *capturedFormTimeoutOC) Wait(ctx context.Context, _ string) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestRunnerCapturedFormQuestionSurvivesTimeout(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	defer store.Close()
+	oc := &capturedFormTimeoutOC{
+		scriptedOC: &scriptedOC{},
+		form: opencode.Form{
+			ID: "frm_timeout", SessionID: "ses_1", Title: "Questions",
+			Fields: []opencode.FormField{{Key: "q0", Description: "¿Sigo con el deploy?"}},
+		},
+	}
+	oldBase := runnerFormBaseBackoff
+	runnerFormBaseBackoff = 20 * time.Millisecond
+	defer func() { runnerFormBaseBackoff = oldBase }()
+	r := New(store, oc, "", time.Minute, nil)
+	waitCtx, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
+	defer cancel()
+	err = r.waitStep(waitCtx, "ses_1", t.TempDir(), "p1", "r1", &planner.RunStep{ID: "step1"})
+	if err == nil || !strings.Contains(err.Error(), "¿Sigo con el deploy?") {
+		t.Fatalf("timeout tras capturar pregunta la perdió: %v", err)
 	}
 }

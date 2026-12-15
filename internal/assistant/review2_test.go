@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -30,6 +31,10 @@ func TestAssistantFormAbortPreservesQuestionAndInterruptsSession(t *testing.T) {
 	promptPosted := false
 	interrupts := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
+			_, _ = w.Write([]byte(`{"data":{}}`))
+			return
+		}
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session":
 			_, _ = w.Write([]byte(`{"data":{"id":"ses_1"}}`))
@@ -110,18 +115,17 @@ func TestAssistantPersistentFormErrorBeforePromptDoesNotPost(t *testing.T) {
 	var mu sync.Mutex
 	promptCalls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
+			_, _ = w.Write([]byte(`{"data":{}}`))
+			return
+		}
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session":
 			_, _ = w.Write([]byte(`{"data":{"id":"ses_1"}}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1":
 			_, _ = w.Write([]byte(`{"data":{"id":"ses_1"}}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/form":
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{
-				"id": "frm_1", "sessionID": "ses_1", "title": "Questions",
-				"fields": []map[string]any{{"key": "q0", "title": "Peligro", "description": "¿Borrar prod?"}},
-			}}})
-		case r.Method == http.MethodDelete && r.URL.Path == "/api/session/ses_1/form/frm_1":
-			http.Error(w, "cancel down", http.StatusInternalServerError)
+			http.Error(w, "forms down", http.StatusInternalServerError)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/prompt":
 			mu.Lock()
 			promptCalls++
@@ -137,8 +141,8 @@ func TestAssistantPersistentFormErrorBeforePromptDoesNotPost(t *testing.T) {
 	defer func() { formPollBaseBackoff = oldBase }()
 	svc := New(store, opencode.NewClient(server.URL, ""), nil, nil)
 	_, _, err = svc.ReplyWithFiles(ctx, project.ID, "hola", nil)
-	if err == nil || !strings.Contains(err.Error(), "¿Borrar prod?") {
-		t.Fatalf("error persistente sin pregunta = %v", err)
+	if err == nil || !strings.Contains(err.Error(), "formularios") {
+		t.Fatalf("Forms caído debía abortar antes del prompt = %v", err)
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -162,6 +166,10 @@ func TestUndoRecoversWhenExternalCommitAppliedButResponseLost(t *testing.T) {
 	applied := false
 	stageCalls, commitCalls := 0, 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
+			_, _ = w.Write([]byte(`{"data":{}}`))
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message/msg_u1":
 			mu.Lock()
@@ -236,6 +244,10 @@ func TestResendPendingIntentRecoversAfterCrashBeforeSqliteCommit(t *testing.T) {
 	prompts := 0
 	var messages []opencode.Message
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
+			_, _ = w.Write([]byte(`{"data":{}}`))
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1":
 			_, _ = w.Write([]byte(`{"data":{"id":"ses_1"}}`))
@@ -316,6 +328,10 @@ func TestResendReceiptRecoversAndRerunsTurnAfterCrash(t *testing.T) {
 	prompts := 0
 	var messages []opencode.Message
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
+			_, _ = w.Write([]byte(`{"data":{}}`))
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1":
 			_, _ = w.Write([]byte(`{"data":{"id":"ses_1"}}`))
@@ -395,10 +411,14 @@ func TestResendFailedBeforePromptLeavesReplacementUndoableAndResendable(t *testi
 	_ = store.SetGlobalAssistantOpencodeMessageID(ctx, oldUser.ID, "msg_old")
 	_, _ = store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "assistant", Content: "vieja"})
 	var mu sync.Mutex
-	failForms := true
+	failPrompt := true
 	prompts := 0
 	var messages []opencode.Message
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
+			_, _ = w.Write([]byte(`{"data":{}}`))
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1":
 			_, _ = w.Write([]byte(`{"data":{"id":"ses_1"}}`))
@@ -409,21 +429,12 @@ func TestResendFailedBeforePromptLeavesReplacementUndoableAndResendable(t *testi
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message":
 			mu.Lock()
 			msgs := append([]opencode.Message{}, messages...)
-			fail := failForms
 			mu.Unlock()
 			if r.URL.Query().Get("type") == "user" && len(msgs) == 0 {
 				msgs = []opencode.Message{{ID: "msg_old", Type: "user", Text: "prompt"}}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": msgs})
-			_ = fail
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/form":
-			mu.Lock()
-			fail := failForms
-			mu.Unlock()
-			if fail {
-				http.Error(w, "forms down", http.StatusInternalServerError)
-				return
-			}
 			_, _ = w.Write([]byte(`{"data":[]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/revert/stage":
 			_, _ = w.Write([]byte(`{"data":{"messageID":"msg_old","files":[]}}`))
@@ -434,12 +445,19 @@ func TestResendFailedBeforePromptLeavesReplacementUndoableAndResendable(t *testi
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/prompt":
 			mu.Lock()
-			prompts++
-			messages = []opencode.Message{
-				{ID: "msg_new", Type: "user", Text: "prompt"},
-				{ID: "msg_new_a", Type: "assistant", Content: []opencode.Part{{Type: "text", Text: "respuesta nueva"}}},
+			fail := failPrompt
+			if !fail {
+				prompts++
+				messages = []opencode.Message{
+					{ID: "msg_new", Type: "user", Text: "prompt"},
+					{ID: "msg_new_a", Type: "assistant", Content: []opencode.Part{{Type: "text", Text: "respuesta nueva"}}},
+				}
 			}
 			mu.Unlock()
+			if fail {
+				http.Error(w, "prompt down", http.StatusInternalServerError)
+				return
+			}
 			_, _ = w.Write([]byte(`{"data":{"id":"msg_new"}}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/experimental/session/ses_1/wait":
 			w.WriteHeader(http.StatusNoContent)
@@ -479,7 +497,7 @@ func TestResendFailedBeforePromptLeavesReplacementUndoableAndResendable(t *testi
 	// The failed replacement is still a latest local-only user message and can
 	// be resent (or undone) even though it never got an opencode boundary.
 	mu.Lock()
-	failForms = false
+	failPrompt = false
 	mu.Unlock()
 	newReplacement, job, err := svc.ResendGlobalMessage(ctx, replacement.ID, nil)
 	if err != nil {
@@ -621,6 +639,10 @@ func TestResendReceiptRecoversLinkedTurnWithoutReposting(t *testing.T) {
 	var mu sync.Mutex
 	prompts := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
+			_, _ = w.Write([]byte(`{"data":{}}`))
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1":
 			_, _ = w.Write([]byte(`{"data":{"id":"ses_1"}}`))
@@ -691,6 +713,10 @@ func TestUndoPendingIntentRecoversAfterExternalCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
+			_, _ = w.Write([]byte(`{"data":{}}`))
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/active":
 			_, _ = w.Write([]byte(`{"data":{}}`))
@@ -711,5 +737,534 @@ func TestUndoPendingIntentRecoversAfterExternalCommit(t *testing.T) {
 	}
 	if _, ok, _ := store.GetGlobalAssistantRewind(ctx, user.ID); ok {
 		t.Fatal("intento pendiente debía borrarse al finalizar")
+	}
+}
+
+func TestPendingRewindRecoveryRejectsExternalLaterTurn(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	_ = store.SetGlobalAssistantSession(ctx, "ses_1")
+	user, _ := store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "user", Content: "hola"})
+	_ = store.SetGlobalAssistantOpencodeMessageID(ctx, user.ID, "msg_old")
+	_, _ = store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "assistant", Content: "respuesta"})
+	if err := store.SaveGlobalAssistantRewind(ctx, planner.GlobalAssistantRewind{
+		TargetID: user.ID, Action: "undo", SessionID: "ses_1", BoundaryID: "msg_old",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	stageCalls, commitCalls := 0, 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/active":
+			_, _ = w.Write([]byte(`{"data":{}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []opencode.Message{
+				{ID: "msg_external", Type: "user", Text: "turno externo nuevo"},
+				{ID: "msg_old", Type: "user", Text: "turno viejo"},
+			}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message/msg_old":
+			_, _ = w.Write([]byte(`{"data":{"id":"msg_old","type":"user","text":"turno viejo"}}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/revert/stage"):
+			mu.Lock()
+			stageCalls++
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"data":{"messageID":"msg_old","files":[]}}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/revert/commit"):
+			mu.Lock()
+			commitCalls++
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/session/ses_1/revert":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	svc := New(store, opencode.NewClient(server.URL, ""), nil, nil)
+	if err := svc.UndoGlobalMessagesFrom(ctx, user.ID); !errors.Is(err, ErrRewindBoundary) || !strings.Contains(err.Error(), "último turno") {
+		t.Fatalf("recuperación debía rechazar turno externo posterior: %v", err)
+	}
+	mu.Lock()
+	gotStage, gotCommit := stageCalls, commitCalls
+	mu.Unlock()
+	if gotStage != 0 || gotCommit != 0 {
+		t.Fatalf("revirtió con turno externo posterior: stage=%d commit=%d", gotStage, gotCommit)
+	}
+	msgs, _ := store.ListGlobalAssistantMessages(ctx, 10)
+	if len(msgs) != 2 {
+		t.Fatalf("historial alterado: %+v", msgs)
+	}
+	if _, ok, _ := store.GetGlobalAssistantRewind(ctx, user.ID); ok {
+		t.Fatal("intento pendiente inválido debía limpiarse")
+	}
+}
+
+func TestReceiptResendReconcilesAppliedPromptWithoutReposting(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	_ = store.SetGlobalAssistantSession(ctx, "ses_1")
+	oldUser, _ := store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "user", Content: "hola"})
+	_ = store.SetGlobalAssistantOpencodeMessageID(ctx, oldUser.ID, "msg_old")
+	_, _ = store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "assistant", Content: "vieja"})
+	if _, _, err := store.ReplaceGlobalAssistantFrom(ctx, oldUser.ID, &planner.AssistantMessage{ID: "repl_nolink", Role: "user", Content: "hola"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	prompts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/active":
+			_, _ = w.Write([]byte(`{"data":{}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1":
+			_, _ = w.Write([]byte(`{"data":{"id":"ses_1"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message":
+			if r.URL.Query().Get("type") == "user" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": []opencode.Message{
+					{ID: "msg_applied", Type: "user", Text: "prompt\nMensaje de la persona:\nhola"},
+				}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []opencode.Message{
+				{ID: "msg_applied", Type: "user", Text: "prompt\nMensaje de la persona:\nhola"},
+				{ID: "msg_applied_a", Type: "assistant", Content: []opencode.Part{{Type: "text", Text: "respuesta aplicada"}}},
+			}})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/prompt":
+			mu.Lock()
+			prompts++
+			mu.Unlock()
+			http.Error(w, "no debía repostear", http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	svc := New(store, opencode.NewClient(server.URL, ""), nil, nil)
+	user, job, err := svc.ResendGlobalMessage(ctx, oldUser.ID, nil)
+	if err != nil {
+		t.Fatalf("retry receipt debía reconciliar prompt aplicado: %v", err)
+	}
+	if user.ID != "repl_nolink" || job.Status != "running" {
+		t.Fatalf("user=%+v job=%+v", user, job)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if st := svc.GlobalJobStatus(); st.Status == "completed" && !svc.GlobalJobRunning() {
+			break
+		} else if st.Status == "failed" {
+			t.Fatalf("job recuperado falló: %+v", st)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	gotPrompts := prompts
+	mu.Unlock()
+	if gotPrompts != 0 {
+		t.Fatalf("reposteó prompt ya aplicado: %d", gotPrompts)
+	}
+	got, _ := store.GetGlobalAssistantMessage(ctx, "repl_nolink")
+	if got.OpencodeMessageID != "msg_applied" {
+		t.Fatalf("no se persistió el link reconciliado: %+v", got)
+	}
+	msgs, _ := store.ListGlobalAssistantMessages(ctx, 10)
+	if len(msgs) != 2 || msgs[1].Content != "respuesta aplicada" {
+		t.Fatalf("respuesta reconciliada = %+v", msgs)
+	}
+}
+
+func TestLocalOnlyUndoReconcilesAppliedPromptBeforeShortcut(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	_ = store.SetGlobalAssistantSession(ctx, "ses_1")
+	user, _ := store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "user", Content: "hola"})
+	_ = store.MarkGlobalAssistantLocalOnly(ctx, user.ID)
+	_, _ = store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "assistant", Content: "respuesta"})
+	var mu sync.Mutex
+	staged := ""
+	commits := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/active":
+			_, _ = w.Write([]byte(`{"data":{}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []opencode.Message{
+				{ID: "msg_applied", Type: "user", Text: "prompt\nMensaje de la persona:\nhola"},
+			}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message/msg_applied":
+			_, _ = w.Write([]byte(`{"data":{"id":"msg_applied","type":"user","text":"prompt\nMensaje de la persona:\nhola"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/revert/stage":
+			var body struct {
+				MessageID string `json:"messageID"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			staged = body.MessageID
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"data":{"messageID":"msg_applied","files":[]}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/revert/commit":
+			mu.Lock()
+			commits++
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/session/ses_1/revert":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	svc := New(store, opencode.NewClient(server.URL, ""), nil, nil)
+	if err := svc.UndoGlobalMessagesFrom(ctx, user.ID); err != nil {
+		t.Fatalf("undo local-only reconciliado: %v", err)
+	}
+	mu.Lock()
+	gotStaged, gotCommits := staged, commits
+	mu.Unlock()
+	if gotStaged != "msg_applied" || gotCommits != 1 {
+		t.Fatalf("undo local-only no revirtió el turno externo: stage=%q commits=%d", gotStaged, gotCommits)
+	}
+	msgs, _ := store.ListGlobalAssistantMessages(ctx, 10)
+	if len(msgs) != 0 {
+		t.Fatalf("historial tras undo = %+v", msgs)
+	}
+}
+
+func TestRewindBusyBlocksOnPendingPermissionFormAndActive404(t *testing.T) {
+	cases := []struct {
+		name   string
+		serve  func(w http.ResponseWriter, r *http.Request) bool
+		expect string
+	}{
+		{
+			name: "active 404",
+			serve: func(w http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path == "/api/session/active" {
+					http.NotFound(w, r)
+					return true
+				}
+				return false
+			},
+			expect: "ocupada",
+		},
+		{
+			name: "pending permission",
+			serve: func(w http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path == "/api/session/active" {
+					_, _ = w.Write([]byte(`{"data":{}}`))
+					return true
+				}
+				if r.URL.Path == "/api/permission/request" {
+					_, _ = w.Write([]byte(`{"data":[{"id":"p1","sessionID":"ses_1","action":"bash"}]}`))
+					return true
+				}
+				return false
+			},
+			expect: "permiso pendiente",
+		},
+		{
+			name: "pending form",
+			serve: func(w http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path == "/api/session/active" {
+					_, _ = w.Write([]byte(`{"data":{}}`))
+					return true
+				}
+				if r.URL.Path == "/api/session/ses_1/form" {
+					_, _ = w.Write([]byte(`{"data":[{"id":"f1","sessionID":"ses_1","title":"Q"}]}`))
+					return true
+				}
+				return false
+			},
+			expect: "formulario pendiente",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			_ = store.SetGlobalAssistantSession(ctx, "ses_1")
+			user, _ := store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "user", Content: "hola"})
+			_ = store.SetGlobalAssistantOpencodeMessageID(ctx, user.ID, "msg_u1")
+			_, _ = store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "assistant", Content: "resp"})
+			stageCalls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/revert/stage") {
+					stageCalls++
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+				if tc.serve(w, r) {
+					return
+				}
+				http.NotFound(w, r)
+			}))
+			defer server.Close()
+			svc := New(store, opencode.NewClient(server.URL, ""), nil, nil)
+			err = svc.UndoGlobalMessagesFrom(ctx, user.ID)
+			if !errors.Is(err, ErrRewindBoundary) || !strings.Contains(err.Error(), tc.expect) {
+				t.Fatalf("undo busy = %v, quería %q", err, tc.expect)
+			}
+			if stageCalls != 0 {
+				t.Fatalf("stage con sesión ocupada: %d", stageCalls)
+			}
+			msgs, _ := store.ListGlobalAssistantMessages(ctx, 10)
+			if len(msgs) != 2 {
+				t.Fatalf("historial alterado: %+v", msgs)
+			}
+		})
+	}
+}
+
+func TestInvalidAttachmentDoesNotLeaveOrphanMessageOrFile(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	store, err := planner.Open(filepath.Join(dataDir, "nexus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	project, _ := store.CreateProject(ctx, planner.Project{Name: "Demo", Path: t.TempDir()})
+	valid := base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nvalid"))
+	invalid := base64.StdEncoding.EncodeToString([]byte("no es una imagen"))
+	files := []opencode.PromptFile{
+		{URI: "data:image/png;base64," + valid, Name: "ok.png"},
+		{URI: "data:image/png;base64," + invalid, Name: "mal.png"},
+	}
+	svc := New(store, opencode.NewClient("http://127.0.0.1:1", ""), nil, nil)
+	if _, _, err := svc.StartGlobalReply(ctx, "hola", files, nil); err == nil {
+		t.Fatal("adjunto inválido debía abortar")
+	}
+	globalMsgs, _ := store.ListGlobalAssistantMessages(ctx, 10)
+	if len(globalMsgs) != 0 {
+		t.Fatalf("quedó mensaje global huérfano: %+v", globalMsgs)
+	}
+	if _, _, err := svc.ReplyWithFiles(ctx, project.ID, "hola", files); err == nil {
+		t.Fatal("adjunto inválido debía abortar en ReplyWithFiles")
+	}
+	projectMsgs, _ := store.ListAssistantMessages(ctx, project.ID, 10)
+	if len(projectMsgs) != 0 {
+		t.Fatalf("quedó mensaje de proyecto huérfano: %+v", projectMsgs)
+	}
+	// No attachment file should have been written for either failed call.
+	entries, _ := os.ReadDir(filepath.Join(dataDir, "attachments"))
+	if len(entries) != 0 {
+		t.Fatalf("archivos de adjunto huérfanos: %d", len(entries))
+	}
+}
+
+func TestAssistantFormQuestionPreservedOnContextTimeout(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	project, _ := store.CreateProject(ctx, planner.Project{Name: "Demo", Path: t.TempDir()})
+	var mu sync.Mutex
+	canceled := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/form":
+			mu.Lock()
+			done := canceled
+			mu.Unlock()
+			if done {
+				_, _ = w.Write([]byte(`{"data":[]}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{
+				"id": "frm_1", "sessionID": "ses_1", "title": "Questions",
+				"fields": []map[string]any{{"key": "q0", "title": "Peligro", "description": "¿Borrar prod?"}},
+			}}})
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/session/ses_1/form/frm_1":
+			mu.Lock()
+			canceled = true
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/experimental/session/ses_1/wait":
+			<-r.Context().Done()
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/interrupt":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	oldInterval, oldBase := sessionFormPollInterval, formPollBaseBackoff
+	sessionFormPollInterval = 5 * time.Millisecond
+	formPollBaseBackoff = 5 * time.Millisecond
+	defer func() { sessionFormPollInterval, formPollBaseBackoff = oldInterval, oldBase }()
+	svc := New(store, opencode.NewClient(server.URL, ""), nil, nil)
+	callCtx, cancel := context.WithTimeout(ctx, 60*time.Millisecond)
+	defer cancel()
+	poller := svc.newFormPoller("ses_1")
+	err = svc.waitTurn(callCtx, "ses_1", 5*time.Millisecond, 0, poller, nil)
+	if err == nil || !strings.Contains(err.Error(), "¿Borrar prod?") {
+		t.Fatalf("timeout/contexto perdió la pregunta capturada: %v", err)
+	}
+	mu.Lock()
+	gotCanceled := canceled
+	mu.Unlock()
+	if !gotCanceled {
+		t.Fatal("el formulario debía haberse cancelado antes del timeout")
+	}
+	user, _ := store.AddAssistantMessage(ctx, planner.AssistantMessage{ProjectID: project.ID, Role: "user", Content: "hola"})
+	_, reply, _ := svc.saveAssistantFormFailure(callCtx, project.ID, user, err)
+	if !strings.Contains(reply.Content, "¿Borrar prod?") {
+		t.Fatalf("respuesta de fallo sin pregunta: %+v", reply)
+	}
+	saved, _ := store.ListAssistantMessages(ctx, project.ID, 10)
+	if len(saved) < 2 || !strings.Contains(saved[len(saved)-1].Content, "¿Borrar prod?") {
+		t.Fatalf("la respuesta guardada perdió la pregunta: %+v", saved)
+	}
+}
+
+func TestAssistantEmptyFormFailsAfterSuccessfulCancel(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	project, _ := store.CreateProject(ctx, planner.Project{Name: "Demo", Path: t.TempDir()})
+	var mu sync.Mutex
+	prompted := false
+	canceled := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session":
+			_, _ = w.Write([]byte(`{"data":{"id":"ses_1"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1":
+			_, _ = w.Write([]byte(`{"data":{"id":"ses_1"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/prompt":
+			mu.Lock()
+			prompted = true
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"data":{"id":"msg_user"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/form":
+			mu.Lock()
+			show := prompted
+			mu.Unlock()
+			if show {
+				_, _ = w.Write([]byte(`{"data":[{"id":"frm_empty","sessionID":"ses_1","title":"","fields":[]}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/session/ses_1/form/frm_empty":
+			mu.Lock()
+			canceled = true
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/experimental/session/ses_1/wait":
+			<-r.Context().Done()
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/interrupt":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	oldInterval, oldBase := sessionFormPollInterval, formPollBaseBackoff
+	sessionFormPollInterval = 5 * time.Millisecond
+	formPollBaseBackoff = 5 * time.Millisecond
+	defer func() { sessionFormPollInterval, formPollBaseBackoff = oldInterval, oldBase }()
+	svc := New(store, opencode.NewClient(server.URL, ""), nil, nil)
+	callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	_, _, err = svc.ReplyWithFiles(callCtx, project.ID, "hola", nil)
+	if err == nil || !strings.Contains(err.Error(), "formulario interactivo sin texto") {
+		t.Fatalf("formulario vacío con cancelación OK debía fallar con marca: %v", err)
+	}
+	mu.Lock()
+	gotCanceled := canceled
+	mu.Unlock()
+	if !gotCanceled {
+		t.Fatal("formulario vacío debía cancelarse")
+	}
+	saved, _ := store.ListAssistantMessages(ctx, project.ID, 10)
+	if len(saved) < 2 || !strings.Contains(saved[len(saved)-1].Content, "formulario interactivo sin texto") {
+		t.Fatalf("respuesta sin marca de formulario vacío: %+v", saved)
+	}
+}
+
+func TestAssistantPreexistingAndChildFormsAreNotCanceledOrPasted(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		session  string
+		question string
+	}{
+		{name: "preexisting", session: "ses_1", question: "¿Pregunta vieja?"},
+		{name: "child-session", session: "ses_child", question: "¿Pregunta de hija?"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			project, _ := store.CreateProject(ctx, planner.Project{Name: "Demo", Path: t.TempDir()})
+			_ = store.SetAssistantSession(ctx, project.ID, "ses_1")
+			var mu sync.Mutex
+			cancelCalls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1":
+					_, _ = w.Write([]byte(`{"data":{"id":"ses_1"}}`))
+				case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/form":
+					_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{
+						"id": "frm_foreign", "sessionID": tc.session, "title": "Questions",
+						"fields": []map[string]any{{"key": "q0", "description": tc.question}},
+					}}})
+				case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/session/ses_1/form/"):
+					mu.Lock()
+					cancelCalls++
+					mu.Unlock()
+					w.WriteHeader(http.StatusNoContent)
+				case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/prompt":
+					_, _ = w.Write([]byte(`{"data":{"id":"msg_user"}}`))
+				case r.Method == http.MethodPost && r.URL.Path == "/api/experimental/session/ses_1/wait":
+					w.WriteHeader(http.StatusNoContent)
+				case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message":
+					_, _ = w.Write([]byte(`{"data":[]}`))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			oldInterval := sessionFormPollInterval
+			sessionFormPollInterval = 5 * time.Millisecond
+			defer func() { sessionFormPollInterval = oldInterval }()
+			svc := New(store, opencode.NewClient(server.URL, ""), nil, nil)
+			_, reply, err := svc.ReplyWithFiles(ctx, project.ID, "hola", nil)
+			if err != nil {
+				t.Fatalf("ReplyWithFiles: %v", err)
+			}
+			if strings.Contains(reply.Content, tc.question) {
+				t.Fatalf("pegó pregunta ajena al chat propio: %q", reply.Content)
+			}
+			mu.Lock()
+			gotCancelCalls := cancelCalls
+			mu.Unlock()
+			if gotCancelCalls != 0 {
+				t.Fatalf("canceló formulario ajeno: %d", gotCancelCalls)
+			}
+		})
 	}
 }

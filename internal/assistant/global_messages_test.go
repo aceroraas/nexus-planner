@@ -48,6 +48,10 @@ func TestUndoGlobalMessagesUsesOpencodeRevert(t *testing.T) {
 	stageID, stageFiles := "", true
 	committed := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
+			_, _ = w.Write([]byte(`{"data":{}}`))
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message/msg_u2":
 			_, _ = w.Write([]byte(`{"data":{"id":"msg_u2","type":"user","text":"prompt\nMensaje de la persona:\nhola 2"}}`))
@@ -105,6 +109,10 @@ func TestUndoGlobalLegacyMessageMatchesPromptSuffix(t *testing.T) {
 	}
 	stageID := ""
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
+			_, _ = w.Write([]byte(`{"data":{}}`))
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message":
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": []opencode.Message{
@@ -175,6 +183,10 @@ func TestResendGlobalMessageRewindsAndRerunsWithAttachment(t *testing.T) {
 		{ID: "msg_old_a", Type: "assistant", Content: []opencode.Part{{Type: "text", Text: "respuesta vieja"}}},
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
+			_, _ = w.Write([]byte(`{"data":{}}`))
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1":
 			_, _ = w.Write([]byte(`{"data":{"id":"ses_1"}}`))

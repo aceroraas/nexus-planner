@@ -22,6 +22,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
   const [posting, setPosting] = useState(false)
   const [sending, setSending] = useState(false)
   const [mutating, setMutating] = useState(false)
+  const [clearing, setClearing] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [pollError, setPollError] = useState<string | null>(null)
@@ -30,6 +31,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
   const presenceId = useRef(newClientId())
   const postingRef = useRef(false)
   const mutatingRef = useRef(false)
+  const clearingRef = useRef(false)
   const stickToBottom = useRef(true)
   const forceScroll = useRef(false)
 
@@ -120,7 +122,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
 
   const send = async () => {
     const content = text.trim()
-    if (!content || posting || sending || mutating || postingRef.current) return
+    if (!content || posting || sending || mutating || clearing || postingRef.current || mutatingRef.current || clearingRef.current) return
     const pending: AssistantMessage = {
       id: `pending-${Date.now()}`,
       project_id: '',
@@ -161,7 +163,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
   }
 
   const resend = async (messageID: string) => {
-    if (posting || sending || mutating || mutatingRef.current) return
+    if (posting || sending || mutating || clearing || mutatingRef.current || clearingRef.current) return
     const index = messages.findIndex((msg) => msg.id === messageID)
     if (index < 0) return
     const target = messages[index]
@@ -194,7 +196,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
   }
 
   const undo = async (messageID: string) => {
-    if (posting || sending || mutating || mutatingRef.current) return
+    if (posting || sending || mutating || clearing || mutatingRef.current || clearingRef.current) return
     const index = messages.findIndex((msg) => msg.id === messageID)
     if (index < 0) return
     const target = messages[index]
@@ -220,20 +222,26 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
   }
 
   const clear = async () => {
+    if (posting || sending || mutating || clearing || postingRef.current || mutatingRef.current || clearingRef.current) return
     if (!window.confirm('¿Limpiar todo el chat del asistente?')) return
+    clearingRef.current = true
+    setClearing(true)
+    setError(null)
+    setPollError(null)
     try {
       await api.clearGlobalAssistantChat()
       setMessages([])
       setSending(false)
-      setError(null)
-      setPollError(null)
       stickToBottom.current = true
     } catch (err) {
       setError(errorWithDetail(err))
+    } finally {
+      clearingRef.current = false
+      setClearing(false)
     }
   }
 
-  const busy = posting || sending || mutating
+  const busy = posting || sending || mutating || clearing
   const visibleError = error ?? pollError
 
   const lastUser = (() => {
@@ -287,7 +295,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
         ) : (
           <div className="chat-messages">
             {messages.map((msg) => {
-              const latest = msg.id === lastMessageID && lastUser && !posting && !sending && !mutating
+              const latest = msg.id === lastMessageID && lastUser && !posting && !sending && !mutating && !clearing
               return (
                 <ChatMessage
                   key={msg.id}
@@ -295,7 +303,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
                   compact
                   onResend={latest ? () => void resend(lastUser.id) : undefined}
                   onUndo={latest ? () => void undo(lastUser.id) : undefined}
-                  actionsDisabled={posting || sending || mutating}
+                  actionsDisabled={posting || sending || mutating || clearing}
                 />
               )
             })}

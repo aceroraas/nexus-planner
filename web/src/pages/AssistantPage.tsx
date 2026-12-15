@@ -39,6 +39,7 @@ export function AssistantPage({ projects, onNewProject }: { projects: Project[];
   const fileRef = useRef<HTMLInputElement>(null)
   const postingRef = useRef(false)
   const mutatingRef = useRef(false)
+  const clearingRef = useRef(false)
   const stickToBottom = useRef(true)
   const forceScroll = useRef(false)
 
@@ -185,7 +186,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
 
   const send = async (value?: string) => {
     const content = (value ?? text).trim()
-    if (!content || sending || posting || mutating || postingRef.current) return
+    if (!content || sending || posting || mutating || clearing || postingRef.current || mutatingRef.current || clearingRef.current) return
     if (files.length > 0 && selectedModel && !selectedModel.input.includes('image')) {
       setActionError('El modelo elegido no acepta imágenes. Elegí uno con capacidad de imagen.')
       return
@@ -227,7 +228,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
   }
 
   const resend = async (messageID: string) => {
-    if (sending || posting || mutating || mutatingRef.current) return
+    if (sending || posting || mutating || clearing || mutatingRef.current || clearingRef.current) return
     const index = messages.findIndex((msg) => msg.id === messageID)
     if (index < 0) return
     const target = messages[index]
@@ -257,7 +258,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
   }
 
   const undo = async (messageID: string) => {
-    if (sending || posting || mutating || mutatingRef.current) return
+    if (sending || posting || mutating || clearing || mutatingRef.current || clearingRef.current) return
     const index = messages.findIndex((msg) => msg.id === messageID)
     if (index < 0) return
     const target = messages[index]
@@ -295,7 +296,9 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
   }
 
   const clear = async () => {
+    if (clearing || posting || sending || mutating || clearingRef.current || postingRef.current || mutatingRef.current) return
     if (!window.confirm('¿Limpiar todo el chat del asistente? También se reinicia el contexto de opencode.')) return
+    clearingRef.current = true
     setClearing(true)
     setActionError(null)
     try {
@@ -306,6 +309,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
     } catch (err) {
       setActionError(errorWithDetail(err))
     } finally {
+      clearingRef.current = false
       setClearing(false)
     }
   }
@@ -427,14 +431,14 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
           ) : (
             <div className="chat-messages">
               {messages.map((msg) => {
-                const latest = msg.id === lastMessageID && lastUser && !sending && !posting && !mutating
+                const latest = msg.id === lastMessageID && lastUser && !sending && !posting && !mutating && !clearing
                 return (
                   <ChatMessage
                     key={msg.id}
                     message={msg}
                     onResend={latest ? () => void resend(lastUser.id) : undefined}
                     onUndo={latest ? () => void undo(lastUser.id) : undefined}
-                    actionsDisabled={posting || sending || mutating}
+                    actionsDisabled={posting || sending || mutating || clearing}
                   />
                 )
               })}
