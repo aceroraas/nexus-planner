@@ -12,13 +12,25 @@ import (
 // loads/decrypts the configured key. On return the caller owns the opMu lock
 // through the returned release function.
 func (s *Service) beginJudge(ctx context.Context) (*planner.JevConfig, string, func(), error) {
+	cfg, err := s.snapshot(ctx)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	// Sin key no hay rastro ni fallback, aunque el breaker esté abierto.
+	if cfg == nil || strings.TrimSpace(cfg.KeyEnc) == "" {
+		return nil, "", nil, ErrNotConfigured
+	}
+	// Fast-fail antes de encolarse detrás de una llamada en vuelo.
+	if err := s.breakerCheck(); err != nil {
+		return nil, "", nil, err
+	}
 	s.opMu.Lock()
 	release := func() { s.opMu.Unlock() }
 	if err := s.breakerCheck(); err != nil {
 		release()
 		return nil, "", nil, err
 	}
-	cfg, err := s.snapshot(ctx)
+	cfg, err = s.snapshot(ctx)
 	if err != nil {
 		release()
 		return nil, "", nil, err

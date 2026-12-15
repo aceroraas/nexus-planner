@@ -154,6 +154,7 @@ export function JevPage() {
               <small>{state?.provider_label} · modelo {state?.model} · umbral {state?.threshold?.toFixed(2)}</small>
               <small>API key cifrada: •••••••••• (no se devuelve por API){ok ? ` · latencia ${state?.latency_ms} ms` : ''}</small>
               {state?.last_check_at && <small>Última prueba: {new Date(state.last_check_at).toLocaleString('es')}</small>}
+              {state?.breaker_open && <small className="danger">Circuit breaker abierto: llamadas automáticas en pausa{state.breaker_until ? ` hasta ${new Date(state.breaker_until).toLocaleTimeString('es')}` : ''}.</small>}
             </div>
             <div className="channel-actions">
               <button className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => void testConnection()}>

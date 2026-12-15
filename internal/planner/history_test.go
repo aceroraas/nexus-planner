@@ -36,7 +36,8 @@ func TestPlanHistoryAggregatesRunsCostsAndJevDecisions(t *testing.T) {
 		{Mode: JevModeOn, Choice: "retry", Probability: 0.95, Threshold: 0.90, ThresholdMet: true, Applied: true, CostUSD: 0.00001},
 		{Mode: JevModeOn, Choice: "continue", Probability: 0.94, Threshold: 0.90, ThresholdMet: true, Applied: true, CostUSD: 0.00002},
 	}
-	run1.Steps[0].JevRouting = &JevRouting{Mode: JevModeOn, Choice: "strong", Probability: 0.93, Threshold: 0.90, ThresholdMet: true, Applied: true}
+	run1.Steps[0].JevRouting = &JevRouting{Mode: JevModeOn, Choice: "strong", Probability: 0.93, Threshold: 0.90, ThresholdMet: true, Applied: true, CostUSD: 0.00004}
+	run1.Steps[0].JevPermissions = []JevPermissionDecision{{Mode: JevModeOn, RequestID: "p1", Action: "bash", Allowlisted: true, AutoApproved: true, CostUSD: 0.00002}}
 	if err := store.UpdateRunStep(ctx, run1.Steps[0]); err != nil {
 		t.Fatal(err)
 	}
@@ -77,10 +78,11 @@ func TestPlanHistoryAggregatesRunsCostsAndJevDecisions(t *testing.T) {
 	if h.TotalRuns != 2 || h.CompletedRuns != 1 || h.FailedRuns != 1 {
 		t.Fatalf("runs = %+v", h)
 	}
-	if math.Abs(h.TotalCostUSD-0.60) > 1e-9 || math.Abs(h.AvgCostCompleted-0.60) > 1e-9 {
-		t.Fatalf("costos = total %.4f avg %.4f", h.TotalCostUSD, h.AvgCostCompleted)
+	if math.Abs(h.TotalCostUSD-0.60) > 1e-9 || math.Abs(h.AvgCostCompleted-0.30) > 1e-9 {
+		t.Fatalf("costos = total %.4f avg %.4f (solo run completado)", h.TotalCostUSD, h.AvgCostCompleted)
 	}
-	if math.Abs(h.TotalJevCostUSD-0.00003) > 1e-9 {
+	// decisiones 0.00001+0.00002 + ruteo 0.00004 + permiso 0.00002
+	if math.Abs(h.TotalJevCostUSD-0.00009) > 1e-9 {
 		t.Fatalf("jev cost = %f", h.TotalJevCostUSD)
 	}
 	if h.TotalInputTokens != 600 || h.TotalOutputTokens != 80 {

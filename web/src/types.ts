@@ -120,6 +120,7 @@ export type JevPermissionDecision = {
   probabilities?: Record<string, number>
   threshold: number
   threshold_met: boolean
+  allowlisted?: boolean
   destructive: boolean
   auto_approved: boolean
   skipped_reason?: string
@@ -482,6 +483,8 @@ export type JevState = {
   latency_ms: number
   last_check_at?: string | null
   updated_at?: string | null
+  breaker_open?: boolean
+  breaker_until?: string | null
 }
 
 export type VersionInfo = { service: string; version: string }

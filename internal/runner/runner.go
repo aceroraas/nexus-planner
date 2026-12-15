@@ -284,6 +284,7 @@ outer:
 			failure = "cancelado"
 			break
 		}
+		explicitModel := strings.TrimSpace(rs.Model) != "" || strings.TrimSpace(plan.Model) != ""
 		baseModel := strings.TrimSpace(rs.Model)
 		if baseModel == "" {
 			baseModel = strings.TrimSpace(plan.Model)
@@ -295,7 +296,7 @@ outer:
 		if effort == "" {
 			effort = strings.TrimSpace(plan.Effort)
 		}
-		activeModel := r.routeStep(ctx, plan, rs, baseModel)
+		activeModel := r.routeStep(ctx, plan, rs, baseModel, explicitModel)
 
 	attempts:
 		for {
@@ -342,6 +343,10 @@ outer:
 				case !dec.ThresholdMet:
 					dec.SkippedReason = fmt.Sprintf("probabilidad debajo del umbral %.2f", dec.Threshold)
 				case dec.Choice == jev.StepActionContinue:
+					if failedStep && dec.FailureClass != jev.FailureClassTransient {
+						dec.SkippedReason = failureRetrySkipReason(dec)
+						break
+					}
 					dec.Applied = true
 					if rs.Status != planner.StepCompleted {
 						rs.Status = planner.StepCompleted
@@ -753,7 +758,7 @@ func (r *Runner) waitStep(ctx context.Context, sessionID, directory, projectID, 
 					continue
 				}
 				seen[item.ID] = true
-				if r.autoApprovePermission(ctx, projectID, runID, rs, item) {
+				if r.autoApprovePermission(ctx, directory, runID, rs, item) {
 					continue
 				}
 				if r.onPermission != nil {
@@ -777,7 +782,7 @@ func failureRetrySkipReason(d *planner.JevDecision) string {
 // routeStep asks Jev for an economic/strong model suggestion before the step
 // starts. Shadow only records the suggestion; on applies it when configured
 // and above threshold. It runs once per step (not per retry attempt).
-func (r *Runner) routeStep(ctx context.Context, plan planner.Plan, rs *planner.RunStep, current string) string {
+func (r *Runner) routeStep(ctx context.Context, plan planner.Plan, rs *planner.RunStep, current string, explicitModel bool) string {
 	if r.jev == nil || ctx.Err() != nil {
 		return current
 	}
@@ -831,6 +836,8 @@ func (r *Runner) routeStep(ctx context.Context, plan planner.Plan, rs *planner.R
 			record.SkippedReason = "modo sombra: sugerencia registrada sin aplicar"
 		case !decision.ThresholdMet:
 			record.SkippedReason = fmt.Sprintf("probabilidad debajo del umbral %.2f", decision.Threshold)
+		case explicitModel:
+			record.SkippedReason = "modelo fijado explícitamente en paso/plan: el explícito gana"
 		case target == "":
 			record.SkippedReason = "modelo destino no configurado (NEXUS_JEV_ECONOMIC_MODEL / NEXUS_JEV_STRONG_MODEL)"
 		case target == current:
@@ -855,11 +862,13 @@ func (r *Runner) appendPermissionDecision(rs *planner.RunStep, record planner.Je
 }
 
 // autoApprovePermission implements the E4 permission pre-classification.
-// Only mode on, Jev low risk >= threshold, and the deterministic destructive
-// guard passing can reply "once"; every other case falls to a human.
-func (r *Runner) autoApprovePermission(ctx context.Context, projectID, runID string, rs *planner.RunStep, item opencode.PermissionRequest) bool {
+// Safety is a deterministic allowlist first: unknown/destructive commands or
+// paths go to a human WITHOUT asking Jev. Only allowlisted operations can be
+// classified by Jev, and even then only low risk >= threshold replies "once".
+// In shadow mode every permission is classified and audited but never applied.
+func (r *Runner) autoApprovePermission(ctx context.Context, projectRoot, runID string, rs *planner.RunStep, item opencode.PermissionRequest) bool {
 	mode := strings.TrimSpace(rs.JevMode)
-	if mode != planner.JevModeOn || r.jev == nil {
+	if (mode != planner.JevModeOn && mode != planner.JevModeShadow) || r.jev == nil {
 		return false
 	}
 	judge, ok := r.jev.(JevPermissionJudge)
@@ -867,21 +876,28 @@ func (r *Runner) autoApprovePermission(ctx context.Context, projectID, runID str
 		return false
 	}
 	replier, ok := r.oc.(permissionReplier)
-	if !ok {
+	if !ok && mode == planner.JevModeOn {
 		return false
 	}
 	now := time.Now().UTC()
+	allowlisted := permissions.CanAutoApprove(item, projectRoot)
+	destructive := permissions.IsDestructive(item)
 	record := planner.JevPermissionDecision{
 		RequestID: item.ID, Mode: mode, Question: jev.PermissionQuestion, Options: jev.PermissionCriteria(),
 		Action: item.Action, Resources: append([]string(nil), item.Resources...),
-		Threshold: r.jev.Threshold(), CreatedAt: now,
+		Threshold: r.jev.Threshold(), Allowlisted: allowlisted, Destructive: destructive, CreatedAt: now,
 	}
-	if permissions.IsDestructive(item) {
-		record.Destructive = true
-		record.Risk = jev.PermissionRiskHigh
-		record.SkippedReason = "acción destructiva o sensible: siempre requiere humano"
+	// Mode on: anything outside the deterministic allowlist or flagged
+	// destructive is always human and never sent to Jev for a verdict.
+	if mode == planner.JevModeOn && (destructive || !allowlisted) {
+		if destructive {
+			record.Risk = jev.PermissionRiskHigh
+			record.SkippedReason = "acción destructiva o sensible: siempre requiere humano"
+			r.logger.Warn("jev.permission_destructive_human", "run", runID, "step", rs.ID, "action", item.Action)
+		} else {
+			record.SkippedReason = "fuera de allowlist segura: siempre requiere humano"
+		}
 		r.appendPermissionDecision(rs, record)
-		r.logger.Warn("jev.permission_destructive_human", "run", runID, "step", rs.ID, "action", item.Action)
 		return false
 	}
 	decision, err := judge.JudgePermission(ctx, jev.PermissionInput{
@@ -911,6 +927,11 @@ func (r *Runner) autoApprovePermission(ctx context.Context, projectID, runID str
 	record.OutputTokens = decision.Usage.OutputTokens
 	record.CostUSD = decision.Usage.Cost
 	record.LatencyMS = decision.LatencyMS
+	if mode == planner.JevModeShadow {
+		record.SkippedReason = "modo sombra: sugerencia registrada sin aplicar"
+		r.appendPermissionDecision(rs, record)
+		return false
+	}
 	switch {
 	case decision.Risk == jev.PermissionRiskHigh:
 		record.SkippedReason = "riesgo alto: siempre requiere humano"

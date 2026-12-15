@@ -691,7 +691,7 @@ function JevPermissionsBox({ permissions }: { permissions: JevPermissionDecision
         return (
           <div key={`${p.request_id}-${index}`} className="jev-permission-row">
             <span className={`mini-badge ${p.auto_approved ? 'jev-active' : 'jev-inactive'}`}>
-              {p.auto_approved ? 'auto-aprobado una vez' : p.destructive ? 'destructivo · humano' : 'humano'}
+              {p.auto_approved ? 'auto-aprobado una vez' : p.destructive ? 'destructivo · humano' : p.allowlisted === false ? 'fuera de allowlist · humano' : 'humano'}
             </span>
             <span>
               <code>{p.action}</code>{(p.resources?.length ?? 0) > 0 ? ` · ${p.resources?.join(' ')}` : ''}

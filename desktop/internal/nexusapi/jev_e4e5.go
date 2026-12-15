@@ -43,6 +43,7 @@ type JevPermissionDecision struct {
 	Probabilities  map[string]float64 `json:"probabilities,omitempty"`
 	Threshold      float64            `json:"threshold"`
 	ThresholdMet   bool               `json:"threshold_met"`
+	Allowlisted    bool               `json:"allowlisted"`
 	Destructive    bool               `json:"destructive"`
 	AutoApproved   bool               `json:"auto_approved"`
 	SkippedReason  string             `json:"skipped_reason,omitempty"`

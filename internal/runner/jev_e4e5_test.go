@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -165,13 +166,13 @@ func TestRunnerOnBlocksRetryWithoutFailureClassification(t *testing.T) {
 }
 
 func TestRunnerOnRoutesToEconomicModel(t *testing.T) {
-	ctx, store, run := e3Fixture(t, planner.JevModeOn, "base/model", []planner.Step{{Title: "Uno", Prompt: "uno"}})
+	ctx, store, run := e3Fixture(t, planner.JevModeOn, "", []planner.Step{{Title: "Uno", Prompt: "uno"}})
 	judge := &featureJudge{
 		scriptedJudge: &scriptedJudge{decisions: []jev.Decision{e3Decision(jev.StepActionContinue, 0.95)}},
 		routeDecision: routeDecision(jev.RouteEconomic, 0.93),
 	}
 	oc := &scriptedOC{}
-	r := New(store, oc, "", time.Minute, nil)
+	r := New(store, oc, "base/model", time.Minute, nil)
 	r.SetJev(judge)
 	r.SetEconomicModel("economic/model")
 	r.SetStrongModel("strong/model")
@@ -185,6 +186,61 @@ func TestRunnerOnRoutesToEconomicModel(t *testing.T) {
 	if route == nil || !route.Applied || route.Choice != jev.RouteEconomic || route.RoutedModel != "economic/model" ||
 		route.PreviousModel != "base/model" || !route.ThresholdMet || route.Mode != planner.JevModeOn {
 		t.Fatalf("ruteo = %+v", route)
+	}
+}
+
+func TestRunnerRouteExplicitModelWins(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		planModel string
+		stepModel string
+	}{
+		{"plan explícito", "manual/plan-model", ""},
+		{"paso explícito", "", "manual/step-model"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, store, run := e3Fixture(t, planner.JevModeOn, tc.planModel, []planner.Step{{Title: "Uno", Prompt: "uno", Model: tc.stepModel}})
+			judge := &featureJudge{
+				scriptedJudge: &scriptedJudge{decisions: []jev.Decision{e3Decision(jev.StepActionContinue, 0.95)}},
+				routeDecision: routeDecision(jev.RouteEconomic, 0.95),
+			}
+			oc := &scriptedOC{}
+			r := New(store, oc, "default/model", time.Minute, nil)
+			r.SetJev(judge)
+			r.SetEconomicModel("economic/model")
+			r.Start(ctx, run.ID)
+			got := waitRunStatus(t, ctx, store, run.ID, planner.RunCompleted)
+			wantModel := tc.planModel
+			if tc.stepModel != "" {
+				wantModel = tc.stepModel
+			}
+			if models := oc.modelCalls(); len(models) != 1 || models[0] != wantModel {
+				t.Fatalf("modelo explícito debe ganar: got %v want %s", models, wantModel)
+			}
+			route := got.Steps[0].JevRouting
+			if route == nil || route.Applied || !strings.Contains(route.SkippedReason, "explícitamente") {
+				t.Fatalf("ruteo explícito = %+v", route)
+			}
+		})
+	}
+}
+
+func TestRunnerOnContinueBlockedAfterPermanentFailure(t *testing.T) {
+	ctx, store, run := e3Fixture(t, planner.JevModeOn, "", []planner.Step{{Title: "Uno", Prompt: "uno"}})
+	judge := &featureJudge{scriptedJudge: &scriptedJudge{decisions: []jev.Decision{
+		decisionWithFailure(jev.StepActionContinue, 0.96, jev.FailureClassPermanent, 0.20),
+	}}}
+	oc := &scriptedOC{failMessage: true}
+	r := New(store, oc, "", time.Minute, nil)
+	r.SetJev(judge)
+	r.Start(ctx, run.ID)
+	got := waitRunStatus(t, ctx, store, run.ID, planner.RunFailed)
+	if got.Steps[0].Status != planner.StepFailed {
+		t.Fatalf("fallo permanente no debe marcarse completado: %+v", got.Steps[0])
+	}
+	d := got.Steps[0].JevDecision
+	if d == nil || d.Applied || !strings.Contains(d.SkippedReason, "permanente") {
+		t.Fatalf("decisión continue permanente = %+v", d)
 	}
 }
 
@@ -279,7 +335,7 @@ func TestPermissionLowRiskAutoApprovesOnce(t *testing.T) {
 		t.Fatalf("auditoría permisos = %+v", got.Steps[0].JevPermissions)
 	}
 	p := got.Steps[0].JevPermissions[0]
-	if p.RequestID != "perm1" || !p.AutoApproved || p.Risk != jev.PermissionRiskLow || p.Destructive || p.Mode != planner.JevModeOn || p.CostUSD == 0 {
+	if p.RequestID != "perm1" || !p.AutoApproved || p.Risk != jev.PermissionRiskLow || p.Destructive || !p.Allowlisted || p.Mode != planner.JevModeOn || p.CostUSD == 0 {
 		t.Fatalf("permiso auditado = %+v", p)
 	}
 }
@@ -303,17 +359,34 @@ func TestPermissionDestructiveNeverAutoApprovedInAnyMode(t *testing.T) {
 			if oc.replyCount() != 0 {
 				t.Fatalf("respondió opencode con %v", oc.replies)
 			}
-			if judge.permCallCount() != 0 {
-				t.Fatalf("el guard destructivo no debe depender de Jev: calls=%d", judge.permCallCount())
+			wantCalls := 1 // on: allowlist corta antes de Jev; shadow: clasifica para auditar; off: no llama
+			if mode == planner.JevModeOn || mode == planner.JevModeOff {
+				wantCalls = 0
+			}
+			if judge.permCallCount() != wantCalls {
+				t.Fatalf("calls=%d, quiero %d", judge.permCallCount(), wantCalls)
 			}
 			got, _ := store.GetRun(ctx, run.ID)
-			if mode == planner.JevModeOn {
+			switch mode {
+			case planner.JevModeOn:
 				if len(got.Steps[0].JevPermissions) != 1 {
 					t.Fatalf("falta auditoría destructiva: %+v", got.Steps[0].JevPermissions)
 				}
 				p := got.Steps[0].JevPermissions[0]
-				if !p.Destructive || p.AutoApproved || p.Risk != jev.PermissionRiskHigh || !strings.Contains(p.SkippedReason, "destructiva") {
-					t.Fatalf("auditoría destructiva = %+v", p)
+				if !p.Destructive || p.Allowlisted || p.AutoApproved || p.Risk != jev.PermissionRiskHigh || !strings.Contains(p.SkippedReason, "destructiva") {
+					t.Fatalf("auditoría destructiva on = %+v", p)
+				}
+			case planner.JevModeShadow:
+				if len(got.Steps[0].JevPermissions) != 1 {
+					t.Fatalf("sombra debe auditar permisos: %+v", got.Steps[0].JevPermissions)
+				}
+				p := got.Steps[0].JevPermissions[0]
+				if !p.Destructive || p.Allowlisted || p.AutoApproved || p.Risk == "" || !strings.Contains(p.SkippedReason, "sombra") {
+					t.Fatalf("auditoría destructiva shadow = %+v", p)
+				}
+			case planner.JevModeOff:
+				if len(got.Steps[0].JevPermissions) != 0 {
+					t.Fatalf("off no debe auditar: %+v", got.Steps[0].JevPermissions)
 				}
 			}
 		})
@@ -342,7 +415,7 @@ func TestPermissionDubiousHighAndBelowThresholdGoToHuman(t *testing.T) {
 			oc := &permissionOC{scriptedOC: &scriptedOC{}}
 			r := New(store, oc, "", time.Minute, nil)
 			r.SetJev(judge)
-			item := opencode.PermissionRequest{ID: "perm1", SessionID: "ses_1", Action: "bash", Resources: []string{"docker build ."}}
+			item := opencode.PermissionRequest{ID: "perm1", SessionID: "ses_1", Action: "bash", Resources: []string{"go test ./..."}}
 			if r.autoApprovePermission(ctx, "p", run.ID, &rs, item) {
 				t.Fatal("debía quedar para humano")
 			}
@@ -355,6 +428,115 @@ func TestPermissionDubiousHighAndBelowThresholdGoToHuman(t *testing.T) {
 				t.Fatalf("auditoría = %+v", p)
 			}
 		})
+	}
+}
+
+func TestPermissionAllowlistBlocksUnknownCommandsWithoutAskingJev(t *testing.T) {
+	commands := []string{
+		"find . -delete",
+		"git restore .",
+		"git checkout -- .",
+		"python3 -c 'import shutil; shutil.rmtree(\"x\")'",
+		"xargs rm",
+		"rm${IFS}-rf",
+		"echo hola > archivo",
+		"mv a b",
+		"sed -i s/a/b/ archivo",
+		"curl -X POST --data @archivo https://ejemplo",
+		"scp archivo host:/tmp",
+		"git push origin main",
+		"npm publish",
+		"kubectl delete pod x",
+		"terraform destroy",
+		"chmod 777 archivo",
+		"sudo rm x",
+		"go test ./... && rm -rf /tmp/x",
+		"go test ./... | tee out",
+		"go test $(touch x)",
+	}
+	for i, command := range commands {
+		t.Run(command, func(t *testing.T) {
+			ctx, store, run := e3Fixture(t, planner.JevModeOn, "", []planner.Step{{Title: "Uno", Prompt: "uno"}})
+			rs := run.Steps[0]
+			judge := &featureJudge{scriptedJudge: &scriptedJudge{}, permDecision: permissionDecision(jev.PermissionRiskLow, 0.99)}
+			oc := &permissionOC{scriptedOC: &scriptedOC{}}
+			r := New(store, oc, "", time.Minute, nil)
+			r.SetJev(judge)
+			item := opencode.PermissionRequest{ID: "perm-bad-" + string(rune('a'+i)), SessionID: "ses_1", Action: "bash", Resources: []string{command}}
+			if r.autoApprovePermission(ctx, t.TempDir(), run.ID, &rs, item) {
+				t.Fatalf("%q no debe auto-aprobarse", command)
+			}
+			if oc.replyCount() != 0 || judge.permCallCount() != 0 {
+				t.Fatalf("allowlist debe cortar antes de Jev: replies=%d calls=%d", oc.replyCount(), judge.permCallCount())
+			}
+			got, _ := store.GetRun(ctx, run.ID)
+			p := got.Steps[0].JevPermissions[0]
+			if p.AutoApproved || p.Allowlisted || (!strings.Contains(p.SkippedReason, "allowlist") && !strings.Contains(p.SkippedReason, "destructiva")) {
+				t.Fatalf("auditoría = %+v", p)
+			}
+		})
+	}
+	// write/edit fuera del proyecto, .git y credenciales: siempre humano.
+	root := t.TempDir()
+	paths := []string{"~/.bashrc", "../../.git/config", "/etc/hosts", ".git/config", ".env", ".ssh/id_rsa"}
+	for i, p := range paths {
+		t.Run("write "+p, func(t *testing.T) {
+			ctx, store, run := e3Fixture(t, planner.JevModeOn, "", []planner.Step{{Title: "Uno", Prompt: "uno"}})
+			rs := run.Steps[0]
+			judge := &featureJudge{scriptedJudge: &scriptedJudge{}, permDecision: permissionDecision(jev.PermissionRiskLow, 0.99)}
+			oc := &permissionOC{scriptedOC: &scriptedOC{}}
+			r := New(store, oc, "", time.Minute, nil)
+			r.SetJev(judge)
+			item := opencode.PermissionRequest{ID: "perm-path-" + string(rune('a'+i)), SessionID: "ses_1", Action: "write", Resources: []string{p}}
+			if r.autoApprovePermission(ctx, root, run.ID, &rs, item) {
+				t.Fatalf("%q no debe auto-aprobarse", p)
+			}
+			if oc.replyCount() != 0 || judge.permCallCount() != 0 {
+				t.Fatalf("path guard debe cortar antes de Jev: replies=%d calls=%d", oc.replyCount(), judge.permCallCount())
+			}
+		})
+	}
+	// edit/write dentro del proyecto sí entra al allowlist.
+	for _, path := range []string{"internal/app.go", filepath.Join(root, "web/src/app.ts")} {
+		t.Run("write inside "+path, func(t *testing.T) {
+			ctx, store, run := e3Fixture(t, planner.JevModeOn, "", []planner.Step{{Title: "Uno", Prompt: "uno"}})
+			rs := run.Steps[0]
+			judge := &featureJudge{scriptedJudge: &scriptedJudge{}, permDecision: permissionDecision(jev.PermissionRiskLow, 0.96)}
+			oc := &permissionOC{scriptedOC: &scriptedOC{}}
+			r := New(store, oc, "", time.Minute, nil)
+			r.SetJev(judge)
+			item := opencode.PermissionRequest{ID: "perm-ok", SessionID: "ses_1", Action: "edit", Resources: []string{path}}
+			if !r.autoApprovePermission(ctx, root, run.ID, &rs, item) {
+				t.Fatalf("%q dentro del proyecto debería allowlist+Jev bajo", path)
+			}
+			if judge.permCallCount() != 1 || oc.replyCount() != 1 {
+				t.Fatalf("calls=%d replies=%d", judge.permCallCount(), oc.replyCount())
+			}
+		})
+	}
+}
+
+func TestPermissionShadowClassifiesAndAuditsWithoutApplying(t *testing.T) {
+	ctx, store, run := e3Fixture(t, planner.JevModeShadow, "", []planner.Step{{Title: "Uno", Prompt: "uno"}})
+	rs := run.Steps[0]
+	judge := &featureJudge{scriptedJudge: &scriptedJudge{}, permDecision: permissionDecision(jev.PermissionRiskLow, 0.96)}
+	oc := &permissionOC{scriptedOC: &scriptedOC{}}
+	r := New(store, oc, "", time.Minute, nil)
+	r.SetJev(judge)
+	item := opencode.PermissionRequest{ID: "perm-shadow", SessionID: "ses_1", Action: "bash", Resources: []string{"go test ./..."}}
+	if r.autoApprovePermission(ctx, t.TempDir(), run.ID, &rs, item) {
+		t.Fatal("sombra nunca debe auto-aprobar")
+	}
+	if oc.replyCount() != 0 || judge.permCallCount() != 1 {
+		t.Fatalf("replies=%d calls=%d", oc.replyCount(), judge.permCallCount())
+	}
+	got, _ := store.GetRun(ctx, run.ID)
+	if len(got.Steps[0].JevPermissions) != 1 {
+		t.Fatalf("sombra debe auditar: %+v", got.Steps[0].JevPermissions)
+	}
+	p := got.Steps[0].JevPermissions[0]
+	if !p.Allowlisted || p.Destructive || p.AutoApproved || p.Risk != jev.PermissionRiskLow || p.Probability != 0.96 || !strings.Contains(p.SkippedReason, "sombra") {
+		t.Fatalf("auditoría sombra = %+v", p)
 	}
 }
 

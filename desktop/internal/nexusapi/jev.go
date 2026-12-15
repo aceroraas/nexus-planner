@@ -26,6 +26,8 @@ type JevState struct {
 	LatencyMS     int        `json:"latency_ms"`
 	LastCheckAt   *time.Time `json:"last_check_at,omitempty"`
 	UpdatedAt     *time.Time `json:"updated_at,omitempty"`
+	BreakerOpen   bool       `json:"breaker_open,omitempty"`
+	BreakerUntil  *time.Time `json:"breaker_until,omitempty"`
 }
 
 // JevStatus reads the cached Jev capability status without calling the

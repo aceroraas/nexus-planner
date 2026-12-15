@@ -181,10 +181,13 @@ cada paso Jev juzga si cumplió el objetivo y registra en el run la probabilidad
 de la opción elegida, el umbral, la acción que habría tomado y, si falló el
 proveedor, el motivo del fallback. El run no cambia su resultado.
 
-Privacidad: a OpenRouter viaja un estado mínimo acotado con título, objetivo,
-resumen de salida truncado, error, tokens y costo. No se envían valores ni
-nombres de secretos ni rutas del proyecto, pero el texto de objetivo/salida no
-se redacta: no pongas secretos en instrucciones ni salidas.
+Privacidad: a OpenRouter viajan estados mínimos acotados y **sin redacción**:
+para juicios de paso, título/objetivo/salida truncada/error, tokens y costo; para
+permisos, acción, recursos/comando y mensaje truncados; para ruteo,
+plan/etapa/objetivo; para revisión de plan, el resumen de historial. No se
+agregan valores de secretos desde el vault ni el repo completo, pero el texto
+libre no se redacta: no pongas secretos en instrucciones, salidas, comandos ni
+permisos.
 
 En **activo** (`on`), si la probabilidad alcanza el umbral `0.90`, Jev decide:
 continuar, reintentar el paso (tope de 2 por paso y 5 por run), escalar a
@@ -198,19 +201,25 @@ completo).
 
 **Fallos y permisos:** un paso fallido consulta además si el error es
 transitorio o permanente; solo transitorio por encima del umbral permite
-reintentar/escalar, y los fallos permanentes siguen el comportamiento actual.
-Los permisos de herramientas en modo `on` se clasifican en riesgo bajo, dudoso o
-alto: solo bajo ≥ 0.90 se auto-responde `once`, y un guard determinístico local
-bloquea siempre acciones destructivas, de sistema/credenciales o irreversibles,
-que van a humano en cualquier modo. Tras 3 fallos seguidos del proveedor, el
-circuit breaker hace fallar rápido las llamadas automáticas durante 30 s.
+continuar/reintentar/escalar, y los fallos permanentes o sin clasificar mantienen
+el comportamiento actual (solo pedir humano puede intervenir). La seguridad de
+permisos es una **allowlist determinística local primero**: solo comandos
+conocidos seguros (tests/builds, git de lectura, lectura acotada) y
+`edit`/`write` dentro del proyecto sin `.git`/`.env`/credenciales pueden
+consultarse con Jev; todo lo demás va directo a humano sin preguntar a Jev. Si
+pasa la allowlist, en modo `on` Jev debe decir riesgo bajo ≥ 0.90 para responder
+`once`; dudoso, alto, debajo de umbral o fallback van a humano. En `shadow` los
+permisos se clasifican y auditan sin aplicar. Tras 3 fallos seguidos del
+proveedor, el circuit breaker hace fallar rápido las llamadas automáticas
+durante 30 s; sin key no hay fallback ni rastro.
 
 **Ruteo y optimización:** antes de cada paso Jev puede sugerir el modelo
-económico o fuerte (`NEXUS_JEV_ECONOMIC_MODEL` / `NEXUS_JEV_STRONG_MODEL`); en
-sombra solo registra `jev_routing`, en activo aplica si supera 0.90. En el plan,
-**Revisar con Jev** muestra historial de runs, costo total, promedio por run
-completado, costo de Jev y una sugerencia `keep`/`adjust`/`human` sin modificar
-el plan.
+económico o fuerte (`NEXUS_JEV_ECONOMIC_MODEL` / `NEXUS_JEV_STRONG_MODEL`) si el
+paso no tiene modelo fijado explícitamente en paso o plan (el explícito gana).
+En sombra solo registra `jev_routing`, en activo aplica si supera 0.90. En el
+plan, **Revisar con Jev** muestra historial de runs, costo total, promedio por
+run completado (solo completados), costo de Jev (paso, ruteo y permisos) y una
+sugerencia `keep`/`adjust`/`human` sin modificar el plan.
 
 ## 4. Servicio persistente con systemd
 

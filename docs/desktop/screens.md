@@ -426,13 +426,17 @@ botones de continuar/rechazar y notificación por Telegram). El run muestra el
 historial de intentos y decisiones aplicadas o salteadas con su motivo.
 
 **Hecho (Entrega 4):** clasificación transitorio/permanente de fallos antes de
-reintentar; pre-clasificación de permisos con auto-`once` solo para riesgo bajo
-≥ 0.90, guard determinístico que manda destructivos/sistema/credenciales a
-humano en todos los modos, y circuit breaker de Jev (3 fallos / 30 s).
+continuar/reintentar/escalar; seguridad de permisos con **allowlist
+determinística primero** (tests/builds, git de lectura, lectura, edit/write
+dentro del proyecto sin `.git`/`.env`/credenciales): lo desconocido/destructivo
+va directo a humano sin preguntar a Jev; solo lo allowlisted puede recibir
+`once` con riesgo bajo ≥ 0.90. En sombra los permisos se clasifican/auditan sin
+aplicar. Circuit breaker de Jev (3 fallos / 30 s, sonda al enfriar).
 
 **Hecho (Entrega 5):** ruteo de modelo económico/fuerte antes de cada paso
-(`jev_routing`, sombra registra / activo aplica) y **Revisar con Jev** en el
-plan: historial, costo total y por run completado, costo Jev, señales y
+(`jev_routing`, sombra registra / activo aplica; un modelo fijado explícito en
+paso o plan gana) y **Revisar con Jev** en el plan: historial, costo total,
+promedio real por run completado, costo Jev (paso+ruteo+permisos), señales y
 sugerencia `keep`/`adjust`/`human` sin editar el plan.
 
 **Prioridad:** completo (seguimiento de resultados con runs reales).

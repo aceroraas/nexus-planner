@@ -290,3 +290,49 @@ func TestCircuitBreakerErrorIsUnreachableWithoutConfig(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestCircuitBreakerNoKeyHasNoTraceAndFastFailsBeforeLock(t *testing.T) {
+	p := &decisionProvider{}
+	env := newFeatureEnv(t, p, Options{BreakerThreshold: 2, BreakerCooldown: 60 * time.Millisecond})
+	p.set(http.StatusInternalServerError, nil)
+	for i := 0; i < 2; i++ {
+		if _, err := env.svc.JudgeStep(context.Background(), StepInput{Title: "Paso", Objective: "x"}); err == nil {
+			t.Fatal("esperaba error del proveedor")
+		}
+	}
+	// Sin key configurada el breaker abierto no debe producir fallback rastro:
+	// sigue siendo ErrNotConfigured.
+	if err := env.svc.Remove(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.svc.JudgeStep(context.Background(), StepInput{Title: "Paso", Objective: "x"}); !errors.Is(err, ErrNotConfigured) {
+		t.Fatalf("sin key = %v, quiero ErrNotConfigured", err)
+	}
+
+	// Reconfigurar y abrir el breaker de nuevo para probar fast-fail sin esperar
+	// el lock en vuelo.
+	p.set(http.StatusOK, nil)
+	if _, err := env.svc.Activate(context.Background(), ProviderOpenRouter, "sk-or-feature-2"); err != nil {
+		t.Fatal(err)
+	}
+	p.set(http.StatusInternalServerError, nil)
+	for i := 0; i < 2; i++ {
+		_, _ = env.svc.JudgeStep(context.Background(), StepInput{Title: "Paso", Objective: "x"})
+	}
+	env.svc.opMu.Lock()
+	done := make(chan error, 1)
+	go func() {
+		_, err := env.svc.JudgeStep(context.Background(), StepInput{Title: "Paso", Objective: "x"})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		env.svc.opMu.Unlock()
+		if StatusOf(err) != StatusUnreachable {
+			t.Fatalf("fast-fail = %v (%s)", err, StatusOf(err))
+		}
+	case <-time.After(150 * time.Millisecond):
+		env.svc.opMu.Unlock()
+		t.Fatal("el breaker abierto esperó el lock en vez de fallar rápido")
+	}
+}

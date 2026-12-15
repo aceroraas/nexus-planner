@@ -1490,6 +1490,8 @@ func (a *App) jevPermissionsView(items []nexusapi.JevPermissionDecision) {
 				status = "auto-aprobado una vez"
 			} else if p.Destructive {
 				status = "destructivo · humano"
+			} else if !p.Allowlisted {
+				status = "fuera de allowlist · humano"
 			}
 			line := status + " · " + p.Action
 			if len(p.Resources) > 0 {

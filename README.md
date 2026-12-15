@@ -311,10 +311,13 @@ En **Decisiones con Jev** (barra lateral):
   comportamiento sin Jev.
 - La detección se cachea: se prueba al guardar la key y al arrancar el daemon;
   no en cada run.
-- **Privacidad**: a OpenRouter viaja un estado mínimo acotado (título, objetivo,
-  resumen de salida truncado, error, tokens y costo). No incluye valores ni
-  nombres de secretos ni rutas del proyecto, pero el texto de objetivo/salida
-  no se redacta: no pongas secretos en instrucciones ni salidas.
+- **Privacidad**: a OpenRouter viajan estados mínimos acotados y **sin
+  redacción**: para juicios de paso, título/objetivo/salida truncada/error,
+  tokens y costo; para permisos, acción, recursos/comando y mensaje truncados;
+  para ruteo, plan/etapa/objetivo; para revisión de plan, el resumen de
+  historial. No se agregan valores de secretos desde el vault ni el repo
+  completo, pero el texto libre no se redacta: no pongas secretos en
+  instrucciones, salidas, comandos ni permisos.
 - **Modo por capas**: proyecto (`off` / `shadow` / `on`), plan y paso heredan y
   pueden sobrescribir con el mismo patrón que modelo/effort. El primer modo
   activado es `shadow`.
@@ -327,8 +330,10 @@ En **Decisiones con Jev** (barra lateral):
   se registra el fallback y el run sigue normal; sin key no se registra nada.
 - **Actuación sobre el run** (`on`): si la probabilidad de la opción elegida
   alcanza el umbral **0.90**, aplica la acción de Jev:
-  - **continuar**: acepta el resultado del paso y sigue con el siguiente (también
-    si opencode había marcado error).
+  - **continuar**: acepta el resultado del paso y sigue con el siguiente. Si
+    opencode marcó error, solo puede sobrescribirlo cuando Jev clasificó el
+    fallo como transitorio ≥ 0.90; un fallo permanente o sin clasificar mantiene
+    el fallo actual (solo `pedir humano` puede intervenir).
   - **reintentar**: vuelve a ejecutar el mismo paso con tope duro de **2
     reintentos por paso** y **5 por run** (`MaxJevRetriesPerStep`,
     `MaxJevRetriesPerRun`); al tocar el tope sigue el comportamiento actual y lo
@@ -348,24 +353,36 @@ En **Decisiones con Jev** (barra lateral):
   fallo transitorio por encima del umbral habilita reintentar/escalar (y los
   topes siguen aplicando); un fallo permanente o sin clasificación no se
   reintenta y el run sigue el comportamiento actual, con el motivo auditado.
-- **Permisos**: en modo `on`, Jev pre-clasifica el permiso de herramienta como
-  riesgo bajo, dudoso o alto. Solo riesgo **bajo** con probabilidad ≥ 0.90 se
-  responde automáticamente como `once`, y siempre pasa primero por un guard
-  determinístico local: cualquier acción destructiva, de sistema/credenciales
-  o irreversible (rm, sudo, git push --force, DROP TABLE, .env, etc.) queda
-  siempre para humano en cualquier modo. Dudoso, alto, debajo de umbral o
-  fallback también van a humano. Cada decisión queda en `jev_permissions`.
+- **Permisos (allowlist determinística primero)**: auto-aprobar solo puede
+  considerar operaciones conocidas seguras: tests/builds (`go test/build/vet`,
+  `npm test/run build|lint|typecheck`, `pytest`, `cargo test/build/check`,
+  `make test/build/lint/check`), git de lectura
+  (`status/diff/log/show/rev-parse/grep/ls-files`), lectura acotada
+  (`ls/cat/head/tail/grep/rg/wc/file/stat/diff/...`) y `edit`/`write` dentro
+  del proyecto sin `.git`, `.env` ni credenciales. Todo lo demás —comandos
+  desconocidos, flags no permitidas, redirecciones, encadenados, `mv`, `sed -i`,
+  `find -delete`, `curl`, `npm publish`, `git push`, `kubectl`, `terraform`,
+  escritura fuera del proyecto o en `.git`/`.env`/`.ssh`— va directo a humano
+  **sin preguntar a Jev**. Recién si pasa la allowlist, en modo `on`, Jev debe
+  clasificar riesgo **bajo** ≥ 0.90 para responder `once`; dudoso, alto, debajo
+  de umbral o fallback van a humano. En `shadow` todos los permisos se clasifican
+  y auditan (allowlisted/destructive/riesgo) sin aplicar nada. Cada decisión
+  queda en `jev_permissions`.
 - **Circuit breaker**: tras 3 fallos consecutivos del proveedor, las llamadas
   automáticas a Jev fallan rápido durante 30 s (sin pagar el timeout por nodo),
-  y se reintenta una sonda al enfriar.
+  y se reintenta una sonda al enfriar. El chequeo va antes de la cola de
+  llamadas; sin key configurada el resultado sigue siendo `Jev no configurado`
+  sin registrar fallback.
 - **Ruteo de modelo**: antes de ejecutar un paso, Jev sugiere modelo económico o
-  fuerte según la dificultad. En `shadow` registra la sugerencia sin cambiar el
-  modelo; en `on`, si supera 0.90 y `NEXUS_JEV_ECONOMIC_MODEL` /
-  `NEXUS_JEV_STRONG_MODEL` están configurados, aplica el modelo elegido. Queda
-  auditado en `jev_routing`.
+  fuerte según la dificultad (siempre que el paso no tenga un modelo fijado
+  explícitamente en paso o plan; el explícito gana). En `shadow` registra la
+  sugerencia sin cambiar el modelo; en `on`, si supera 0.90 y
+  `NEXUS_JEV_ECONOMIC_MODEL` / `NEXUS_JEV_STRONG_MODEL` están configurados,
+  aplica el modelo elegido. Queda auditado en `jev_routing`.
 - **Optimización de planes**: **Revisar con Jev** en el plan (o
   `POST /api/plans/{id}/review`) calcula un resumen determinístico del historial
-  —runs, costo total, promedio por run completado, costo de Jev, fallos y
+  —runs, costo total, promedio por run completado (solo costos de runs
+  completados), costo de Jev (decisiones de paso, ruteo y permisos), fallos y
   decisiones por paso— y una sugerencia Jev `keep`/`adjust`/`human` sin editar
   el plan. Sin key devuelve igual el historial y señales, sin errores.
 

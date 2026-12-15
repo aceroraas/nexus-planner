@@ -37,10 +37,12 @@ latencia extra.
 - **Fallo seguro:** timeout 2 s, sin reintentos de la llamada a Jev dentro del
   run; error/timeout = fallback al comportamiento actual, registrado.
 - **Estado mínimo:** solo el resumen necesario para juzgar; sin valores ni
-  nombres de secretos, sin rutas locales innecesarias, sin repo completo. A
-  OpenRouter viaja un texto acotado con título, objetivo, resumen de salida
-  truncado, error, tokens y costo; ese texto no se redacta, así que no hay que
-  poner secretos en instrucciones ni en salidas.
+  nombres de secretos agregados desde el vault, sin rutas locales innecesarias,
+  sin repo completo. A OpenRouter viajan textos acotados y sin redacción:
+  título/objetivo/salida truncada/error/tokens/costo; para permisos,
+  acción/comando/recursos/mensaje; para ruteo, plan/etapa/objetivo; para
+  revisión de plan, resumen de historial. No hay que poner secretos en
+  instrucciones, salidas, comandos ni permisos.
 - **Nunca:** auto-aprobar acciones destructivas, quitar gates humanos existentes
   o reemplazar el modelo que ejecuta los nodos. Jev juzga, no trabaja.
 - **Desktop:** paridad por API HTTP en cada entrega, sin duplicar lógica.
@@ -125,13 +127,17 @@ latencia extra.
       `breaker_open`/`breaker_until` visible en `/api/jev/status`.
 - [x] Clasificación de fallo transitorio/permanente en la misma llamada de
       juicio (pregunta `failure_transient`); solo transitorio ≥ 0.90 habilita
-      retry/escalate, el resto sigue el comportamiento actual con motivo
-      auditado y los topes de E3 siguen mandando.
-- [x] Pre-clasificación de riesgo de permisos (`low`/`dubious`/`high`): en modo
-      `on`, solo `low` ≥ 0.90 se responde `once`; guard determinístico local
-      bloquea destructivos/sistema/credenciales en todos los modos. Dudoso,
-      alto, fallback y debajo de umbral van a humano; auditoría en
-      `jev_permissions`.
+      continue/retry/escalate, el resto (permanente o sin clasificar) mantiene el
+      comportamiento actual con motivo auditado y los topes de E3 siguen
+      mandando. `pedir humano` sigue disponible.
+- [x] Pre-clasificación de riesgo de permisos (`low`/`dubious`/`high`):
+      seguridad con **allowlist determinística primero** (tests/builds, git de
+      lectura, lectura acotada, edit/write dentro del proyecto sin
+      `.git`/`.env`/credenciales); lo desconocido/destructivo va directo a
+      humano sin preguntar a Jev. Si pasa la allowlist, en modo `on` solo `low`
+      ≥ 0.90 se responde `once`; dudoso, alto, fallback y debajo de umbral van a
+      humano. En `shadow` se clasifican y auditan todos los permisos sin
+      aplicar; auditoría en `jev_permissions` (allowlisted/destructive/riesgo).
 - [x] Tests: fallo transitorio reintenta y completa, permanente/sin clasificar
       no reintenta, destructivos nunca auto-aprobados en `on`/`shadow`/`off`,
       dudoso/alto/umbral/fallback a humano, breaker fail-fast y recuperación.
@@ -142,11 +148,13 @@ latencia extra.
 
 - [x] Ruteo de modelo por nodo: pregunta `model_route` (económico/fuerte) con
       umbral 0.90 antes del paso; `shadow` registra sin aplicar, `on` aplica con
-      `NEXUS_JEV_ECONOMIC_MODEL` / `NEXUS_JEV_STRONG_MODEL`; auditoría en
-      `jev_routing` visible en run web y desktop.
+      `NEXUS_JEV_ECONOMIC_MODEL` / `NEXUS_JEV_STRONG_MODEL` salvo que paso o
+      plan tengan un modelo fijado explícitamente (el explícito gana); auditoría
+      en `jev_routing` visible en run web y desktop.
 - [x] Historial determinístico por plan (`Store.PlanHistory`): runs, costo total,
-      promedio por run completado, costo Jev, tokens, fallos/decisiones/ruteo
-      por paso y señales repetidas.
+      promedio por run completado usando solo costos de runs completados, costo
+      Jev sumando decisiones de paso + ruteo + permisos, tokens,
+      fallos/decisiones/ruteo por paso y señales repetidas.
 - [x] Revisión de plan con Jev (`POST /api/plans/{id}/review` + botón **Revisar
       con Jev** web/desktop): sugerencia `keep`/`adjust`/`human` con umbral y
       fallback; sin key devuelve historial y señales sin errores ni llamadas.

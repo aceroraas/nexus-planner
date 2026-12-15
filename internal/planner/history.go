@@ -87,6 +87,7 @@ func (s *Store) PlanHistory(ctx context.Context, planID string, limit int) (Plan
 	stepCosts := make([]float64, len(h.Steps))
 	stepInput := make([]int, len(h.Steps))
 	stepOutput := make([]int, len(h.Steps))
+	completedCost := 0.0
 	for _, id := range runIDs {
 		run, err := s.GetRun(ctx, id)
 		if err != nil {
@@ -157,6 +158,7 @@ func (s *Store) PlanHistory(ctx context.Context, planID string, limit int) (Plan
 				}
 			}
 			if rs.JevRouting != nil {
+				h.TotalJevCostUSD += rs.JevRouting.CostUSD
 				if rs.JevRouting.Fallback {
 					sh.Fallbacks++
 				}
@@ -164,11 +166,20 @@ func (s *Store) PlanHistory(ctx context.Context, planID string, limit int) (Plan
 					sh.Routing[rs.JevRouting.Choice]++
 				}
 			}
+			for _, p := range rs.JevPermissions {
+				h.TotalJevCostUSD += p.CostUSD
+				if p.Fallback {
+					sh.Fallbacks++
+				}
+			}
 		}
 		h.TotalCostUSD += runCost
+		if run.Status == RunCompleted {
+			completedCost += runCost
+		}
 	}
 	if h.CompletedRuns > 0 {
-		h.AvgCostCompleted = h.TotalCostUSD / float64(h.CompletedRuns)
+		h.AvgCostCompleted = completedCost / float64(h.CompletedRuns)
 	}
 	for i := range h.Steps {
 		if h.Steps[i].Runs > 0 {
