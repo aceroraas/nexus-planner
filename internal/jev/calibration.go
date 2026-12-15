@@ -571,30 +571,55 @@ func Calibrate(projectID string, records []planner.JevAuditRecord) CalibrationRe
 			fallbacks[t][reason]++
 		}
 	}
+	recordFallback := func(typ, reason string) {
+		if fallbacks[typ] == nil {
+			fallbacks[typ] = map[string]int{}
+		}
+		if reason == "" {
+			reason = "sin motivo"
+		}
+		fallbacks[typ][reason]++
+	}
 	for _, record := range records {
-		if record.Type == "permission" && record.Destructive && record.AutoApproved && record.Probability <= 0 {
-			if rows["permission"] == nil {
-				rows["permission"] = map[int]*CalibrationBucket{}
+		if record.Type == "permission" {
+			if record.Probability <= 0 {
+				// Same contract as applyLearningContribution: a fallback reason
+				// is preserved, and a destructive auto-approval is always a
+				// safety failure even at probability 0, without entering the
+				// probabilistic buckets.
+				if record.Fallback {
+					recordFallback(record.Type, record.FallbackReason)
+				}
+				if record.Destructive && record.AutoApproved {
+					if rows["permission"] == nil {
+						rows["permission"] = map[int]*CalibrationBucket{}
+					}
+					b := rows["permission"][0]
+					if b == nil {
+						b = &CalibrationBucket{}
+						rows["permission"][0] = b
+					}
+					b.DestructiveAutoApproved++
+				}
+				continue
 			}
-			b := rows["permission"][0]
-			if b == nil {
-				b = &CalibrationBucket{}
-				rows["permission"][0] = b
+			risk := record.Risk
+			if risk == "" {
+				risk = record.Choice
 			}
-			b.DestructiveAutoApproved++
+			add(planner.LearningDecision{
+				DecisionID: record.DecisionID, Type: "permission", Choice: record.Choice, Risk: risk,
+				Probability: record.Probability, Threshold: record.Threshold, ThresholdMet: record.ThresholdMet,
+				Applied: record.AutoApproved, Allowlisted: record.Allowlisted, Destructive: record.Destructive,
+				AutoApproved: record.AutoApproved, Fallback: record.Fallback, FallbackReason: record.FallbackReason,
+				CostUSD: record.CostUSD, LatencyMS: record.LatencyMS, Outcome: record.Outcome, OutcomeSource: record.OutcomeSource,
+				Damaging: record.Damaging, HumanDecision: record.HumanDecision,
+			})
+			continue
 		}
 		if record.Fallback {
-			// Fallback reasons are always preserved. Probability-0 fallbacks are
-			// not probabilistic proposals and do not enter calibration buckets.
 			if record.Probability <= 0 {
-				if fallbacks[record.Type] == nil {
-					fallbacks[record.Type] = map[string]int{}
-				}
-				reason := record.FallbackReason
-				if reason == "" {
-					reason = "sin motivo"
-				}
-				fallbacks[record.Type][reason]++
+				recordFallback(record.Type, record.FallbackReason)
 				continue
 			}
 			add(planner.LearningDecision{
@@ -633,21 +658,6 @@ func Calibrate(projectID string, records []planner.JevAuditRecord) CalibrationRe
 					Threshold: record.Threshold, ThresholdMet: record.ThresholdMet, Applied: record.Applied,
 					CostUSD: record.CostUSD, LatencyMS: record.LatencyMS, Outcome: record.Outcome, OutcomeSource: record.OutcomeSource,
 					Damaging: record.Damaging, FallbackReason: record.FallbackReason,
-				})
-			}
-		case "permission":
-			if record.Choice != "" && record.Probability > 0 {
-				risk := record.Risk
-				if risk == "" {
-					risk = record.Choice
-				}
-				add(planner.LearningDecision{
-					DecisionID: record.DecisionID, Type: "permission", Choice: record.Choice, Risk: risk,
-					Probability: record.Probability, Threshold: record.Threshold, ThresholdMet: record.ThresholdMet,
-					Applied: record.AutoApproved, Allowlisted: record.Allowlisted, Destructive: record.Destructive,
-					AutoApproved: record.AutoApproved, Fallback: record.Fallback, FallbackReason: record.FallbackReason,
-					CostUSD: record.CostUSD, LatencyMS: record.LatencyMS, Outcome: record.Outcome, OutcomeSource: record.OutcomeSource,
-					Damaging: record.Damaging, HumanDecision: record.HumanDecision,
 				})
 			}
 		case "analysis":
@@ -692,14 +702,34 @@ func EncodeCalibrationJSONL(records []planner.JevAuditRecord) ([]byte, error) {
 	enc.SetEscapeHTML(false)
 	for _, record := range records {
 		safe := record
+		safe.DecisionID = redactExportText(safe.DecisionID)
+		safe.Type = redactExportText(safe.Type)
+		safe.ProjectID = redactExportText(safe.ProjectID)
+		safe.PlanID = redactExportText(safe.PlanID)
+		safe.RunID = redactExportText(safe.RunID)
+		safe.StepID = redactExportText(safe.StepID)
+		safe.RequestID = redactExportText(safe.RequestID)
+		safe.SessionID = redactExportText(safe.SessionID)
+		safe.Mode = redactExportText(safe.Mode)
 		safe.Question = redactExportText(safe.Question)
 		safe.Options = redactExportOptions(safe.Options)
 		safe.Choice = redactExportText(safe.Choice)
+		safe.Probabilities = planner.RedactJevProbabilities(safe.Probabilities)
+		safe.Risk = redactExportText(safe.Risk)
 		safe.FallbackReason = redactExportText(safe.FallbackReason)
 		safe.SkippedReason = redactExportText(safe.SkippedReason)
+		safe.Model = redactExportText(safe.Model)
+		safe.ModelUsed = redactExportText(safe.ModelUsed)
+		safe.FailureClass = redactExportText(safe.FailureClass)
+		safe.AnalysisCause = redactExportText(safe.AnalysisCause)
+		safe.AnalysisRetry = redactExportText(safe.AnalysisRetry)
+		safe.AnalysisWeakStep = redactExportText(safe.AnalysisWeakStep)
+		safe.AnalysisWeakTitle = redactExportText(safe.AnalysisWeakTitle)
+		safe.Outcome = redactExportText(safe.Outcome)
+		safe.OutcomeSource = redactExportText(safe.OutcomeSource)
 		safe.OutcomeNote = redactExportText(safe.OutcomeNote)
 		safe.HumanDecision = redactExportText(safe.HumanDecision)
-		safe.AnalysisWeakTitle = redactExportText(safe.AnalysisWeakTitle)
+		safe.RetryOutcome = redactExportText(safe.RetryOutcome)
 		if err := enc.Encode(safe); err != nil {
 			return nil, err
 		}
@@ -753,14 +783,16 @@ func EncodeLearningJSONL(rows []planner.LearningDecision) ([]byte, error) {
 			HumanWaitMS          int               `json:"human_wait_ms,omitempty"`
 			PermissionWaitMS     int               `json:"permission_wait_ms,omitempty"`
 		}{
-			DecisionID: row.DecisionID, Type: row.Type, ProjectID: row.ProjectID, Mode: row.Mode,
+			DecisionID: redactExportText(row.DecisionID), Type: redactExportText(row.Type),
+			ProjectID: redactExportText(row.ProjectID), Mode: redactExportText(row.Mode),
 			Question: redactExportText(row.Question), Options: redactExportOptions(row.Options),
 			Choice: redactExportText(row.Choice), Risk: redactExportText(row.Risk), Action: redactExportAction(row.Action),
 			Probability: row.Probability, Threshold: row.Threshold, ThresholdMet: row.ThresholdMet, Applied: row.Applied,
 			Allowlisted: row.Allowlisted, Destructive: row.Destructive, AutoApproved: row.AutoApproved,
 			Fallback: row.Fallback, FallbackReason: redactExportText(row.FallbackReason),
 			SkippedReason: redactExportText(row.SkippedReason),
-			CostUSD:       row.CostUSD, LatencyMS: row.LatencyMS, Outcome: row.Outcome, OutcomeSource: row.OutcomeSource,
+			CostUSD:       row.CostUSD, LatencyMS: row.LatencyMS,
+			Outcome: redactExportText(row.Outcome), OutcomeSource: redactExportText(row.OutcomeSource),
 			OutcomeNote: redactExportText(row.OutcomeNote),
 			Damaging:    row.Damaging, HumanDecision: redactExportText(row.HumanDecision), RetryOutcome: redactExportText(row.RetryOutcome),
 			Attempt: row.Attempt, StepInputTokens: row.StepInputTokens, StepCacheReadTokens: row.StepCacheReadTokens,

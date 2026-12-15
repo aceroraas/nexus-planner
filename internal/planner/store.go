@@ -39,10 +39,16 @@ func Open(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	// Any active reply claim from a previous process is orphaned (the HTTP
-	// reply goroutine died with it); free it so a human can resolve the
-	// permission. Completed claims stay to prevent duplicate replies.
-	_, _ = db.ExecContext(context.Background(), `DELETE FROM permission_reply_claims WHERE active=1`)
+	// Expire only abandoned in-flight claims. Fresh claims belong to another
+	// live process/store and must never be stolen by a second Open.
+	if err := s.reapExpiredPermissionClaims(context.Background()); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := s.sanitizeLegacyTelemetry(context.Background()); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	_ = s.backfillTelemetryLearning(context.Background())
 	return s, nil
 }

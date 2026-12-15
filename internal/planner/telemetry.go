@@ -603,6 +603,7 @@ func (s *Store) RecordStepAttempt(ctx context.Context, a TelemetryStepAttempt) e
 	if a.CreatedAt.IsZero() {
 		a.CreatedAt = now()
 	}
+	a.ModelUsed = RedactJevText(a.ModelUsed)
 	var started, finished any
 	if a.StartedAt != nil {
 		started = stamp(*a.StartedAt)
@@ -632,6 +633,7 @@ func (s *Store) StepAttempts(ctx context.Context, runID string) ([]TelemetryStep
 		if err := rows.Scan(&a.ID, &a.RunID, &a.StepID, &a.ProjectID, &a.PlanID, &a.Attempt, &a.Status, &a.ModelUsed, &a.InputTokens, &a.CacheReadTokens, &a.CacheWriteTokens, &a.OutputTokens, &a.ReasoningTokens, &a.CostUSD, &a.DurationMS, &a.HumanWaitMS, &a.PermissionWaitMS, &started, &finished, &created); err != nil {
 			return nil, err
 		}
+		a.ModelUsed = RedactJevText(a.ModelUsed)
 		a.StartedAt = parseStampPtr(started)
 		a.FinishedAt = parseStampPtr(finished)
 		a.CreatedAt = parseStamp(created)
@@ -647,6 +649,8 @@ func (s *Store) RecordTelemetryEvent(ctx context.Context, e TelemetryEvent) erro
 	if e.CreatedAt.IsZero() {
 		e.CreatedAt = now()
 	}
+	e.Actor = RedactJevText(e.Actor)
+	e.Decision = RedactJevText(e.Decision)
 	var resolved any
 	if e.ResolvedAt != nil {
 		resolved = stamp(*e.ResolvedAt)
@@ -665,6 +669,8 @@ func (s *Store) OpenTelemetryEventID(ctx context.Context, e TelemetryEvent) (str
 	if e.CreatedAt.IsZero() {
 		e.CreatedAt = now()
 	}
+	e.Actor = RedactJevText(e.Actor)
+	e.Decision = RedactJevText(e.Decision)
 	_, err := s.db.ExecContext(ctx, `INSERT INTO telemetry_events(id,project_id,run_id,step_id,session_id,kind,actor,ref_id,decision,wait_ms,created_at,resolved_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL)`,
 		e.ID, e.ProjectID, e.RunID, e.StepID, e.SessionID, e.Kind, e.Actor, e.RefID, e.Decision, 0, stamp(e.CreatedAt))
@@ -675,6 +681,7 @@ func (s *Store) ResolveTelemetryEventID(ctx context.Context, id, actor, decision
 	if id == "" {
 		return nil
 	}
+	actor, decision = RedactJevText(actor), RedactJevText(decision)
 	_, err := s.db.ExecContext(ctx, `UPDATE telemetry_events SET actor=?, decision=?, wait_ms=?, resolved_at=? WHERE id=? AND resolved_at IS NULL`,
 		actor, decision, waitMS, stamp(resolvedAt), id)
 	return err
@@ -751,6 +758,7 @@ type securityPermissionRecord struct {
 }
 
 func securityPermissionMinimal(rec JevPermissionDecision) securityPermissionRecord {
+	rec = sanitizePermissionDecision(rec)
 	out := securityPermissionRecord{
 		ID: rec.ID, RequestID: rec.RequestID, SessionID: rec.SessionID,
 		Risk: rec.Risk, Probability: rec.Probability,
@@ -780,6 +788,7 @@ func (s *Store) SaveSecurityPermissionAudit(ctx context.Context, rec JevPermissi
 	if rec.CreatedAt.IsZero() {
 		rec.CreatedAt = now()
 	}
+	rec = sanitizePermissionDecision(rec)
 	raw, err := encodeSecurityPermission(rec)
 	if err != nil {
 		return err
@@ -816,12 +825,25 @@ func permissionClaimKey(sessionID, requestID string) string {
 	return strings.TrimSpace(sessionID) + "/" + strings.TrimSpace(requestID)
 }
 
-// ClaimPermissionReply atomically claims the single reply for a permission
-// request. Exactly one auto/human caller can ever answer it.
 // PermissionClaimTTL bounds an in-flight reply claim. A completed claim stays
 // active=0 forever to block duplicate replies; an active claim older than this
 // can be taken over (e.g. after a crash that left the permission pending).
 var PermissionClaimTTL = 15 * time.Second
+
+// NewPermissionClaimOwner returns a unique owner token for one claim attempt.
+// Callers must re-check ownership with this token immediately before replying
+// so an expired claim taken over by another caller cannot reply twice.
+func NewPermissionClaimOwner(role string) string {
+	role = strings.TrimSpace(role)
+	if role == "" {
+		role = "caller"
+	}
+	return role + ":" + newID()
+}
+
+func permissionClaimExpiredAt(claimed, nowTime time.Time) bool {
+	return claimed.IsZero() || nowTime.Sub(claimed) >= PermissionClaimTTL
+}
 
 // ClaimPermissionReply atomically claims the single reply for a permission
 // request. Exactly one auto/human caller can answer it; completed claims block
@@ -829,8 +851,12 @@ var PermissionClaimTTL = 15 * time.Second
 func (s *Store) ClaimPermissionReply(ctx context.Context, sessionID, requestID, owner string) (bool, error) {
 	requestID = strings.TrimSpace(requestID)
 	sessionID = strings.TrimSpace(sessionID)
+	owner = strings.TrimSpace(owner)
 	if requestID == "" {
 		return false, fmt.Errorf("request id requerido")
+	}
+	if owner == "" {
+		owner = NewPermissionClaimOwner("caller")
 	}
 	key := permissionClaimKey(sessionID, requestID)
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -855,9 +881,7 @@ func (s *Store) ClaimPermissionReply(ctx context.Context, sessionID, requestID, 
 	if active == 0 {
 		return false, nil
 	}
-	claimed := parseStamp(claimedRaw)
-	expired := claimed.IsZero() || nowTime.Sub(claimed) >= PermissionClaimTTL
-	if !expired {
+	if !permissionClaimExpiredAt(parseStamp(claimedRaw), nowTime) {
 		return false, nil
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE permission_reply_claims SET owner=?, session_id=?, request_id=?, active=1, claimed_at=? WHERE claim_key=?`,
@@ -867,11 +891,56 @@ func (s *Store) ClaimPermissionReply(ctx context.Context, sessionID, requestID, 
 	return true, tx.Commit()
 }
 
+// PermissionClaimState returns the current claim owner/state for diagnostics
+// and safe rollback decisions.
+func (s *Store) PermissionClaimState(ctx context.Context, sessionID, requestID string) (owner string, active, expired bool, err error) {
+	var claimedRaw string
+	var activeInt int
+	err = s.db.QueryRowContext(ctx, `SELECT owner,active,claimed_at FROM permission_reply_claims WHERE claim_key=?`,
+		permissionClaimKey(sessionID, requestID)).Scan(&owner, &activeInt, &claimedRaw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, false, nil
+	}
+	if err != nil {
+		return "", false, false, err
+	}
+	active = activeInt == 1
+	expired = active && permissionClaimExpiredAt(parseStamp(claimedRaw), now())
+	return owner, active, expired, nil
+}
+
+// PermissionClaimOwned reports whether the caller still owns a fresh
+// in-flight claim. Callers must check this before replying to opencode; an
+// expired or taken-over claim must not answer.
+func (s *Store) PermissionClaimOwned(ctx context.Context, sessionID, requestID, owner string) (bool, error) {
+	owner = strings.TrimSpace(owner)
+	if owner == "" {
+		return false, nil
+	}
+	currentOwner, active, expired, err := s.PermissionClaimState(ctx, sessionID, requestID)
+	if err != nil {
+		return false, err
+	}
+	return active && !expired && currentOwner == owner, nil
+}
+
 // MarkPermissionReplyCompleted keeps the claim as a permanent duplicate guard
 // after a successful external reply.
 func (s *Store) MarkPermissionReplyCompleted(ctx context.Context, sessionID, requestID string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE permission_reply_claims SET active=0 WHERE claim_key=?`, permissionClaimKey(sessionID, requestID))
 	return err
+}
+
+// MarkPermissionReplyCompletedOwned completes the claim only if this caller
+// still owns it, so a stale original cannot mark a takeover as completed.
+func (s *Store) MarkPermissionReplyCompletedOwned(ctx context.Context, sessionID, requestID, owner string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE permission_reply_claims SET active=0 WHERE claim_key=? AND owner=? AND active=1`,
+		permissionClaimKey(sessionID, requestID), strings.TrimSpace(owner))
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
 
 // ReleasePermissionReply frees a claim when the external reply was not sent,
@@ -881,27 +950,90 @@ func (s *Store) ReleasePermissionReply(ctx context.Context, sessionID, requestID
 	return err
 }
 
-func clearPermissionAuditsPreservingActiveClaims(ctx context.Context, tx *sql.Tx) error {
-	active := map[string]bool{}
-	rows, err := tx.QueryContext(ctx, `SELECT session_id,request_id FROM permission_reply_claims WHERE active=1`)
+// ReleasePermissionReplyOwned frees only this caller's active claim; a stale
+// original cannot delete a takeover's claim.
+func (s *Store) ReleasePermissionReplyOwned(ctx context.Context, sessionID, requestID, owner string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM permission_reply_claims WHERE claim_key=? AND owner=? AND active=1`,
+		permissionClaimKey(sessionID, requestID), strings.TrimSpace(owner))
+	return err
+}
+
+// reapExpiredPermissionClaims removes abandoned in-flight claims without
+// touching fresh claims owned by another live process.
+func (s *Store) reapExpiredPermissionClaims(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT claim_key,claimed_at FROM permission_reply_claims WHERE active=1`)
 	if err != nil {
 		return err
 	}
+	var expired []string
+	nowTime := now()
 	for rows.Next() {
-		var sid, rid string
-		if err := rows.Scan(&sid, &rid); err != nil {
+		var key, claimedRaw string
+		if err := rows.Scan(&key, &claimedRaw); err != nil {
 			rows.Close()
 			return err
 		}
-		active[permissionClaimKey(sid, rid)] = true
+		if permissionClaimExpiredAt(parseStamp(claimedRaw), nowTime) {
+			expired = append(expired, key)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
 		return err
 	}
 	rows.Close()
-	// Security audits belonging to claims that are mid-reply survive this wipe
-	// so an auto-approval cannot lose its audit between persistence and reply.
+	for _, key := range expired {
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM permission_reply_claims WHERE claim_key=? AND active=1`, key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func clearPermissionAuditsPreservingActiveClaims(ctx context.Context, tx *sql.Tx) error {
+	nowTime := now()
+	active := map[string]bool{}
+	var expiredKeys []string
+	rows, err := tx.QueryContext(ctx, `SELECT claim_key,session_id,request_id,claimed_at FROM permission_reply_claims WHERE active=1`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var key, sid, rid, claimedRaw string
+		if err := rows.Scan(&key, &sid, &rid, &claimedRaw); err != nil {
+			rows.Close()
+			return err
+		}
+		if permissionClaimExpiredAt(parseStamp(claimedRaw), nowTime) {
+			expiredKeys = append(expiredKeys, key)
+			continue
+		}
+		if sid == "" || rid == "" {
+			if left, right, ok := strings.Cut(key, "/"); ok {
+				if sid == "" {
+					sid = left
+				}
+				if rid == "" {
+					rid = right
+				}
+			}
+		}
+		active[permissionClaimKey(sid, rid)] = true
+		active[key] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, key := range expiredKeys {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM permission_reply_claims WHERE claim_key=? AND active=1`, key); err != nil {
+			return err
+		}
+	}
+	// Security audits belonging to live claims that are mid-reply survive this
+	// wipe so an auto-approval cannot lose its audit between persistence and
+	// reply. Expired/completed claims never keep audits forever.
 	srows, err := tx.QueryContext(ctx, `SELECT id,session_id,request_id FROM security_permission_audits`)
 	if err != nil {
 		return err
@@ -928,7 +1060,7 @@ func clearPermissionAuditsPreservingActiveClaims(ctx context.Context, tx *sql.Tx
 		}
 	}
 	// Legacy assistant audits are full JSON records; preserve those whose
-	// request matches an active claim.
+	// request matches a live active claim.
 	arows, err := tx.QueryContext(ctx, `SELECT id,session_id,record FROM assistant_permission_audits`)
 	if err != nil {
 		return err
@@ -963,7 +1095,7 @@ func clearPermissionAuditsPreservingActiveClaims(ctx context.Context, tx *sql.Tx
 // to the security audit, updates the embedded run/assistant records when they
 // exist, and when telemetry is enabled updates learning outcomes + events.
 func (s *Store) ResolvePermissionDecision(ctx context.Context, projectID, runID, sessionID, requestID, decision string, telemetryOn bool) error {
-	decision = strings.TrimSpace(decision)
+	decision = RedactJevText(strings.TrimSpace(decision))
 	nowTime := now()
 	// 1) Security audit row.
 	var secID, secRaw, secSession, secProject string
@@ -1095,7 +1227,7 @@ func (s *Store) ResolvePermissionDecision(ctx context.Context, projectID, runID,
 						p.Damaging = false
 					}
 					changed = true
-					if telemetryOn && (p.Probability > 0 || p.Fallback) {
+					if telemetryOn && PermissionLearningRelevant(*p) {
 						row := learningFromPermission(projectID, run.PlanID, runID, rs.ID, *p)
 						row.Attempt = p.Attempt
 						m := metricsFor(rs, p.Attempt)
@@ -1116,7 +1248,7 @@ func (s *Store) ResolvePermissionDecision(ctx context.Context, projectID, runID,
 		}
 	}
 	// 3) Assistant permission legacy record + security outcome learning.
-	if haveSec && telemetryOn && !learningUpdated && secRec.Probability > 0 {
+	if haveSec && telemetryOn && !learningUpdated && PermissionLearningRelevant(secRec) {
 		rec := secRec
 		outcome, note := humanPermissionOutcome(rec.Risk, decision)
 		rec.Outcome = outcome
@@ -1182,6 +1314,14 @@ func humanPermissionOutcome(risk, decision string) (string, string) {
 		}
 		return JevOutcomeHumanGateHit, "decisión humana sobre riesgo " + risk
 	}
+}
+
+// PermissionLearningRelevant keeps every permission record with a
+// probabilistic verdict, fallback or destructive/auto-approved safety signal.
+// Destructive probability-0 auto-approvals must reach the learned layer so the
+// calibration criterion can block ready from every production path.
+func PermissionLearningRelevant(p JevPermissionDecision) bool {
+	return p.Probability > 0 || p.Fallback || p.Destructive || p.AutoApproved
 }
 
 func learningFromPermission(projectID, planID, runID, stepID string, p JevPermissionDecision) LearningDecision {
@@ -1319,9 +1459,26 @@ func preserveExplicitLearning(old, row LearningDecision) LearningDecision {
 	explicit := func(source string) bool {
 		return source == JevOutcomeSourceHuman || source == JevOutcomeSourcePostHoc
 	}
-	// A stale run snapshot without the label must not erase a human/post-hoc
-	// label that was recorded in the learned layer in the meantime.
-	if old.Outcome != "" && explicit(old.OutcomeSource) && !(row.Outcome != "" && explicit(row.OutcomeSource)) {
+	keepOldLabel := false
+	switch {
+	case old.Outcome != "" && row.Outcome == "":
+		keepOldLabel = true
+	case old.Outcome != "" && explicit(old.OutcomeSource):
+		if !(row.Outcome != "" && explicit(row.OutcomeSource)) {
+			keepOldLabel = true
+		} else if row.LabeledAt == nil || (old.LabeledAt != nil && !row.LabeledAt.After(*old.LabeledAt)) {
+			// Two explicit labels: only a strictly newer re-label may replace
+			// the previous human/post-hoc label. A stale snapshot carrying the
+			// old label must not undo it.
+			keepOldLabel = true
+		}
+	default:
+		if old.Outcome != "" && row.Outcome != "" && old.LabeledAt != nil &&
+			(row.LabeledAt == nil || !row.LabeledAt.After(*old.LabeledAt)) {
+			keepOldLabel = true
+		}
+	}
+	if keepOldLabel {
 		row.Outcome = old.Outcome
 		row.OutcomeSource = old.OutcomeSource
 		row.LabeledAt = old.LabeledAt
@@ -1330,27 +1487,35 @@ func preserveExplicitLearning(old, row LearningDecision) LearningDecision {
 		row.RetryOutcome = old.RetryOutcome
 		row.HumanDecision = old.HumanDecision
 	}
-	if old.OutcomeNote != "" && row.OutcomeNote == "" && explicit(row.OutcomeSource) {
-		row.OutcomeNote = old.OutcomeNote
+	// A stale snapshot carrying older metrics must not overwrite better ones.
+	// Keep the highest observed value per metric; legitimate finalization only
+	// increases accumulated tokens/cost/duration.
+	maxInt := func(oldV, newV int) int {
+		if oldV > newV {
+			return oldV
+		}
+		return newV
 	}
-	if row.StepInputTokens == 0 && old.StepInputTokens != 0 {
-		row.StepInputTokens = old.StepInputTokens
-		row.StepCacheReadTokens = old.StepCacheReadTokens
-		row.StepCacheWriteTokens = old.StepCacheWriteTokens
-		row.StepOutputTokens = old.StepOutputTokens
-		row.StepReasoningTokens = old.StepReasoningTokens
-		row.StepCostUSD = old.StepCostUSD
-		row.StepDurationMS = old.StepDurationMS
-		row.HumanWaitMS = old.HumanWaitMS
-		row.PermissionWaitMS = old.PermissionWaitMS
-		row.Attempt = old.Attempt
+	maxFloat := func(oldV, newV float64) float64 {
+		if oldV > newV {
+			return oldV
+		}
+		return newV
 	}
-	if row.CostUSD == 0 && old.CostUSD != 0 {
-		row.CostUSD = old.CostUSD
-	}
-	if row.LatencyMS == 0 && old.LatencyMS != 0 {
-		row.LatencyMS = old.LatencyMS
-	}
+	row.StepInputTokens = maxInt(old.StepInputTokens, row.StepInputTokens)
+	row.StepCacheReadTokens = maxInt(old.StepCacheReadTokens, row.StepCacheReadTokens)
+	row.StepCacheWriteTokens = maxInt(old.StepCacheWriteTokens, row.StepCacheWriteTokens)
+	row.StepOutputTokens = maxInt(old.StepOutputTokens, row.StepOutputTokens)
+	row.StepReasoningTokens = maxInt(old.StepReasoningTokens, row.StepReasoningTokens)
+	row.StepCostUSD = maxFloat(old.StepCostUSD, row.StepCostUSD)
+	row.StepDurationMS = maxInt(old.StepDurationMS, row.StepDurationMS)
+	row.HumanWaitMS = maxInt(old.HumanWaitMS, row.HumanWaitMS)
+	row.PermissionWaitMS = maxInt(old.PermissionWaitMS, row.PermissionWaitMS)
+	row.Attempt = maxInt(old.Attempt, row.Attempt)
+	row.CostUSD = maxFloat(old.CostUSD, row.CostUSD)
+	row.LatencyMS = maxInt(old.LatencyMS, row.LatencyMS)
+	row.CacheReadTokens = maxInt(old.CacheReadTokens, row.CacheReadTokens)
+	row.CacheWriteTokens = maxInt(old.CacheWriteTokens, row.CacheWriteTokens)
 	return row
 }
 
@@ -1613,7 +1778,7 @@ func (s *Store) RecordRunLearning(ctx context.Context, projectID, planID string,
 			}
 		}
 		for _, p := range rs.JevPermissions {
-			if p.ID == "" || (p.Probability <= 0 && !p.Fallback) {
+			if p.ID == "" || !PermissionLearningRelevant(p) {
 				continue
 			}
 			row := learningFromPermission(projectID, planID, run.ID, rs.ID, p)
@@ -1834,7 +1999,7 @@ func (s *Store) ListPlanReviews(ctx context.Context, planID string, limit int) (
 		if err := json.Unmarshal([]byte(raw), &r); err != nil {
 			return nil, err
 		}
-		out = append(out, r)
+		out = append(out, sanitizePlanReview(r))
 	}
 	return out, rows.Err()
 }
@@ -1853,7 +2018,7 @@ func (s *Store) LookupLearningDecision(ctx context.Context, decisionID string) (
 	if err != nil {
 		return LearningDecision{}, false, err
 	}
-	return row, true, nil
+	return sanitizeLearningDecision(row), true, nil
 }
 
 // ListLearningDecisions returns the safe learning rows for a project (or all).
@@ -1902,7 +2067,7 @@ func (s *Store) ListLearningDecisions(ctx context.Context, projectID string) ([]
 		}
 		row.LabeledAt = parseStampPtr(labeled)
 		row.CreatedAt = parseStamp(created)
-		out = append(out, row)
+		out = append(out, sanitizeLearningDecision(row))
 	}
 	return out, rows.Err()
 }
@@ -2083,7 +2248,7 @@ func (s *Store) backfillTelemetryLearning(ctx context.Context) error {
 			return nil
 		}
 		_ = s.SaveSecurityPermissionAudit(ctx, item.rec, "", "", item.projectID)
-		if item.rec.Probability > 0 || item.rec.Fallback {
+		if PermissionLearningRelevant(item.rec) {
 			if stale() {
 				return nil
 			}
@@ -2164,6 +2329,8 @@ func (s *Store) TelemetryEvents(ctx context.Context, projectID, runID string) ([
 		}
 		e.CreatedAt = parseStamp(created)
 		e.ResolvedAt = parseStampPtr(resolved)
+		e.Actor = RedactJevText(e.Actor)
+		e.Decision = RedactJevText(e.Decision)
 		out = append(out, e)
 	}
 	return out, rows.Err()
@@ -2196,7 +2363,7 @@ func (s *Store) SecurityPermissionAudits(ctx context.Context, projectID string) 
 		if rec.ID == "" {
 			rec.ID = id
 		}
-		out = append(out, rec)
+		out = append(out, sanitizePermissionDecision(rec))
 	}
 	return out, rows.Err()
 }

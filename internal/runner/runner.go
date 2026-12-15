@@ -1270,9 +1270,11 @@ func (r *Runner) autoApprovePermission(ctx context.Context, projectRoot, runID s
 		r.appendPermissionDecision(ctx, projectID, runID, rs, record)
 		return false
 	}
-	// Claim exactly one reply before persisting the approval audit. If another
-	// caller (human or auto) already claimed/answered, never reply twice.
-	claimed, claimErr := r.store.ClaimPermissionReply(ctx, item.SessionID, item.ID, "runner")
+	// Claim exactly one reply before persisting the approval audit. The owner
+	// token is unique to this attempt and is re-checked immediately before
+	// answering opencode so a delayed original cannot reply after a takeover.
+	claimOwner := planner.NewPermissionClaimOwner("runner")
+	claimed, claimErr := r.store.ClaimPermissionReply(ctx, item.SessionID, item.ID, claimOwner)
 	if claimErr != nil {
 		r.logger.Warn("run.jev_permission_claim", "run", runID, "step", rs.ID, "err", claimErr)
 		return false
@@ -1285,8 +1287,14 @@ func (r *Runner) autoApprovePermission(ctx context.Context, projectRoot, runID s
 	// failure after the reply must never leave an auto-approval without a record.
 	record.AutoApproved = true
 	if err := r.appendPermissionDecision(ctx, projectID, runID, rs, record); err != nil {
-		_ = r.store.ReleasePermissionReply(context.Background(), item.SessionID, item.ID)
+		_ = r.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
 		r.logger.Warn("run.jev_permission_auto_rejected", "run", runID, "step", rs.ID, "err", err)
+		return false
+	}
+	owned, ownErr := r.store.PermissionClaimOwned(ctx, item.SessionID, item.ID, claimOwner)
+	if ownErr != nil || !owned {
+		r.rollbackLostPermissionClaim(context.Background(), projectID, runID, rs, item, record, claimOwner)
+		r.logger.Info("run.jev_permission_claim_lost", "run", runID, "step", rs.ID, "request", item.ID)
 		return false
 	}
 	replyCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -1300,12 +1308,21 @@ func (r *Runner) autoApprovePermission(ctx context.Context, projectRoot, runID s
 		rollbackCtx, rollbackCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = r.appendPermissionDecision(rollbackCtx, projectID, runID, rs, record)
 		rollbackCancel()
-		_ = r.store.ReleasePermissionReply(context.Background(), item.SessionID, item.ID)
+		_ = r.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
 		return false
 	}
-	_ = r.store.MarkPermissionReplyCompleted(context.Background(), item.SessionID, item.ID)
+	_, _ = r.store.MarkPermissionReplyCompletedOwned(context.Background(), item.SessionID, item.ID, claimOwner)
 	r.logger.Info("jev.permission_auto_approved", "run", runID, "step", rs.ID, "action", item.Action, "probability", decision.Probability)
 	return true
+}
+
+func (r *Runner) rollbackLostPermissionClaim(ctx context.Context, projectID, runID string, rs *planner.RunStep, item opencode.PermissionRequest, record planner.JevPermissionDecision, claimOwner string) {
+	rollbackCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	record.AutoApproved = false
+	record.SkippedReason = "claim de respuesta vencido antes de responder"
+	_ = r.appendPermissionDecision(rollbackCtx, projectID, runID, rs, record)
+	_ = r.store.ReleasePermissionReplyOwned(rollbackCtx, item.SessionID, item.ID, claimOwner)
 }
 
 func (r *Runner) recordAttemptTelemetry(ctx context.Context, plan planner.Plan, project planner.Project, runID string, rs *planner.RunStep) {

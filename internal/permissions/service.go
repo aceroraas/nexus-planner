@@ -52,21 +52,27 @@ func (s *Service) ReplyPermission(ctx context.Context, runID, requestID, decisio
 	}
 	for _, item := range items {
 		if item.ID == requestID && sessions[item.SessionID] {
-			claimed, claimErr := s.store.ClaimPermissionReply(ctx, item.SessionID, item.ID, "human-run")
+			claimOwner := planner.NewPermissionClaimOwner("human-run")
+			claimed, claimErr := s.store.ClaimPermissionReply(ctx, item.SessionID, item.ID, claimOwner)
 			if claimErr != nil {
 				return claimErr
 			}
 			if !claimed {
 				return planner.ErrPermissionClaimed
 			}
+			owned, ownErr := s.store.PermissionClaimOwned(ctx, item.SessionID, item.ID, claimOwner)
+			if ownErr != nil || !owned {
+				_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+				return planner.ErrPermissionClaimed
+			}
 			if decision == "always" {
 				_ = s.store.SetToolPolicy(ctx, project.ID, item.Action, "allow")
 			}
 			if err := s.oc.ReplyPermission(ctx, item.SessionID, item.ID, decision, ""); err != nil {
-				_ = s.store.ReleasePermissionReply(context.Background(), item.SessionID, item.ID)
+				_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
 				return err
 			}
-			_ = s.store.MarkPermissionReplyCompleted(context.Background(), item.SessionID, item.ID)
+			_, _ = s.store.MarkPermissionReplyCompletedOwned(context.Background(), item.SessionID, item.ID, claimOwner)
 			_ = s.store.ResolvePermissionDecision(ctx, project.ID, run.ID, "", item.ID, decision, s.store.TelemetryEnabled(ctx))
 			return nil
 		}

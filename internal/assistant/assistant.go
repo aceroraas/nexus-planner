@@ -1808,21 +1808,27 @@ func (s *Service) ReplyGlobalPermission(ctx context.Context, requestID, decision
 		if item.ID != requestID || item.SessionID != sessionID {
 			continue
 		}
-		claimed, claimErr := s.store.ClaimPermissionReply(ctx, item.SessionID, item.ID, "human-global")
+		claimOwner := planner.NewPermissionClaimOwner("human-global")
+		claimed, claimErr := s.store.ClaimPermissionReply(ctx, item.SessionID, item.ID, claimOwner)
 		if claimErr != nil {
 			return claimErr
 		}
 		if !claimed {
 			return planner.ErrPermissionClaimed
 		}
+		owned, ownErr := s.store.PermissionClaimOwned(ctx, item.SessionID, item.ID, claimOwner)
+		if ownErr != nil || !owned {
+			_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+			return planner.ErrPermissionClaimed
+		}
 		if decision == "always" {
 			_ = s.store.SetToolPolicy(ctx, "", item.Action, "allow")
 		}
 		if err := s.client.ReplyPermission(ctx, item.SessionID, item.ID, decision, message); err != nil {
-			_ = s.store.ReleasePermissionReply(context.Background(), item.SessionID, item.ID)
+			_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
 			return err
 		}
-		_ = s.store.MarkPermissionReplyCompleted(context.Background(), item.SessionID, item.ID)
+		_, _ = s.store.MarkPermissionReplyCompletedOwned(context.Background(), item.SessionID, item.ID, claimOwner)
 		_ = s.store.ResolvePermissionDecision(ctx, "", "", item.SessionID, item.ID, decision, s.store.TelemetryEnabled(ctx))
 		return nil
 	}
@@ -1961,7 +1967,7 @@ func (s *Service) saveAssistantPermissionAudit(ctx context.Context, projectID st
 		_ = s.store.SaveSecurityPermissionAudit(ctx, rollback, "", "", projectID)
 		return err
 	}
-	if telemetryOn && (record.Probability > 0 || record.Fallback) {
+	if telemetryOn && planner.PermissionLearningRelevant(record) {
 		row := planner.LearningDecision{
 			DecisionID: record.ID, Type: "permission", ProjectID: projectID,
 			Mode: record.Mode, Question: record.Question, Options: record.Options,
@@ -2076,9 +2082,11 @@ func (s *Service) handleAssistantPermission(ctx context.Context, projectID, root
 		s.saveAssistantPermissionAudit(ctx, projectID, record)
 		return false
 	}
-	// Claim exactly one reply before persisting the approval audit. If another
-	// caller (human or auto) already claimed/answered, never reply twice.
-	claimed, claimErr := s.store.ClaimPermissionReply(ctx, item.SessionID, item.ID, "assistant")
+	// Claim exactly one reply before persisting the approval audit. The unique
+	// owner token is re-checked before answering so a delayed original cannot
+	// reply after an expired claim was taken over.
+	claimOwner := planner.NewPermissionClaimOwner("assistant")
+	claimed, claimErr := s.store.ClaimPermissionReply(ctx, item.SessionID, item.ID, claimOwner)
 	if claimErr != nil {
 		s.logger.Warn("assistant.jev_permission_claim", "request", item.ID, "err", claimErr)
 		return false
@@ -2091,8 +2099,19 @@ func (s *Service) handleAssistantPermission(ctx context.Context, projectID, root
 	// never leave an auto-approval without a persisted record.
 	record.AutoApproved = true
 	if err := s.saveAssistantPermissionAudit(ctx, projectID, record); err != nil {
-		_ = s.store.ReleasePermissionReply(context.Background(), item.SessionID, item.ID)
+		_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
 		s.logger.Warn("assistant.jev_permission_auto_rejected", "request", item.ID, "err", err)
+		return false
+	}
+	owned, ownErr := s.store.PermissionClaimOwned(ctx, item.SessionID, item.ID, claimOwner)
+	if ownErr != nil || !owned {
+		record.AutoApproved = false
+		record.SkippedReason = "claim de respuesta vencido antes de responder"
+		rollbackCtx, rollbackCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = s.saveAssistantPermissionAudit(rollbackCtx, projectID, record)
+		rollbackCancel()
+		_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+		s.logger.Info("assistant.jev_permission_claim_lost", "request", item.ID)
 		return false
 	}
 	replyCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -2106,10 +2125,10 @@ func (s *Service) handleAssistantPermission(ctx context.Context, projectID, root
 		rollbackCtx, rollbackCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = s.saveAssistantPermissionAudit(rollbackCtx, projectID, record)
 		rollbackCancel()
-		_ = s.store.ReleasePermissionReply(context.Background(), item.SessionID, item.ID)
+		_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
 		return false
 	}
-	_ = s.store.MarkPermissionReplyCompleted(context.Background(), item.SessionID, item.ID)
+	_, _ = s.store.MarkPermissionReplyCompletedOwned(context.Background(), item.SessionID, item.ID, claimOwner)
 	if telemetryOn && eventID != "" {
 		wait := int(time.Since(now).Milliseconds())
 		if wait < 0 {

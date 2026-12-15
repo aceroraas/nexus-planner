@@ -2579,7 +2579,8 @@ func (s *Server) replyRunPermission(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, item := range items {
 		if item.ID == r.PathValue("requestID") && sessions[item.SessionID] {
-			claimed, claimErr := s.store.ClaimPermissionReply(r.Context(), item.SessionID, item.ID, "human-run")
+			claimOwner := planner.NewPermissionClaimOwner("human-run")
+			claimed, claimErr := s.store.ClaimPermissionReply(r.Context(), item.SessionID, item.ID, claimOwner)
 			if claimErr != nil {
 				s.fail(w, claimErr)
 				return
@@ -2588,12 +2589,18 @@ func (s *Server) replyRunPermission(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusConflict, "el permiso ya fue respondido", planner.ErrPermissionClaimed.Error())
 				return
 			}
+			owned, ownErr := s.store.PermissionClaimOwned(r.Context(), item.SessionID, item.ID, claimOwner)
+			if ownErr != nil || !owned {
+				_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+				writeError(w, http.StatusConflict, "el permiso ya fue respondido", planner.ErrPermissionClaimed.Error())
+				return
+			}
 			if err := s.oc.Client().ReplyPermission(r.Context(), item.SessionID, item.ID, in.Decision, in.Message); err != nil {
-				_ = s.store.ReleasePermissionReply(context.Background(), item.SessionID, item.ID)
+				_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
 				s.fail(w, err)
 				return
 			}
-			_ = s.store.MarkPermissionReplyCompleted(context.Background(), item.SessionID, item.ID)
+			_, _ = s.store.MarkPermissionReplyCompletedOwned(context.Background(), item.SessionID, item.ID, claimOwner)
 			if in.Decision == "always" {
 				_ = s.store.SetToolPolicy(r.Context(), project.ID, item.Action, "allow")
 			}

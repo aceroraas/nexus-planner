@@ -609,7 +609,7 @@ func (s *Store) LabelJevDecision(ctx context.Context, decisionID, outcome, sourc
 					changed = true
 					kind = "permission"
 					foundSimple = true
-					if simpleRow == nil && (p.Probability > 0 || p.Fallback) {
+					if simpleRow == nil && PermissionLearningRelevant(*p) {
 						m := metricFor(rs, p.Attempt)
 						row := learningFromPermission(sc.ProjectID, sc.PlanID, run.ID, rs.ID, *p)
 						row.Attempt = p.Attempt
@@ -689,6 +689,7 @@ func (s *Store) LabelJevDecision(ctx context.Context, decisionID, outcome, sourc
 		reviewRow.LabeledAt = cloneTimePtr(nowTime)
 		reviewRow.OutcomeNote = note
 		reviewRow.Damaging = damaging
+		reviewRow = sanitizePlanReview(reviewRow)
 		raw, _ := json.Marshal(reviewRow)
 		if _, err := s.db.ExecContext(ctx, `UPDATE telemetry_plan_reviews SET record=? WHERE id=?`, string(raw), reviewRow.ID); err != nil {
 			return "", err
@@ -741,7 +742,7 @@ func (s *Store) LabelJevDecision(ctx context.Context, decisionID, outcome, sourc
 	}
 	rows.Close()
 	if foundSec {
-		if simpleRow == nil && (secRec.Probability > 0 || secRec.Fallback) {
+		if simpleRow == nil && PermissionLearningRelevant(secRec) {
 			secRec.Outcome = outcome
 			secRec.OutcomeSource = source
 			secRec.LabeledAt = cloneTimePtr(nowTime)
@@ -787,6 +788,7 @@ func (s *Store) LabelJevDecision(ctx context.Context, decisionID, outcome, sourc
 		matchRec.LabeledAt = cloneTimePtr(nowTime)
 		matchRec.OutcomeNote = note
 		matchRec.Damaging = damaging
+		matchRec = sanitizePermissionDecision(matchRec)
 		updated, err := json.Marshal(matchRec)
 		if err != nil {
 			return "", err
@@ -798,7 +800,7 @@ func (s *Store) LabelJevDecision(ctx context.Context, decisionID, outcome, sourc
 		if kind == "" {
 			kind = "permission"
 		}
-		if simpleRow == nil && (matchRec.Probability > 0 || matchRec.Fallback) {
+		if simpleRow == nil && PermissionLearningRelevant(matchRec) {
 			row := learningFromPermission(matchProjectID, "", "", "", matchRec)
 			simpleRow = &row
 		}
@@ -973,6 +975,9 @@ func (s *Store) ListJevAuditRecords(ctx context.Context, projectID string) ([]Je
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	for i := range out {
+		out[i] = sanitizeAuditRecord(out[i])
+	}
 	return out, nil
 }
 
@@ -991,5 +996,5 @@ func (s *Store) GetAssistantPermissionAudit(ctx context.Context, projectID, requ
 	if err := json.Unmarshal([]byte(raw), &rec); err != nil {
 		return JevPermissionDecision{}, false, err
 	}
-	return rec, true, nil
+	return sanitizePermissionDecision(rec), true, nil
 }

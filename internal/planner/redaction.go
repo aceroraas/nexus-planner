@@ -9,15 +9,22 @@ var redactionRules = []struct {
 	re   *regexp.Regexp
 	with string
 }{
+	// PEM blocks, including truncated headers without END.
 	{regexp.MustCompile(`(?s)-----BEGIN [^-]+-----.*`), "[REDACTADO]"},
 	{regexp.MustCompile(`-----END [^-]+-----`), "[REDACTADO]"},
+	// HTTP credentials and cookies.
+	{regexp.MustCompile(`(?i)\b(set-cookie|cookie)\s*[:=]\s*[^\r\n]+`), `${1}=[REDACTADO]`},
+	{regexp.MustCompile(`(?i)\b(authorization|authentication|proxy-authorization)\s*[:=]\s*(?:(?:bearer|basic|token|digest|negotiate|ntlm|apikey|api-key|bot)\s+)?["']?[^\s"',;]+`), `${1}=[REDACTADO]`},
 	{regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+`), `${1} [REDACTADO]`},
+	{regexp.MustCompile(`(?i)\b(?:sessionid|session_id|csrftoken|csrf_token|connect\.sid|phpsessid)\s*[:=]\s*["']?[^\s"',;]+`), "[REDACTADO]"},
+	// Generic key/value secrets.
 	{regexp.MustCompile(`(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|passwd|token)\b\s*[:=]\s*["']?[^\s"',;]+`), `${1}=[REDACTADO]`},
 	{regexp.MustCompile(`(?i)\b[A-Za-z0-9_]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|passwd|token)["']?\s*[:=]\s*["']?[^\s"',;]+`), "[REDACTADO]"},
 	{regexp.MustCompile(`(?i)["'][^"']*(?:api[_-]?key|secret|token|password|passwd)[^"']*["']\s*:\s*["'][^"']+["']`), `"[REDACTADO]"`},
 	{regexp.MustCompile(`\b[A-Fa-f0-9]{32,}\b`), "[REDACTADO]"},
 	{regexp.MustCompile(`(?i)\b[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD)\s*=\s*[^\s"',;]+`), "[REDACTADO]"},
 	{regexp.MustCompile(`(?i)(?:^|[\s"'(])--?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|auth)\s+[^\s"',;]+`), "[REDACTADO]"},
+	// Known vendor token formats.
 	{regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{8,}`), "sk-[REDACTADO]"},
 	{regexp.MustCompile(`\b[sr]k_(?:live|test)_[A-Za-z0-9]{8,}`), "[REDACTADO]"},
 	{regexp.MustCompile(`\bwhsec_[A-Za-z0-9_-]{8,}`), "whsec_[REDACTADO]"},
@@ -35,13 +42,19 @@ var redactionRules = []struct {
 	{regexp.MustCompile(`\bya29\.[A-Za-z0-9_-]{10,}`), "ya29.[REDACTADO]"},
 	{regexp.MustCompile(`\bSG\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`), "SG.[REDACTADO]"},
 	{regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`), "[REDACTADO-JWT]"},
+	// Emails, embedded URL credentials and filesystem paths.
+	{regexp.MustCompile(`\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b`), "[REDACTADO]"},
 	{regexp.MustCompile(`([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@`), `${1}[REDACTADO]@`},
-	{regexp.MustCompile(`/(?:home|Users)/[^/\s]+`), "~"},
+	{regexp.MustCompile(`(?i)\bfile://[^\s"'<>|;,)]+`), "file://[REDACTADO]"},
+	{regexp.MustCompile(`(^|[\s"'=(\[{,:])/(?:[^/\s"'` + "`" + `<>|;,)])(?:[^\s"'` + "`" + `<>|;,)]*)`), `${1}[REDACTADO]`},
+	{regexp.MustCompile(`(^|[\s"'=(\[{,:])~[\\/][^\s"'` + "`" + `<>|;,)]*`), `${1}[REDACTADO]`},
+	{regexp.MustCompile(`(?i)\b[A-Za-z]:\\[^\s"'<>|;,)]+`), "[REDACTADO]"},
 }
 
-var commandLikeText = regexp.MustCompile(`(?i)(?:^|[\s` + "`" + `$(])(?:sudo\s+)?(?:rm|curl|wget|bash|sh|zsh|powershell|python[0-9.]*|node|npm|pnpm|yarn|go|git|docker|kubectl|chmod|chown|cat|grep|rg|sed|awk|find|ls|cp|mv|mkdir|rmdir|dd|mkfs|nc|ncat|ssh|scp|rsync|eval|exec|echo|printf|systemctl|service|apt|apt-get|brew|pip|uv|terraform|aws|gcloud|az|openssl|tar|zip|unzip|tee|xargs|env|export|source)\b|\|\||&&|\$\(|>\s*[/~.]`)
+var commandLikeText = regexp.MustCompile(`(?i)(?:^|[;\s|&` + "`" + `$(])(?:sudo\s+)?(?:rm|curl|wget|bash|sh|zsh|powershell|python[0-9.]*|node|npm|pnpm|yarn|go|git|docker|kubectl|chmod|chown|cat|grep|rg|sed|awk|find|ls|cp|mv|mkdir|rmdir|dd|mkfs|nc|ncat|ssh|scp|rsync|eval|exec|echo|printf|systemctl|service|apt|apt-get|brew|pip|uv|terraform|aws|gcloud|az|openssl|tar|zip|unzip|tee|xargs|env|export|source|pwd|whoami|touch|kill|mount|umount|journalctl|printenv|uname)\b|\|\||&&|\$\(|>\s*[/~.]`)
 
-// RedactJevSecrets removes known secret/token/credential formats.
+// RedactJevSecrets removes known secret/token/credential formats and sensitive
+// paths/emails. Used for tightly constrained fields and as the first pass.
 func RedactJevSecrets(s string) string {
 	out := s
 	for _, rule := range redactionRules {
@@ -50,8 +63,9 @@ func RedactJevSecrets(s string) string {
 	return out
 }
 
-// RedactJevText removes secrets and redacts free text that looks like a raw
-// shell command. Used both when storing layers and when exporting them.
+// RedactJevText removes secrets, sensitive paths/emails and free text that
+// looks like a raw or chained shell command. Used both when storing layers and
+// when exporting/reporting them.
 func RedactJevText(s string) string {
 	out := strings.TrimSpace(RedactJevSecrets(s))
 	if out == "" {
@@ -84,17 +98,43 @@ func RedactJevOptions(in map[string]string) map[string]string {
 	return out
 }
 
+func RedactJevProbabilities(in map[string]float64) map[string]float64 {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]float64, len(in))
+	for k, v := range in {
+		key := RedactJevText(k)
+		if key == "" {
+			key = "[REDACTADO]"
+		}
+		out[key] += v
+	}
+	return out
+}
+
+func redactJevNestedOptions(in map[string]map[string]string) map[string]map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]map[string]string, len(in))
+	for k, v := range in {
+		out[RedactJevText(k)] = RedactJevOptions(v)
+	}
+	return out
+}
+
 func sanitizeLearningDecision(row LearningDecision) LearningDecision {
-	row.Mode = RedactJevSecrets(row.Mode)
+	row.Mode = RedactJevText(row.Mode)
 	row.Question = RedactJevText(row.Question)
 	row.Options = RedactJevOptions(row.Options)
 	row.Choice = RedactJevText(row.Choice)
-	row.Risk = RedactJevSecrets(row.Risk)
+	row.Risk = RedactJevText(row.Risk)
 	row.Action = RedactJevAction(row.Action)
 	row.FallbackReason = RedactJevText(row.FallbackReason)
 	row.SkippedReason = RedactJevText(row.SkippedReason)
-	row.Outcome = RedactJevSecrets(row.Outcome)
-	row.OutcomeSource = RedactJevSecrets(row.OutcomeSource)
+	row.Outcome = RedactJevText(row.Outcome)
+	row.OutcomeSource = RedactJevText(row.OutcomeSource)
 	row.OutcomeNote = RedactJevText(row.OutcomeNote)
 	row.HumanDecision = RedactJevText(row.HumanDecision)
 	row.RetryOutcome = RedactJevText(row.RetryOutcome)
@@ -102,14 +142,21 @@ func sanitizeLearningDecision(row LearningDecision) LearningDecision {
 }
 
 func sanitizeJevDecision(d JevDecision) JevDecision {
+	d.Mode = RedactJevText(d.Mode)
 	d.Question = RedactJevText(d.Question)
 	d.Options = RedactJevOptions(d.Options)
 	d.Choice = RedactJevText(d.Choice)
-	d.FallbackReason = RedactJevText(d.FallbackReason)
+	d.Probabilities = RedactJevProbabilities(d.Probabilities)
 	d.SkippedReason = RedactJevText(d.SkippedReason)
-	d.Model = RedactJevSecrets(d.Model)
-	d.ModelUsed = RedactJevSecrets(d.ModelUsed)
-	d.WouldAction = RedactJevSecrets(d.WouldAction)
+	d.FallbackReason = RedactJevText(d.FallbackReason)
+	d.Model = RedactJevText(d.Model)
+	d.ModelUsed = RedactJevText(d.ModelUsed)
+	d.WouldAction = RedactJevText(d.WouldAction)
+	d.FailureClass = RedactJevText(d.FailureClass)
+	d.FailureOutcome = RedactJevText(d.FailureOutcome)
+	d.FailureOutcomeSource = RedactJevText(d.FailureOutcomeSource)
+	d.Outcome = RedactJevText(d.Outcome)
+	d.OutcomeSource = RedactJevText(d.OutcomeSource)
 	d.OutcomeNote = RedactJevText(d.OutcomeNote)
 	d.HumanDecision = RedactJevText(d.HumanDecision)
 	d.RetryOutcome = RedactJevText(d.RetryOutcome)
@@ -117,19 +164,25 @@ func sanitizeJevDecision(d JevDecision) JevDecision {
 }
 
 func sanitizeJevRouting(r JevRouting) JevRouting {
+	r.Mode = RedactJevText(r.Mode)
 	r.Question = RedactJevText(r.Question)
 	r.Options = RedactJevOptions(r.Options)
 	r.Choice = RedactJevText(r.Choice)
+	r.Probabilities = RedactJevProbabilities(r.Probabilities)
+	r.PreviousModel = RedactJevText(r.PreviousModel)
+	r.RoutedModel = RedactJevText(r.RoutedModel)
 	r.FallbackReason = RedactJevText(r.FallbackReason)
 	r.SkippedReason = RedactJevText(r.SkippedReason)
-	r.Model = RedactJevSecrets(r.Model)
-	r.ModelUsed = RedactJevSecrets(r.ModelUsed)
+	r.Model = RedactJevText(r.Model)
+	r.ModelUsed = RedactJevText(r.ModelUsed)
+	r.Outcome = RedactJevText(r.Outcome)
+	r.OutcomeSource = RedactJevText(r.OutcomeSource)
 	r.OutcomeNote = RedactJevText(r.OutcomeNote)
 	return r
 }
 
 func sanitizePermissionDecision(p JevPermissionDecision) JevPermissionDecision {
-	p.Mode = RedactJevSecrets(p.Mode)
+	p.Mode = RedactJevText(p.Mode)
 	p.Question = RedactJevText(p.Question)
 	p.Options = RedactJevOptions(p.Options)
 	p.Action = RedactJevAction(p.Action)
@@ -140,37 +193,85 @@ func sanitizePermissionDecision(p JevPermissionDecision) JevPermissionDecision {
 		}
 		p.Resources = resources
 	}
-	p.Risk = RedactJevSecrets(p.Risk)
+	p.Risk = RedactJevText(p.Risk)
+	p.Probabilities = RedactJevProbabilities(p.Probabilities)
 	p.SkippedReason = RedactJevText(p.SkippedReason)
 	p.FallbackReason = RedactJevText(p.FallbackReason)
-	p.Model = RedactJevSecrets(p.Model)
-	p.ModelUsed = RedactJevSecrets(p.ModelUsed)
-	p.OutcomeNote = RedactJevText(p.OutcomeNote)
+	p.Model = RedactJevText(p.Model)
+	p.ModelUsed = RedactJevText(p.ModelUsed)
 	p.HumanDecision = RedactJevText(p.HumanDecision)
+	p.Outcome = RedactJevText(p.Outcome)
+	p.OutcomeSource = RedactJevText(p.OutcomeSource)
+	p.OutcomeNote = RedactJevText(p.OutcomeNote)
 	return p
 }
 
 func sanitizePlanReview(r JevPlanReview) JevPlanReview {
-	r.Mode = RedactJevSecrets(r.Mode)
+	r.Mode = RedactJevText(r.Mode)
 	r.Question = RedactJevText(r.Question)
 	r.Options = RedactJevOptions(r.Options)
 	r.Choice = RedactJevText(r.Choice)
+	r.Probabilities = RedactJevProbabilities(r.Probabilities)
 	r.FallbackReason = RedactJevText(r.FallbackReason)
 	r.SkippedReason = RedactJevText(r.SkippedReason)
-	r.Model = RedactJevSecrets(r.Model)
-	r.ModelUsed = RedactJevSecrets(r.ModelUsed)
+	r.Model = RedactJevText(r.Model)
+	r.ModelUsed = RedactJevText(r.ModelUsed)
+	r.Outcome = RedactJevText(r.Outcome)
+	r.OutcomeSource = RedactJevText(r.OutcomeSource)
 	r.OutcomeNote = RedactJevText(r.OutcomeNote)
 	return r
 }
 
 func sanitizeRunAnalysis(a JevAnalysis) JevAnalysis {
-	a.Mode = RedactJevSecrets(a.Mode)
+	a.Mode = RedactJevText(a.Mode)
+	a.Cause = RedactJevText(a.Cause)
+	a.PlanAdjustment = RedactJevText(a.PlanAdjustment)
+	a.RetryRecommendation = RedactJevText(a.RetryRecommendation)
+	a.WeakStep = RedactJevText(a.WeakStep)
+	a.WeakStepTitle = RedactJevText(a.WeakStepTitle)
+	a.CauseProbabilities = RedactJevProbabilities(a.CauseProbabilities)
+	a.PlanAdjustProbabilities = RedactJevProbabilities(a.PlanAdjustProbabilities)
+	a.RetryProbabilities = RedactJevProbabilities(a.RetryProbabilities)
+	a.WeakStepProbabilities = RedactJevProbabilities(a.WeakStepProbabilities)
+	a.Options = redactJevNestedOptions(a.Options)
 	a.FallbackReason = RedactJevText(a.FallbackReason)
 	a.SkippedReason = RedactJevText(a.SkippedReason)
-	a.Model = RedactJevSecrets(a.Model)
-	a.ModelUsed = RedactJevSecrets(a.ModelUsed)
+	a.Model = RedactJevText(a.Model)
+	a.ModelUsed = RedactJevText(a.ModelUsed)
+	a.Outcome = RedactJevText(a.Outcome)
+	a.OutcomeSource = RedactJevText(a.OutcomeSource)
 	a.OutcomeNote = RedactJevText(a.OutcomeNote)
-	a.WeakStepTitle = RedactJevText(a.WeakStepTitle)
-	a.WeakStep = RedactJevText(a.WeakStep)
 	return a
+}
+
+func sanitizeAuditRecord(rec JevAuditRecord) JevAuditRecord {
+	rec.DecisionID = RedactJevText(rec.DecisionID)
+	rec.Type = RedactJevText(rec.Type)
+	rec.ProjectID = RedactJevText(rec.ProjectID)
+	rec.PlanID = RedactJevText(rec.PlanID)
+	rec.RunID = RedactJevText(rec.RunID)
+	rec.StepID = RedactJevText(rec.StepID)
+	rec.RequestID = RedactJevText(rec.RequestID)
+	rec.SessionID = RedactJevText(rec.SessionID)
+	rec.Mode = RedactJevText(rec.Mode)
+	rec.Question = RedactJevText(rec.Question)
+	rec.Choice = RedactJevText(rec.Choice)
+	rec.Probabilities = RedactJevProbabilities(rec.Probabilities)
+	rec.Options = RedactJevOptions(rec.Options)
+	rec.Risk = RedactJevText(rec.Risk)
+	rec.SkippedReason = RedactJevText(rec.SkippedReason)
+	rec.FallbackReason = RedactJevText(rec.FallbackReason)
+	rec.Model = RedactJevText(rec.Model)
+	rec.ModelUsed = RedactJevText(rec.ModelUsed)
+	rec.FailureClass = RedactJevText(rec.FailureClass)
+	rec.AnalysisCause = RedactJevText(rec.AnalysisCause)
+	rec.AnalysisRetry = RedactJevText(rec.AnalysisRetry)
+	rec.AnalysisWeakStep = RedactJevText(rec.AnalysisWeakStep)
+	rec.AnalysisWeakTitle = RedactJevText(rec.AnalysisWeakTitle)
+	rec.Outcome = RedactJevText(rec.Outcome)
+	rec.OutcomeSource = RedactJevText(rec.OutcomeSource)
+	rec.OutcomeNote = RedactJevText(rec.OutcomeNote)
+	rec.HumanDecision = RedactJevText(rec.HumanDecision)
+	rec.RetryOutcome = RedactJevText(rec.RetryOutcome)
+	return rec
 }
