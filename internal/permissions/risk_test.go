@@ -1,6 +1,7 @@
 package permissions
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -41,6 +42,18 @@ func TestIsDestructive(t *testing.T) {
 
 func TestCanAutoApproveAllowlist(t *testing.T) {
 	root := t.TempDir()
+	// Fixtures reales para validar symlinks/existencia.
+	if err := os.MkdirAll(filepath.Join(root, "internal"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "web", "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"README.md", "internal/foo.go", "web/src/app.ts"} {
+		if err := os.WriteFile(filepath.Join(root, f), []byte("hola\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	allowedCommands := []struct {
 		action  string
 		command string
@@ -62,11 +75,14 @@ func TestCanAutoApproveAllowlist(t *testing.T) {
 		{"bash", "git show HEAD"},
 		{"bash", "git rev-parse HEAD"},
 		{"bash", "git grep foo"},
-		{"bash", "ls -la"},
+		{"bash", "ls -l"},
 		{"bash", "cat README.md"},
-		{"bash", "rg foo internal"},
-		{"bash", "grep -R foo ."},
-		{"bash", "head README.md"},
+		{"bash", "rg foo internal/foo.go"},
+		{"bash", "grep foo README.md"},
+		{"bash", "head -n 2 README.md"},
+		{"bash", "tail README.md"},
+		{"bash", "wc -l README.md"},
+		{"bash", "diff -u README.md README.md"},
 	}
 	for _, tc := range allowedCommands {
 		t.Run(tc.command, func(t *testing.T) {
@@ -118,6 +134,25 @@ func TestCanAutoApproveAllowlist(t *testing.T) {
 		"cat .env",
 		"cat master.key",
 		"ls .git",
+		"git grep -Oevil pattern",
+		"git grep -Oevil",
+		"cat .*",
+		"cat .e*",
+		"grep -r secret .",
+		"grep --recursive secret .",
+		"rg --hidden secret .",
+		"rg -uuu secret .",
+		"rg --search-zip secret .",
+		"pytest -p evilplugin",
+		"readlink .env",
+		"test -r .env",
+		"rg --files",
+		"git show HEAD:.env",
+		"git show HEAD:.git/config",
+		"git show HEAD:.github/workflows/ci.yml",
+		"grep secret .",
+		"rg secret .",
+		"ls -la",
 	}
 	for _, command := range deniedCommands {
 		t.Run("deny "+command, func(t *testing.T) {
@@ -135,6 +170,55 @@ func TestCanAutoApproveAllowlist(t *testing.T) {
 				t.Fatalf("%s %q no debe estar en allowlist", action, path)
 			}
 		}
+	}
+	// Workflows de CI dentro de .github van a humano como .git.
+	for _, path := range []string{".github/workflows/ci.yml", filepath.Join(root, ".github/workflows/ci.yml")} {
+		for _, action := range []string{"edit", "write"} {
+			if CanAutoApprove(opencode.PermissionRequest{Action: action, Resources: []string{path}}, root) {
+				t.Fatalf("%s %q no debe estar en allowlist", action, path)
+			}
+		}
+	}
+	// Symlinks: write/read a través de symlinks que escapan o apuntan a secretos.
+	outside := t.TempDir()
+	outsideFile := filepath.Join(outside, "secreto.txt")
+	if err := os.WriteFile(outsideFile, []byte("secreto"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	linkOutside := filepath.Join(root, "link_outside.txt")
+	if err := os.Symlink(outsideFile, linkOutside); err != nil {
+		t.Fatal(err)
+	}
+	linkSecret := filepath.Join(root, "link_secret.txt")
+	if err := os.Symlink(filepath.Join(root, ".env"), linkSecret); err != nil {
+		t.Fatal(err)
+	}
+	linkDirOutside := filepath.Join(root, "linkdir")
+	if err := os.Symlink(outside, linkDirOutside); err != nil {
+		t.Fatal(err)
+	}
+	for _, req := range []opencode.PermissionRequest{
+		{Action: "write", Resources: []string{linkOutside}},
+		{Action: "edit", Resources: []string{"link_outside.txt"}},
+		{Action: "write", Resources: []string{"linkdir/new.txt"}},
+		{Action: "bash", Resources: []string{"cat link_outside.txt"}},
+		{Action: "bash", Resources: []string{"cat link_secret.txt"}},
+	} {
+		if CanAutoApprove(req, root) {
+			t.Fatalf("symlink no debe estar en allowlist: %+v", req)
+		}
+	}
+	// Un symlink que apunta dentro del proyecto a un archivo normal puede leerse.
+	insideTarget := filepath.Join(root, "inside.txt")
+	if err := os.WriteFile(insideTarget, []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	linkInside := filepath.Join(root, "link_inside.txt")
+	if err := os.Symlink(insideTarget, linkInside); err != nil {
+		t.Fatal(err)
+	}
+	if !CanAutoApprove(opencode.PermissionRequest{Action: "bash", Resources: []string{"cat link_inside.txt"}}, root) {
+		t.Fatal("symlink interno a archivo normal debería permitirse la lectura")
 	}
 	for _, req := range []opencode.PermissionRequest{
 		{Action: "webfetch", Resources: []string{"https://example.com"}},

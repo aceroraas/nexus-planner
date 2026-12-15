@@ -132,9 +132,10 @@ latencia extra.
       mandando. `pedir humano` sigue disponible.
 - [x] Pre-clasificación de riesgo de permisos (`low`/`dubious`/`high`):
       seguridad con **allowlist determinística primero** (tests/builds, git de
-      lectura, lectura acotada, edit/write dentro del proyecto sin
-      `.git`/`.env`/credenciales); lo desconocido/destructivo va directo a
-      humano sin preguntar a Jev. Si pasa la allowlist, en modo `on` solo `low`
+      lectura, lectura acotada sin globs ni recursión/hidden, flags allowlisted
+      en pytest/grep/rg, edit/write dentro del proyecto resolviendo symlinks y
+      sin `.git`/`.github`/`.env`/credenciales); lo desconocido/destructivo va
+      directo a humano sin preguntar a Jev. Si pasa la allowlist, en modo `on` solo `low`
       ≥ 0.90 se responde `once`; dudoso, alto, fallback y debajo de umbral van a
       humano. En `shadow` se clasifican y auditan todos los permisos sin
       aplicar; auditoría en `jev_permissions` (allowlisted/destructive/riesgo).

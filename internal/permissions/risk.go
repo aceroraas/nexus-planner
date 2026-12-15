@@ -2,8 +2,10 @@ package permissions
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"nexus/internal/opencode"
@@ -63,10 +65,10 @@ func IsDestructive(req opencode.PermissionRequest) bool {
 	return false
 }
 
-// CanAutoApprove is the deterministic allowlist introduced after E4 review:
-// only known-safe operations may be even considered for auto-approval. Unknown
-// commands, tools, flags and paths always go to a human without asking Jev.
-// projectRoot is used to require edit/write targets stay inside the project.
+// CanAutoApprove is the deterministic allowlist: only known-safe operations
+// may even be considered for auto-approval. Unknown commands, globs, flags,
+// symlinks escaping the project and sensitive paths always go to a human
+// without asking Jev. projectRoot is required for path/symlink validation.
 func CanAutoApprove(req opencode.PermissionRequest, projectRoot string) bool {
 	action := strings.ToLower(strings.TrimSpace(req.Action))
 	switch action {
@@ -82,7 +84,7 @@ func CanAutoApprove(req opencode.PermissionRequest, projectRoot string) bool {
 func sensitiveComponent(component string) bool {
 	component = strings.ToLower(component)
 	switch component {
-	case ".git", ".ssh", ".aws", ".gnupg":
+	case ".git", ".github", ".ssh", ".aws", ".gnupg":
 		return true
 	}
 	if component == ".env" || strings.HasPrefix(component, ".env.") {
@@ -97,10 +99,13 @@ func sensitiveComponent(component string) bool {
 	if component == "credentials" || strings.HasPrefix(component, "credentials.") {
 		return true
 	}
+	if component == ".gitlab-ci.yml" || component == "jenkinsfile" {
+		return true
+	}
 	return false
 }
 
-func safePathComponents(rel string) bool {
+func safeComponents(rel string) bool {
 	rel = filepath.ToSlash(rel)
 	for _, part := range strings.Split(rel, "/") {
 		if part == "" || part == "." || part == ".." {
@@ -113,67 +118,155 @@ func safePathComponents(rel string) bool {
 	return true
 }
 
-func pathInsideProject(raw, root string) (bool, string) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" || strings.ContainsAny(raw, "\x00\n\r") {
-		return false, ""
-	}
-	if strings.HasPrefix(raw, "~") {
-		return false, ""
-	}
-	if filepath.IsAbs(raw) {
-		rootAbs, err := filepath.Abs(root)
-		if err != nil {
-			return false, ""
-		}
-		clean := filepath.Clean(raw)
-		rel, err := filepath.Rel(rootAbs, clean)
-		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return false, ""
-		}
-		if !safePathComponents(rel) {
-			return false, ""
-		}
-		return true, rel
-	}
-	// Relative path: reject any explicit parent traversal before joining.
-	for _, part := range strings.Split(filepath.ToSlash(raw), "/") {
-		if part == ".." {
-			return false, ""
-		}
-	}
+func insideRoot(abs, root string) (bool, string) {
 	rootAbs, err := filepath.Abs(root)
 	if err != nil {
 		return false, ""
 	}
-	clean := filepath.Clean(filepath.Join(rootAbs, raw))
-	rel, err := filepath.Rel(rootAbs, clean)
+	rel, err := filepath.Rel(rootAbs, abs)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return false, ""
 	}
-	if !safePathComponents(rel) {
-		return false, ""
-	}
 	return true, rel
+}
+
+func rejectPathText(raw string) bool {
+	if raw == "" || strings.ContainsAny(raw, "\x00\n\r*?[]~") {
+		return true
+	}
+	if strings.HasPrefix(raw, "~") {
+		return true
+	}
+	for _, part := range strings.Split(filepath.ToSlash(raw), "/") {
+		if part == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func rawPathSafe(raw, root string) (string, bool) {
+	if rejectPathText(raw) || strings.TrimSpace(root) == "" {
+		return "", false
+	}
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return "", false
+	}
+	p := raw
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(rootAbs, p)
+	}
+	p = filepath.Clean(p)
+	ok, rel := insideRoot(p, rootAbs)
+	if !ok || !safeComponents(rel) {
+		return "", false
+	}
+	return p, true
+}
+
+// resolvedExistingPath resolves symlinks and requires the final target to be
+// inside the project, non-sensitive and of the requested kind.
+func resolvedExistingPath(raw, root string, wantDir bool) bool {
+	abs, ok := rawPathSafe(raw, root)
+	if !ok {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return false
+	}
+	ok, rel := insideRoot(resolved, root)
+	if !ok || !safeComponents(rel) {
+		return false
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return false
+	}
+	if wantDir {
+		return info.IsDir()
+	}
+	return info.Mode().IsRegular()
 }
 
 func allowlistedWrite(resources []string, projectRoot string) bool {
 	if len(resources) == 0 || strings.TrimSpace(projectRoot) == "" {
 		return false
 	}
+	rootAbs, err := filepath.Abs(projectRoot)
+	if err != nil {
+		return false
+	}
 	for _, raw := range resources {
-		ok, _ := pathInsideProject(raw, projectRoot)
+		raw = strings.TrimSpace(raw)
+		abs, ok := rawPathSafe(raw, rootAbs)
 		if !ok {
 			return false
+		}
+		// Resolve the nearest existing ancestor so a symlinked directory
+		// cannot redirect the write outside the project.
+		parent := filepath.Dir(abs)
+		existing := parent
+		for {
+			if _, err := os.Lstat(existing); err == nil {
+				break
+			}
+			next := filepath.Dir(existing)
+			if next == existing {
+				return false
+			}
+			existing = next
+		}
+		resolvedAncestor, err := filepath.EvalSymlinks(existing)
+		if err != nil {
+			return false
+		}
+		if resolvedAncestor != rootAbs {
+			ok, rel := insideRoot(resolvedAncestor, rootAbs)
+			if !ok || !safeComponents(rel) {
+				return false
+			}
+		}
+		// If the target already exists, reject symlinks and directories.
+		if info, err := os.Lstat(abs); err == nil {
+			if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
+				return false
+			}
+			resolvedTarget, err := filepath.EvalSymlinks(abs)
+			if err != nil {
+				return false
+			}
+			if ok, rel := insideRoot(resolvedTarget, rootAbs); !ok || !safeComponents(rel) {
+				return false
+			}
 		}
 	}
 	return true
 }
 
-const shellMetaChars = ";|&<>`$(){}\\'\"\n\r!\x00"
+const shellMetaChars = ";|&<>`$(){}\\'\"\n\r!\x00*?[]"
 
+func containsShellMeta(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || strings.ContainsRune(shellMetaChars, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// tokenPathSafe validates a non-flag argument: no home expansion, no parent
+// traversal, no glob, no sensitive components (including git's HEAD:.env form)
+// and absolute paths must resolve inside projectRoot.
 func tokenPathSafe(token, projectRoot string) bool {
-	if token == "" || strings.HasPrefix(token, "-") {
+	if token == "" {
+		return false
+	}
+	if strings.ContainsAny(token, shellMetaChars) {
+		return false
+	}
+	if strings.HasPrefix(token, "-") {
 		if idx := strings.Index(token, "="); idx >= 0 {
 			return tokenPathSafe(token[idx+1:], projectRoot)
 		}
@@ -182,8 +275,19 @@ func tokenPathSafe(token, projectRoot string) bool {
 	if strings.Contains(token, "~") {
 		return false
 	}
-	if strings.ContainsAny(token, "\x00\n\r") {
-		return false
+	// Git object syntax like HEAD:.env or main:.git/config.
+	if idx := strings.LastIndex(token, ":"); idx >= 0 {
+		suffix := token[idx+1:]
+		if suffix != "" {
+			if strings.HasPrefix(suffix, "/") || strings.HasPrefix(suffix, "~") {
+				return false
+			}
+			for _, part := range strings.Split(filepath.ToSlash(suffix), "/") {
+				if part == ".." || sensitiveComponent(part) {
+					return false
+				}
+			}
+		}
 	}
 	for _, part := range strings.Split(filepath.ToSlash(token), "/") {
 		if part == ".." {
@@ -191,11 +295,9 @@ func tokenPathSafe(token, projectRoot string) bool {
 		}
 	}
 	if strings.HasPrefix(token, "/") {
-		ok, _ := pathInsideProject(token, projectRoot)
+		_, ok := rawPathSafe(token, projectRoot)
 		return ok
 	}
-	// Relative path argument: sensitive components and .env/.git etc are not
-	// allowed even for read-only commands.
 	for _, part := range strings.Split(filepath.ToSlash(token), "/") {
 		if part != "" && part != "." && sensitiveComponent(part) {
 			return false
@@ -206,9 +308,6 @@ func tokenPathSafe(token, projectRoot string) bool {
 
 func allArgsSafe(args []string, projectRoot string) bool {
 	for _, arg := range args {
-		if strings.ContainsAny(arg, shellMetaChars) {
-			return false
-		}
 		if !tokenPathSafe(arg, projectRoot) {
 			return false
 		}
@@ -221,13 +320,8 @@ func allowlistedCommand(resources []string, projectRoot string) bool {
 		return false
 	}
 	command := strings.TrimSpace(resources[0])
-	if command == "" || len(command) > 2000 {
+	if command == "" || len(command) > 2000 || containsShellMeta(command) {
 		return false
-	}
-	for _, r := range command {
-		if r < 0x20 || strings.ContainsRune(shellMetaChars, r) {
-			return false
-		}
 	}
 	fields := strings.Fields(command)
 	if len(fields) == 0 {
@@ -247,12 +341,14 @@ func allowlistedCommand(resources []string, projectRoot string) bool {
 	case "npm", "yarn", "pnpm":
 		return allowlistedNodeScript(args)
 	case "pytest":
-		return allArgsSafe(args, projectRoot)
+		return allowlistedPytest(args, projectRoot)
 	case "cargo":
 		return allowlistedCargo(args, projectRoot)
 	case "make":
 		return len(args) == 1 && (args[0] == "test" || args[0] == "build" || args[0] == "lint" || args[0] == "check")
-	case "ls", "pwd", "cat", "head", "tail", "grep", "rg", "wc", "file", "stat", "diff", "dirname", "basename":
+	case "grep", "rg":
+		return allowlistedGrep(base, args, projectRoot)
+	case "ls", "pwd", "cat", "head", "tail", "wc", "file", "stat", "diff":
 		return allowlistedReadOnly(base, args, projectRoot)
 	default:
 		return false
@@ -272,13 +368,23 @@ func allowlistedGit(args []string, projectRoot string) bool {
 	rest := args[1:]
 	for _, arg := range rest {
 		low := strings.ToLower(arg)
-		for _, blocked := range []string{"--output", "-o", "--ext-diff", "--textconv", "--open-files-in-pager", "--exec-path", "--pager"} {
+		// -O<cmd> (attached pager command) and variants must be rejected.
+		if strings.HasPrefix(arg, "-O") {
+			return false
+		}
+		for _, blocked := range []string{"--output", "-o", "--ext-diff", "--textconv", "--open-files-in-pager", "--exec-path", "--pager", "--upload-pack"} {
 			if low == blocked || strings.HasPrefix(low, blocked+"=") {
 				return false
 			}
 		}
+		if strings.HasPrefix(low, "--open-files-in-pager") {
+			return false
+		}
+		if !tokenPathSafe(arg, projectRoot) {
+			return false
+		}
 	}
-	return allArgsSafe(rest, projectRoot)
+	return true
 }
 
 func allowlistedGo(args []string, projectRoot string) bool {
@@ -289,19 +395,17 @@ func allowlistedGo(args []string, projectRoot string) bool {
 	if sub != "test" && sub != "build" && sub != "vet" {
 		return false
 	}
-	rest := args[1:]
-	for _, arg := range rest {
+	for _, arg := range args[1:] {
 		if strings.HasPrefix(arg, "-") {
 			if strings.Contains(arg, "=") {
 				key := strings.SplitN(arg, "=", 2)[0]
 				switch key {
 				case "-race", "-v", "-short", "-failfast", "-cover", "-covermode", "-count", "-run", "-timeout", "-mod", "-tags":
-					// allowed boolean/value flags below
 				default:
 					return false
 				}
 				val := strings.SplitN(arg, "=", 2)[1]
-				if strings.HasPrefix(val, "/") || strings.Contains(val, "~") || strings.Contains(val, ";") || strings.Contains(val, "|") || strings.Contains(val, "&") || strings.Contains(val, "$") || strings.Contains(val, "`") {
+				if strings.ContainsAny(val, shellMetaChars) || strings.HasPrefix(val, "/") || strings.Contains(val, "~") {
 					return false
 				}
 				continue
@@ -313,7 +417,7 @@ func allowlistedGo(args []string, projectRoot string) bool {
 				return false
 			}
 		}
-		if strings.ContainsAny(arg, shellMetaChars) || !tokenPathSafe(arg, projectRoot) {
+		if !tokenPathSafe(arg, projectRoot) {
 			return false
 		}
 	}
@@ -333,6 +437,34 @@ func allowlistedNodeScript(args []string) bool {
 	return false
 }
 
+func allowlistedPytest(args []string, projectRoot string) bool {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if strings.HasPrefix(arg, "-") {
+			switch {
+			case arg == "-q" || arg == "-v" || arg == "-vv" || arg == "-x" || arg == "-s" ||
+				arg == "--exitfirst" || arg == "--disable-warnings" ||
+				strings.HasPrefix(arg, "--maxfail=") || strings.HasPrefix(arg, "--tb="):
+				// allowed simple flags
+			case (arg == "-k" || arg == "-m") && i+1 < len(args):
+				pattern := args[i+1]
+				if containsShellMeta(pattern) || strings.HasPrefix(pattern, "/") || strings.Contains(pattern, "~") || sensitiveComponent(pattern) {
+					return false
+				}
+				i++
+			default:
+				return false
+			}
+			continue
+		}
+		// Positional path argument: resolve symlinks/directories inside project.
+		if !resolvedExistingPath(arg, projectRoot, false) && !resolvedExistingPath(arg, projectRoot, true) {
+			return false
+		}
+	}
+	return true
+}
+
 func allowlistedCargo(args []string, projectRoot string) bool {
 	if len(args) == 0 {
 		return false
@@ -341,10 +473,8 @@ func allowlistedCargo(args []string, projectRoot string) bool {
 	if sub != "test" && sub != "build" && sub != "check" {
 		return false
 	}
-	rest := args[1:]
-	for _, arg := range rest {
+	for _, arg := range args[1:] {
 		if strings.HasPrefix(arg, "-") {
-			// --target-dir can point anywhere; only allow common harmless flags.
 			switch {
 			case arg == "-q" || arg == "--quiet" || arg == "-v" || arg == "--verbose" || arg == "--release" || arg == "--all-targets" || arg == "--workspace":
 				continue
@@ -352,30 +482,151 @@ func allowlistedCargo(args []string, projectRoot string) bool {
 				return false
 			}
 		}
-		if strings.ContainsAny(arg, shellMetaChars) || !tokenPathSafe(arg, projectRoot) {
+		if !tokenPathSafe(arg, projectRoot) {
 			return false
 		}
 	}
 	return true
 }
 
-func allowlistedReadOnly(base string, args []string, projectRoot string) bool {
+func allowlistedGrep(base string, args []string, projectRoot string) bool {
+	var positional []string
+	allowFlag := func(arg string) bool {
+		if base == "grep" {
+			switch arg {
+			case "-n", "-i", "-F", "-E", "-v", "-c", "-l", "-H", "-w":
+				return true
+			}
+			return false
+		}
+		switch arg {
+		case "-n", "-i", "-F", "-v", "-c", "-l", "-w":
+			return true
+		}
+		return false
+	}
 	for _, arg := range args {
-		low := strings.ToLower(arg)
-		switch base {
-		case "rg":
-			if low == "--pre" || strings.HasPrefix(low, "--pre=") || strings.HasPrefix(low, "--pre-") {
+		if strings.HasPrefix(arg, "-") {
+			if !allowFlag(arg) {
 				return false
 			}
-		case "grep":
-			if strings.HasPrefix(low, "--include=") || strings.HasPrefix(low, "--exclude") {
-				// harmless filters; keep allowed
+			continue
+		}
+		positional = append(positional, arg)
+	}
+	if len(positional) != 2 {
+		return false
+	}
+	pattern, path := positional[0], positional[1]
+	if pattern == "" || containsShellMeta(pattern) || strings.HasPrefix(pattern, "/") || strings.Contains(pattern, "~") || strings.Contains(filepath.ToSlash(pattern), "..") {
+		return false
+	}
+	if sensitiveComponent(pattern) {
+		return false
+	}
+	return resolvedExistingPath(path, projectRoot, false)
+}
+
+func allowlistedReadOnly(base string, args []string, projectRoot string) bool {
+	if base == "pwd" {
+		return len(args) == 0
+	}
+	var paths []string
+	expectNumber := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if expectNumber {
+			if _, err := strconv.Atoi(arg); err != nil {
+				return false
 			}
-		case "diff":
-			if low == "--output" || strings.HasPrefix(low, "--output=") {
+			expectNumber = false
+			continue
+		}
+		if strings.HasPrefix(arg, "-") {
+			switch base {
+			case "ls":
+				if arg != "-l" && arg != "-h" && arg != "-1" {
+					return false
+				}
+			case "cat":
+				if arg != "-n" {
+					return false
+				}
+			case "head":
+				switch arg {
+				case "-n", "-c":
+					expectNumber = true
+				default:
+					if strings.HasPrefix(arg, "-n") || strings.HasPrefix(arg, "-c") {
+						if _, err := strconv.Atoi(arg[2:]); err != nil {
+							return false
+						}
+					} else {
+						return false
+					}
+				}
+			case "tail":
+				switch arg {
+				case "-n", "-c":
+					expectNumber = true
+				default:
+					if strings.HasPrefix(arg, "-n") || strings.HasPrefix(arg, "-c") {
+						if _, err := strconv.Atoi(arg[2:]); err != nil {
+							return false
+						}
+					} else {
+						return false
+					}
+				}
+			case "wc":
+				switch arg {
+				case "-l", "-w", "-c", "-m":
+				default:
+					return false
+				}
+			case "file":
+				return false
+			case "stat":
+				return false
+			case "diff":
+				switch arg {
+				case "-u", "-q", "--brief":
+				default:
+					return false
+				}
+			}
+			continue
+		}
+		if !tokenPathSafe(arg, projectRoot) {
+			return false
+		}
+		paths = append(paths, arg)
+	}
+	if expectNumber {
+		return false
+	}
+	switch base {
+	case "ls":
+		for _, p := range paths {
+			if !resolvedExistingPath(p, projectRoot, true) && !resolvedExistingPath(p, projectRoot, false) {
 				return false
 			}
 		}
+		return true
+	case "diff":
+		if len(paths) != 2 {
+			return false
+		}
+		return resolvedExistingPath(paths[0], projectRoot, false) && resolvedExistingPath(paths[1], projectRoot, false)
+	default:
+		if len(paths) == 0 {
+			return false
+		}
+		for _, p := range paths {
+			if !resolvedExistingPath(p, projectRoot, false) {
+				return false
+			}
+		}
+		return true
 	}
-	return allArgsSafe(args, projectRoot)
 }

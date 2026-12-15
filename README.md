@@ -359,7 +359,11 @@ En **Decisiones con Jev** (barra lateral):
   `make test/build/lint/check`), git de lectura
   (`status/diff/log/show/rev-parse/grep/ls-files`), lectura acotada
   (`ls/cat/head/tail/grep/rg/wc/file/stat/diff/...`) y `edit`/`write` dentro
-  del proyecto sin `.git`, `.env` ni credenciales. Todo lo demás —comandos
+  del proyecto sin `.git`, `.github`, `.env` ni credenciales. No se permiten
+  globs (`*`, `?`, `[]`), recursión/hidden en `grep`/`rg`, flags fuera de
+  allowlist (por ejemplo `pytest -p` o `rg --search-zip`), ni rutas que vía
+  symlink escapen del proyecto o apunten a secretos; `git show HEAD:.env` y
+  `.github/workflows/*` también se rechazan. Todo lo demás —comandos
   desconocidos, flags no permitidas, redirecciones, encadenados, `mv`, `sed -i`,
   `find -delete`, `curl`, `npm publish`, `git push`, `kubectl`, `terraform`,
   escritura fuera del proyecto o en `.git`/`.env`/`.ssh`— va directo a humano
