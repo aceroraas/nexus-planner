@@ -298,6 +298,11 @@ CREATE TABLE IF NOT EXISTS secrets (
 		{"plans", "hidden", "INTEGER NOT NULL DEFAULT 0"},
 		{"runs", "title", "TEXT NOT NULL DEFAULT ''"},
 		{"project_telegram", "notify_progress", "INTEGER NOT NULL DEFAULT 1"},
+		{"projects", "jev_mode", "TEXT NOT NULL DEFAULT 'off'"},
+		{"plans", "jev_mode", "TEXT NOT NULL DEFAULT ''"},
+		{"steps", "jev_mode", "TEXT NOT NULL DEFAULT ''"},
+		{"run_steps", "jev_mode", "TEXT NOT NULL DEFAULT ''"},
+		{"run_steps", "jev_decision", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := s.ensureColumn(ctx, col.table, col.name, col.def); err != nil {
 			return err
@@ -368,7 +373,7 @@ func newID() string { return uuid.NewString() }
 // ---- projects ----
 
 func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,path,description,created_at,updated_at FROM projects ORDER BY name`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,path,description,jev_mode,created_at,updated_at FROM projects ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -377,7 +382,7 @@ func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
 	for rows.Next() {
 		var p Project
 		var created, updated string
-		if err := rows.Scan(&p.ID, &p.Name, &p.Path, &p.Description, &created, &updated); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Path, &p.Description, &p.JevMode, &created, &updated); err != nil {
 			return nil, err
 		}
 		p.CreatedAt, p.UpdatedAt = parseStamp(created), parseStamp(updated)
@@ -389,8 +394,8 @@ func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
 func (s *Store) GetProject(ctx context.Context, id string) (Project, error) {
 	var p Project
 	var created, updated string
-	err := s.db.QueryRowContext(ctx, `SELECT id,name,path,description,created_at,updated_at FROM projects WHERE id=?`, id).
-		Scan(&p.ID, &p.Name, &p.Path, &p.Description, &created, &updated)
+	err := s.db.QueryRowContext(ctx, `SELECT id,name,path,description,jev_mode,created_at,updated_at FROM projects WHERE id=?`, id).
+		Scan(&p.ID, &p.Name, &p.Path, &p.Description, &p.JevMode, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, ErrNotFound
 	}
@@ -405,16 +410,22 @@ func (s *Store) CreateProject(ctx context.Context, p Project) (Project, error) {
 	if p.ID == "" {
 		p.ID = newID()
 	}
+	if strings.TrimSpace(p.JevMode) == "" {
+		p.JevMode = JevModeOff
+	}
 	p.CreatedAt, p.UpdatedAt = now(), now()
-	_, err := s.db.ExecContext(ctx, `INSERT INTO projects(id,name,path,description,created_at,updated_at) VALUES(?,?,?,?,?,?)`,
-		p.ID, p.Name, p.Path, p.Description, stamp(p.CreatedAt), stamp(p.UpdatedAt))
+	_, err := s.db.ExecContext(ctx, `INSERT INTO projects(id,name,path,description,jev_mode,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`,
+		p.ID, p.Name, p.Path, p.Description, p.JevMode, stamp(p.CreatedAt), stamp(p.UpdatedAt))
 	return p, err
 }
 
 func (s *Store) UpdateProject(ctx context.Context, p Project) (Project, error) {
+	if strings.TrimSpace(p.JevMode) == "" {
+		p.JevMode = JevModeOff
+	}
 	p.UpdatedAt = now()
-	res, err := s.db.ExecContext(ctx, `UPDATE projects SET name=?,path=?,description=?,updated_at=? WHERE id=?`,
-		p.Name, p.Path, p.Description, stamp(p.UpdatedAt), p.ID)
+	res, err := s.db.ExecContext(ctx, `UPDATE projects SET name=?,path=?,description=?,jev_mode=?,updated_at=? WHERE id=?`,
+		p.Name, p.Path, p.Description, p.JevMode, stamp(p.UpdatedAt), p.ID)
 	if err != nil {
 		return p, err
 	}
@@ -601,7 +612,7 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 // ---- plans ----
 
 func (s *Store) ListPlans(ctx context.Context, projectID string) ([]Plan, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,project_id,name,description,enabled,hidden,model,effort,created_at,updated_at FROM plans WHERE project_id=? AND hidden=0 ORDER BY name`, projectID)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,project_id,name,description,enabled,hidden,model,effort,jev_mode,created_at,updated_at FROM plans WHERE project_id=? AND hidden=0 ORDER BY name`, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -632,7 +643,7 @@ func scanPlan(sc interface{ Scan(...any) error }) (Plan, error) {
 	var enabled int
 	var created, updated string
 	var hidden int
-	if err := sc.Scan(&p.ID, &p.ProjectID, &p.Name, &p.Description, &enabled, &hidden, &p.Model, &p.Effort, &created, &updated); err != nil {
+	if err := sc.Scan(&p.ID, &p.ProjectID, &p.Name, &p.Description, &enabled, &hidden, &p.Model, &p.Effort, &p.JevMode, &created, &updated); err != nil {
 		return p, err
 	}
 	p.Hidden = hidden == 1
@@ -642,7 +653,7 @@ func scanPlan(sc interface{ Scan(...any) error }) (Plan, error) {
 }
 
 func (s *Store) GetPlan(ctx context.Context, id string) (Plan, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id,project_id,name,description,enabled,hidden,model,effort,created_at,updated_at FROM plans WHERE id=?`, id)
+	row := s.db.QueryRowContext(ctx, `SELECT id,project_id,name,description,enabled,hidden,model,effort,jev_mode,created_at,updated_at FROM plans WHERE id=?`, id)
 	p, err := scanPlan(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, ErrNotFound
@@ -672,7 +683,7 @@ func (s *Store) attachLatestRun(ctx context.Context, p *Plan) {
 }
 
 func (s *Store) ListSteps(ctx context.Context, planID string) ([]Step, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,plan_id,position,stage,title,prompt,directory,model,effort,skills,secrets,approval FROM steps WHERE plan_id=? ORDER BY position`, planID)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,plan_id,position,stage,title,prompt,directory,model,effort,jev_mode,skills,secrets,approval FROM steps WHERE plan_id=? ORDER BY position`, planID)
 	if err != nil {
 		return nil, err
 	}
@@ -682,7 +693,7 @@ func (s *Store) ListSteps(ctx context.Context, planID string) ([]Step, error) {
 		var st Step
 		var skills, secrets string
 		var approval int
-		if err := rows.Scan(&st.ID, &st.PlanID, &st.Position, &st.Stage, &st.Title, &st.Prompt, &st.Directory, &st.Model, &st.Effort, &skills, &secrets, &approval); err != nil {
+		if err := rows.Scan(&st.ID, &st.PlanID, &st.Position, &st.Stage, &st.Title, &st.Prompt, &st.Directory, &st.Model, &st.Effort, &st.JevMode, &skills, &secrets, &approval); err != nil {
 			return nil, err
 		}
 		st.Approval = approval == 1
@@ -698,8 +709,8 @@ func (s *Store) CreatePlan(ctx context.Context, p Plan) (Plan, error) {
 		p.ID = newID()
 	}
 	p.CreatedAt, p.UpdatedAt = now(), now()
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO plans(id,project_id,name,description,enabled,hidden,model,effort,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
-		p.ID, p.ProjectID, p.Name, p.Description, boolInt(p.Enabled), boolInt(p.Hidden), p.Model, p.Effort, stamp(p.CreatedAt), stamp(p.UpdatedAt)); err != nil {
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO plans(id,project_id,name,description,enabled,hidden,model,effort,jev_mode,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		p.ID, p.ProjectID, p.Name, p.Description, boolInt(p.Enabled), boolInt(p.Hidden), p.Model, p.Effort, p.JevMode, stamp(p.CreatedAt), stamp(p.UpdatedAt)); err != nil {
 		return p, err
 	}
 	if err := s.replaceSteps(ctx, p.ID, p.Steps); err != nil {
@@ -717,8 +728,8 @@ func (s *Store) SavePlan(ctx context.Context, p Plan) (Plan, error) {
 	}
 	defer func() { _ = tx.Rollback() }()
 	p.UpdatedAt = now()
-	res, err := tx.ExecContext(ctx, `UPDATE plans SET name=?,description=?,enabled=?,model=?,effort=?,updated_at=? WHERE id=?`,
-		p.Name, p.Description, boolInt(p.Enabled), p.Model, p.Effort, stamp(p.UpdatedAt), p.ID)
+	res, err := tx.ExecContext(ctx, `UPDATE plans SET name=?,description=?,enabled=?,model=?,effort=?,jev_mode=?,updated_at=? WHERE id=?`,
+		p.Name, p.Description, boolInt(p.Enabled), p.Model, p.Effort, p.JevMode, stamp(p.UpdatedAt), p.ID)
 	if err != nil {
 		return p, err
 	}
@@ -733,8 +744,8 @@ func (s *Store) SavePlan(ctx context.Context, p Plan) (Plan, error) {
 		if id == "" {
 			id = newID()
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO steps(id,plan_id,position,stage,title,prompt,directory,model,effort,skills,secrets,approval) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-			id, p.ID, i, st.Stage, st.Title, st.Prompt, st.Directory, st.Model, st.Effort, encodeSkills(st.Skills), encodeSkills(st.Secrets), boolInt(st.Approval)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO steps(id,plan_id,position,stage,title,prompt,directory,model,effort,jev_mode,skills,secrets,approval) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			id, p.ID, i, st.Stage, st.Title, st.Prompt, st.Directory, st.Model, st.Effort, st.JevMode, encodeSkills(st.Skills), encodeSkills(st.Secrets), boolInt(st.Approval)); err != nil {
 			return p, err
 		}
 	}
@@ -750,8 +761,8 @@ func (s *Store) replaceSteps(ctx context.Context, planID string, steps []Step) e
 		if id == "" {
 			id = newID()
 		}
-		if _, err := s.db.ExecContext(ctx, `INSERT INTO steps(id,plan_id,position,stage,title,prompt,directory,model,effort,skills,secrets,approval) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-			id, planID, i, st.Stage, st.Title, st.Prompt, st.Directory, st.Model, st.Effort, encodeSkills(st.Skills), encodeSkills(st.Secrets), boolInt(st.Approval)); err != nil {
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO steps(id,plan_id,position,stage,title,prompt,directory,model,effort,jev_mode,skills,secrets,approval) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			id, planID, i, st.Stage, st.Title, st.Prompt, st.Directory, st.Model, st.Effort, st.JevMode, encodeSkills(st.Skills), encodeSkills(st.Secrets), boolInt(st.Approval)); err != nil {
 			return err
 		}
 	}
@@ -780,6 +791,20 @@ func boolInt(v bool) int {
 
 // CreateRun snapshots the plan steps into run_steps so later edits to the plan
 // never change the meaning of an old run.
+func resolveJevMode(projectMode, planMode, stepMode string) string {
+	mode := strings.TrimSpace(projectMode)
+	if mode == "" {
+		mode = JevModeOff
+	}
+	if v := strings.TrimSpace(planMode); v != "" {
+		mode = v
+	}
+	if v := strings.TrimSpace(stepMode); v != "" {
+		mode = v
+	}
+	return mode
+}
+
 func (s *Store) CreateRun(ctx context.Context, planID, taskID, trigger string) (Run, error) {
 	plan, err := s.GetPlan(ctx, planID)
 	if err != nil {
@@ -787,6 +812,10 @@ func (s *Store) CreateRun(ctx context.Context, planID, taskID, trigger string) (
 	}
 	if len(plan.Steps) == 0 {
 		return Run{}, fmt.Errorf("plan has no steps")
+	}
+	project, err := s.GetProject(ctx, plan.ProjectID)
+	if err != nil {
+		return Run{}, err
 	}
 	run := Run{ID: newID(), PlanID: planID, Title: plan.Name, Status: RunQueued, Trigger: trigger, StartedAt: now()}
 	if taskID != "" {
@@ -816,8 +845,9 @@ func (s *Store) CreateRun(ctx context.Context, planID, taskID, trigger string) (
 		if strings.TrimSpace(effort) == "" {
 			effort = plan.Effort
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO run_steps(id,run_id,step_id,position,stage,title,prompt,directory,model,effort,skills,secrets,approval,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			newID(), run.ID, st.ID, i, st.Stage, st.Title, st.Prompt, st.Directory, model, effort, encodeSkills(st.Skills), encodeSkills(st.Secrets), boolInt(st.Approval), StepPending); err != nil {
+		jevMode := resolveJevMode(project.JevMode, plan.JevMode, st.JevMode)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO run_steps(id,run_id,step_id,position,stage,title,prompt,directory,model,effort,jev_mode,skills,secrets,approval,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			newID(), run.ID, st.ID, i, st.Stage, st.Title, st.Prompt, st.Directory, model, effort, jevMode, encodeSkills(st.Skills), encodeSkills(st.Secrets), boolInt(st.Approval), StepPending); err != nil {
 			return Run{}, err
 		}
 	}
@@ -847,6 +877,10 @@ func (s *Store) CreateDirectRun(ctx context.Context, projectID, taskID, title, p
 	if err != nil {
 		return Run{}, err
 	}
+	project, err := s.GetProject(ctx, projectID)
+	if err != nil {
+		return Run{}, err
+	}
 	run := Run{ID: newID(), PlanID: plan.ID, Title: title, Status: RunQueued, Trigger: "direct", StartedAt: now()}
 	if taskID != "" {
 		run.TaskID = &taskID
@@ -864,8 +898,9 @@ func (s *Store) CreateDirectRun(ctx context.Context, projectID, taskID, title, p
 		run.ID, run.PlanID, run.Title, task, run.Status, run.Trigger, stamp(run.StartedAt)); err != nil {
 		return Run{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO run_steps(id,run_id,step_id,position,stage,title,prompt,directory,model,effort,skills,secrets,approval,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		newID(), run.ID, "direct-"+run.ID, 0, "Directa", title, prompt, directory, model, effort, encodeSkills(skills), encodeSkills(secrets), 0, StepPending); err != nil {
+	jevMode := resolveJevMode(project.JevMode, plan.JevMode, "")
+	if _, err := tx.ExecContext(ctx, `INSERT INTO run_steps(id,run_id,step_id,position,stage,title,prompt,directory,model,effort,jev_mode,skills,secrets,approval,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		newID(), run.ID, "direct-"+run.ID, 0, "Directa", title, prompt, directory, model, effort, jevMode, encodeSkills(skills), encodeSkills(secrets), 0, StepPending); err != nil {
 		return Run{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -897,7 +932,7 @@ func (s *Store) GetRun(ctx context.Context, id string) (Run, error) {
 }
 
 func (s *Store) ListRunSteps(ctx context.Context, runID string) ([]RunStep, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,run_id,step_id,position,stage,title,prompt,directory,model,effort,skills,secrets,approval,model_used,status,session_id,output,error,input_tokens,output_tokens,cost_usd,prior_input_tokens,prior_output_tokens,prior_cost_usd,prior_session_ids,started_at,finished_at FROM run_steps WHERE run_id=? ORDER BY position`, runID)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,run_id,step_id,position,stage,title,prompt,directory,model,effort,jev_mode,skills,secrets,approval,model_used,status,session_id,output,error,input_tokens,output_tokens,cost_usd,prior_input_tokens,prior_output_tokens,prior_cost_usd,prior_session_ids,started_at,finished_at,jev_decision FROM run_steps WHERE run_id=? ORDER BY position`, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -906,9 +941,9 @@ func (s *Store) ListRunSteps(ctx context.Context, runID string) ([]RunStep, erro
 	for rows.Next() {
 		var rs RunStep
 		var started, finished sql.NullString
-		var skills, secrets, priorSessions string
+		var skills, secrets, priorSessions, jevDecision string
 		var approval int
-		if err := rows.Scan(&rs.ID, &rs.RunID, &rs.StepID, &rs.Position, &rs.Stage, &rs.Title, &rs.Prompt, &rs.Directory, &rs.Model, &rs.Effort, &skills, &secrets, &approval, &rs.ModelUsed, &rs.Status, &rs.SessionID, &rs.Output, &rs.Error, &rs.InputTokens, &rs.OutputTokens, &rs.CostUSD, &rs.PriorInputTokens, &rs.PriorOutputTokens, &rs.PriorCostUSD, &priorSessions, &started, &finished); err != nil {
+		if err := rows.Scan(&rs.ID, &rs.RunID, &rs.StepID, &rs.Position, &rs.Stage, &rs.Title, &rs.Prompt, &rs.Directory, &rs.Model, &rs.Effort, &rs.JevMode, &skills, &secrets, &approval, &rs.ModelUsed, &rs.Status, &rs.SessionID, &rs.Output, &rs.Error, &rs.InputTokens, &rs.OutputTokens, &rs.CostUSD, &rs.PriorInputTokens, &rs.PriorOutputTokens, &rs.PriorCostUSD, &priorSessions, &started, &finished, &jevDecision); err != nil {
 			return nil, err
 		}
 		rs.PriorSessionIDs = decodeSkills(priorSessions)
@@ -917,6 +952,13 @@ func (s *Store) ListRunSteps(ctx context.Context, runID string) ([]RunStep, erro
 		rs.Approval = approval == 1
 		rs.StartedAt = parseStampPtr(started)
 		rs.FinishedAt = parseStampPtr(finished)
+		if strings.TrimSpace(jevDecision) != "" {
+			var d JevDecision
+			if err := json.Unmarshal([]byte(jevDecision), &d); err != nil {
+				return nil, fmt.Errorf("decode jev_decision: %w", err)
+			}
+			rs.JevDecision = &d
+		}
 		out = append(out, rs)
 	}
 	return out, rows.Err()
@@ -1025,7 +1067,7 @@ func (s *Store) RetryRunFrom(ctx context.Context, runID, stepID string) (Run, in
 		if step.SessionID != "" {
 			priorSessions = append(priorSessions, step.SessionID)
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE run_steps SET status=?, session_id='', output='', error='', model_used='', input_tokens=0, output_tokens=0, cost_usd=0,
+		if _, err := tx.ExecContext(ctx, `UPDATE run_steps SET status=?, session_id='', output='', error='', model_used='', input_tokens=0, output_tokens=0, cost_usd=0, jev_decision='',
 			prior_input_tokens=prior_input_tokens+?, prior_output_tokens=prior_output_tokens+?, prior_cost_usd=prior_cost_usd+?, prior_session_ids=?, started_at=NULL, finished_at=NULL WHERE id=?`,
 			StepPending, step.InputTokens, step.OutputTokens, step.CostUSD, encodeSkills(priorSessions), step.ID); err != nil {
 			return Run{}, 0, nil, err
@@ -1055,8 +1097,16 @@ func (s *Store) UpdateRunStep(ctx context.Context, rs RunStep) error {
 	if rs.FinishedAt != nil {
 		finished = stamp(*rs.FinishedAt)
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE run_steps SET status=?,session_id=?,output=?,error=?,model_used=?,input_tokens=?,output_tokens=?,cost_usd=?,started_at=?,finished_at=? WHERE id=?`,
-		rs.Status, rs.SessionID, rs.Output, rs.Error, rs.ModelUsed, rs.InputTokens, rs.OutputTokens, rs.CostUSD, started, finished, rs.ID)
+	decision := ""
+	if rs.JevDecision != nil {
+		raw, err := json.Marshal(rs.JevDecision)
+		if err != nil {
+			return err
+		}
+		decision = string(raw)
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE run_steps SET status=?,session_id=?,output=?,error=?,model_used=?,input_tokens=?,output_tokens=?,cost_usd=?,started_at=?,finished_at=?,jev_decision=? WHERE id=?`,
+		rs.Status, rs.SessionID, rs.Output, rs.Error, rs.ModelUsed, rs.InputTokens, rs.OutputTokens, rs.CostUSD, started, finished, decision, rs.ID)
 	return err
 }
 

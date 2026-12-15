@@ -183,7 +183,7 @@ export const api = {
   runTask: (id: string) => request<Run>(`/api/tasks/${id}/run`, { method: 'POST' }),
 
   plan: (id: string, signal?: AbortSignal) => request<Plan>(`/api/plans/${id}`, { signal }),
-  createPlan: (input: { project_id: string; name: string; description: string; steps?: Step[] }) =>
+  createPlan: (input: { project_id: string; name: string; description: string; jev_mode?: string; steps?: Step[] }) =>
     request<Plan>('/api/plans', { method: 'POST', body: JSON.stringify(input) }),
   updatePlan: (id: string, input: Partial<Plan>) =>
     request<Plan>(`/api/plans/${id}`, { method: 'PATCH', body: JSON.stringify(input) }),

@@ -3,6 +3,7 @@ export type Project = {
   name: string
   path: string
   description: string
+  jev_mode?: string
   created_at: string
   updated_at: string
 }
@@ -51,9 +52,32 @@ export type Step = {
   directory: string
   model: string
   effort: string
+  jev_mode?: string
   skills: string[]
   secrets: string[]
   approval: boolean
+}
+
+export type JevDecision = {
+  mode?: string
+  question: string
+  options?: Record<string, string>
+  choice?: string
+  probability?: number
+  probabilities?: Record<string, number>
+  threshold: number
+  threshold_met: boolean
+  would_action?: string
+  applied: boolean
+  fallback: boolean
+  fallback_reason?: string
+  model?: string
+  model_used?: string
+  input_tokens?: number
+  output_tokens?: number
+  cost_usd?: number
+  latency_ms?: number
+  created_at: string
 }
 
 export type Plan = {
@@ -64,6 +88,7 @@ export type Plan = {
   enabled: boolean
   model: string
   effort: string
+  jev_mode?: string
   steps: Step[]
   created_at: string
   updated_at: string
@@ -86,6 +111,7 @@ export type RunStep = {
   directory: string
   model: string
   effort: string
+  jev_mode?: string
   skills: string[]
   secrets: string[]
   approval: boolean
@@ -103,6 +129,7 @@ export type RunStep = {
   prior_session_ids?: string[]
   started_at?: string | null
   finished_at?: string | null
+  jev_decision?: JevDecision
 }
 
 export type Run = {

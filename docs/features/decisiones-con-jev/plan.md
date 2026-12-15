@@ -1,8 +1,10 @@
 # Decisiones con Jev (Jev Ready) — plan de entregas
 
 Fecha: 2026-12-14
-Estado: Entrega 1 implementada en PR; Entregas 2–5 pendientes, cada una en su
-propia rama/PR contra `main`.
+Estado: Entrega 1 en PR #29 (`feat/decisiones-con-jev-entrega-1`); Entrega 2
+implementada en `feat/decisiones-con-jev-entrega-2` (pendiente de PR tras el
+merge de la Entrega 1); Entregas 3–5 pendientes, cada una en su propia rama/PR
+contra `main`.
 
 ## Intención
 
@@ -63,23 +65,25 @@ latencia extra.
 
 ### Entrega 2 — Toggle heredable y modo sombra
 
-- [ ] Campo de modo Jev en proyecto, plan y nodo con herencia (`model`/`effort`
+- [x] Campo de modo Jev en proyecto, plan y nodo con herencia (`model`/`effort`
       como patrón). Modos: `off`, `shadow`, `on`; primer activado = `shadow`.
       Global desactivado por defecto; se activa por proyecto.
-- [ ] Runner: al terminar cada nodo con Jev en `shadow`, pregunta si cumplió el
+- [x] Runner: al terminar cada nodo con Jev en `shadow`, pregunta si cumplió el
       objetivo del paso (continuar / reintentar / escalar / pedir humano) y
       registra el juicio en el run sin actuar sobre el resultado.
-- [ ] Estado mínimo acotado: título y objetivo del paso, resumen de salida
+- [x] Estado mínimo acotado: título y objetivo del paso, resumen de salida
       acotado, error si lo hubo, tokens y costo; sin secretos ni rutas
       innecesarias.
-- [ ] Auditoría por run/paso: pregunta, opciones, probabilidad, acción que habría
+- [x] Auditoría por run/paso: pregunta, opciones, probabilidad, acción que habría
       tomado, modelo usado, costo del juicio y fallback/motivo.
-- [ ] UI del run (web y desktop): decisión visible con probabilidad y acción
+- [x] UI del run (web y desktop): decisión visible con probabilidad y acción
       propuesta.
-- [ ] Cachear detección y actualizar cuando una llamada real falla; sin key no
+- [x] Cachear detección y actualizar cuando una llamada real falla; sin key no
       hay latencia ni registro.
-- [ ] Tests: herencia, sombra no altera resultado del run, fallback si Jev falla
+- [x] Tests: herencia, sombra no altera resultado del run, fallback si Jev falla
       o tarda, timeout 2 s.
+- Nota: `on` se guarda y elige el mismo camino de auditoría sin aplicar en esta
+      entrega; la actuación real con umbral y topes es la Entrega 3.
 - Aceptación: una semana de runs en sombra comparables contra decisiones
   humanas.
 

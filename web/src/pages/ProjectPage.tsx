@@ -25,6 +25,7 @@ import { SecretNameField } from '../components/SecretNameField'
 import { PROJECT_SECRET_PREFIX, secretSuffixForSubmit } from '../secrets'
 import { ModelPicker } from '../components/ModelPicker'
 import { runsLabel, stepsLabel } from '../text'
+import { JEV_MODE_OPTIONS, jevModeLabel } from '../jev'
 
 const TASK_STATUS: { value: TaskStatus; label: string }[] = [
   { value: 'inbox', label: 'Bandeja' },
@@ -442,6 +443,9 @@ export function ProjectPage({ onProjectsChanged }: { onProjectsChanged: () => Pr
           </span>
           <h1>{project.name}</h1>
           <ProjectDescription text={project.description} />
+          {project.jev_mode && project.jev_mode !== 'off' && (
+            <span className="mini-badge">Decisiones con Jev: {jevModeLabel(project.jev_mode)}</span>
+          )}
         </div>
         <div className="head-actions">
           <button className="btn btn-ghost" onClick={() => setShowProjectEdit(true)}>
@@ -990,6 +994,7 @@ function ProjectEditModal({
   const [name, setName] = useState(project.name)
   const [path, setPath] = useState(project.path)
   const [description, setDescription] = useState(project.description)
+  const [jevMode, setJevMode] = useState(project.jev_mode || 'off')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const maxDescription = 2000
@@ -1010,7 +1015,7 @@ function ProjectEditModal({
     setBusy(true)
     setError(null)
     try {
-      const updated = await api.updateProject(project.id, { name: name.trim(), path: path.trim(), description })
+      const updated = await api.updateProject(project.id, { name: name.trim(), path: path.trim(), description, jev_mode: jevMode })
       await onSaved(updated)
     } catch (err) {
       setError(friendlyError(err))
@@ -1030,6 +1035,18 @@ function ProjectEditModal({
           Carpeta
           <input value={path} onChange={(e) => setPath(e.target.value)} />
         </label>
+        <label>
+          Decisiones con Jev
+          <select value={jevMode} onChange={(e) => setJevMode(e.target.value)}>
+            {JEV_MODE_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>{option.label}</option>
+            ))}
+          </select>
+        </label>
+        <p className="hint">
+          Requiere la API key configurada en <strong>Decisiones con Jev</strong>. El plan y los pasos heredan este modo
+          salvo que lo sobrescriban. En modo sombra Jev registra su juicio en el run sin actuar.
+        </p>
         <label>
           Detalle / objetivo
           <textarea
@@ -1771,7 +1788,7 @@ function stagesOf(plan: Plan): string[] {
 
 function sameProject(a: Project, b: Project): boolean {
   return a.id === b.id && a.name === b.name && a.path === b.path &&
-    a.description === b.description && a.updated_at === b.updated_at
+    a.description === b.description && a.jev_mode === b.jev_mode && a.updated_at === b.updated_at
 }
 
 function sameTasks(a: Task[], b: Task[]): boolean {
@@ -1789,6 +1806,7 @@ function samePlans(a: Plan[], b: Plan[]): boolean {
   return a.every((plan, index) => {
     const other = b[index]
     return plan.id === other.id && plan.name === other.name && plan.description === other.description &&
+      plan.model === other.model && plan.effort === other.effort && plan.jev_mode === other.jev_mode &&
       plan.updated_at === other.updated_at && plan.last_run_id === other.last_run_id &&
       plan.last_run_status === other.last_run_status && plan.last_run_at === other.last_run_at &&
       plan.steps.length === other.steps.length

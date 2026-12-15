@@ -18,6 +18,7 @@ import { SkillPicker } from '../components/SkillPicker'
 import { SecretPicker } from '../components/SecretPicker'
 import { ModelPicker } from '../components/ModelPicker'
 import { stepsLabel } from '../text'
+import { JEV_MODE_OPTIONS, jevModeLabel } from '../jev'
 
 function variantsFor(models: ModelInfo[], value: string): string[] {
   const found = models.find((m) => `${m.provider_id}/${m.id}` === value)
@@ -51,6 +52,7 @@ const blankStep = (stage: string): Step => ({
   directory: '',
   model: '',
   effort: '',
+  jev_mode: '',
   skills: [],
   secrets: [],
   approval: false,
@@ -64,6 +66,7 @@ export function PlanPage() {
   const [description, setDescription] = useState('')
   const [model, setModel] = useState('')
   const [effort, setEffort] = useState('')
+  const [jevMode, setJevMode] = useState('')
   const [steps, setSteps] = useState<Step[]>([])
   const [models, setModels] = useState<ModelInfo[]>([])
   const [skills, setSkills] = useState<SkillInfo[]>([])
@@ -96,6 +99,7 @@ export function PlanPage() {
     setDescription('')
     setModel('')
     setEffort('')
+    setJevMode('')
     markDirty(false)
     void (async () => {
       try {
@@ -106,6 +110,7 @@ export function PlanPage() {
         setDescription(p.description)
         setModel(p.model ?? '')
         setEffort(p.effort ?? '')
+        setJevMode(p.jev_mode ?? '')
         setSteps(p.steps)
         setSelected(p.steps[0]?.id ?? '')
         const [skillsResult, secretsResult] = await Promise.allSettled([
@@ -215,7 +220,7 @@ export function PlanPage() {
         id: step.id.startsWith('new-') ? '' : step.id,
         prompt: step.prompt,
       }))
-      const updated = await api.updatePlan(plan.id, { name, description, model, effort, steps: clean })
+      const updated = await api.updatePlan(plan.id, { name, description, model, effort, jev_mode: jevMode, steps: clean })
       setPlan(updated)
       setSteps(updated.steps)
       // Keep the editor on the same step (by position) after saving.
@@ -317,7 +322,7 @@ export function PlanPage() {
             <p>El paso hereda esto si no define su propio modelo o esfuerzo.</p>
           </div>
         </div>
-        <div className="form-row two">
+        <div className="form-row">
           <div className="field-block">
             <span className="field-label">Modelo por defecto</span>
             <ModelPicker
@@ -334,7 +339,17 @@ export function PlanPage() {
               {variantsFor(models, model).map((v) => <option key={v} value={v}>{v}</option>)}
             </select>
           </label>
+          <label>
+            Decisiones con Jev
+            <select value={jevMode} onChange={(e) => { setJevMode(e.target.value); markDirty() }}>
+              <option value="">Heredar del proyecto</option>
+              {JEV_MODE_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
+            </select>
+          </label>
         </div>
+        <p className="hint">Los pasos heredan el modo del plan si no eligen uno propio. En modo sombra Jev registra su juicio y no cambia el resultado del run.</p>
       </section>
 
       <section className="panel plan-overview">
@@ -456,6 +471,15 @@ export function PlanPage() {
                     onChange={(e) => updateStep({ approval: e.target.checked })}
                   />
                   Pedir aprobación humana antes de ejecutar este paso
+                </label>
+                <label>
+                  Decisiones con Jev del paso
+                  <select value={current.jev_mode ?? ''} onChange={(e) => updateStep({ jev_mode: e.target.value })}>
+                    <option value="">Heredar del plan{jevMode ? ` (${jevModeLabel(jevMode)})` : ''}</option>
+                    {JEV_MODE_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
+                  </select>
                 </label>
                 <div className="field-block">
                   <span className="field-label">Secretos que necesita este paso</span>

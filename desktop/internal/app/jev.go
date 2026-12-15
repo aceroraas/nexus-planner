@@ -15,6 +15,82 @@ import (
 // El campo enmascarado se limpia tras activar; un error conserva la key
 // escrita para reintentar y nunca la incluye en el mensaje.
 
+func jevModeLabel(mode string) string {
+	switch mode {
+	case "shadow":
+		return "Sombra (registra, no actúa)"
+	case "on":
+		return "Activo (auditoría por ahora)"
+	case "off", "":
+		return "Apagado"
+	default:
+		return mode
+	}
+}
+
+func jevShortModeLabel(mode string) string {
+	switch mode {
+	case "shadow":
+		return "Sombra"
+	case "on":
+		return "Activo"
+	case "off", "":
+		return "Apagado"
+	default:
+		return mode
+	}
+}
+
+func jevActionLabel(action string) string {
+	switch action {
+	case "continue":
+		return "Continuar"
+	case "retry":
+		return "Reintentar"
+	case "escalate":
+		return "Escalar a modelo fuerte"
+	case "human":
+		return "Pedir humano"
+	default:
+		return action
+	}
+}
+
+func (a *App) saveProjectJevMode() {
+	st := a.snapshot()
+	if st.busy || st.projectID == "" {
+		return
+	}
+	projectID, mode := st.projectID, a.projectJevMode.Peek()
+	a.post(func(st *state) { st.busy, st.err, st.notice = true, "", "" })
+	go func() {
+		ctx, cancel := apiCtx()
+		defer cancel()
+		updated, err := a.client.UpdateProjectJevMode(ctx, projectID, mode)
+		if err != nil {
+			a.post(func(st *state) {
+				st.busy = false
+				st.err = "No pude guardar Decisiones con Jev del proyecto: " + err.Error()
+				if st.detail.Project.ID == projectID {
+					m := st.detail.Project.JevMode
+					if m == "" {
+						m = "off"
+					}
+					a.projectJevMode.Set(m)
+				}
+			})
+			return
+		}
+		a.post(func(st *state) {
+			st.busy, st.err = false, ""
+			if st.detail.Project.ID == projectID {
+				st.detail.Project = updated
+			}
+			st.notice = "Decisiones con Jev del proyecto: " + jevShortModeLabel(updated.JevMode) + "."
+		})
+	}()
+}
+
 type jevDraft struct {
 	key *ui.Signal[string]
 }

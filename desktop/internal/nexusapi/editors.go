@@ -185,6 +185,7 @@ type StepInput struct {
 	Directory string   `json:"directory"`
 	Model     string   `json:"model"`
 	Effort    string   `json:"effort"`
+	JevMode   string   `json:"jev_mode,omitempty"`
 	Skills    []string `json:"skills"`
 	Secrets   []string `json:"secrets"`
 	Approval  bool     `json:"approval"`
@@ -201,6 +202,7 @@ type PlanInput struct {
 	Enabled     *bool       `json:"enabled"`
 	Model       *string     `json:"model"`
 	Effort      *string     `json:"effort"`
+	JevMode     *string     `json:"jev_mode"`
 	Steps       []StepInput `json:"steps"`
 }
 

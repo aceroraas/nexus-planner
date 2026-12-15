@@ -19,15 +19,15 @@ type planDraft struct {
 	projectID string
 	enabled   bool // preserved as-is; the web editor does not toggle it either
 
-	name, description, model, effort *ui.Signal[string]
-	steps                            []*stepDraft
-	initial                          string
+	name, description, model, effort, jevMode *ui.Signal[string]
+	steps                                     []*stepDraft
+	initial                                   string
 }
 
 type stepDraft struct {
 	id                              string // "" creates
 	stage, title, prompt, directory *ui.Signal[string]
-	model, effort                   *ui.Signal[string]
+	model, effort, jevMode          *ui.Signal[string]
 	approval                        *ui.Signal[bool]
 	skills, secrets                 *nameChecks
 	skillAdd, secretAdd             *ui.Signal[string]
@@ -41,6 +41,7 @@ func newStepDraft(stage string, step *nexusapi.Step) *stepDraft {
 		directory: ui.NewSignal(""),
 		model:     ui.NewSignal(""),
 		effort:    ui.NewSignal(""),
+		jevMode:   ui.NewSignal(""),
 		approval:  ui.NewSignal(false),
 		skills:    newNameChecks(nil),
 		secrets:   newNameChecks(nil),
@@ -55,6 +56,7 @@ func newStepDraft(stage string, step *nexusapi.Step) *stepDraft {
 		d.directory.Set(step.Directory)
 		d.model.Set(step.Model)
 		d.effort.Set(step.Effort)
+		d.jevMode.Set(step.JevMode)
 		d.approval.Set(step.Approval)
 		d.skills = newNameChecks(step.Skills)
 		d.secrets = newNameChecks(step.Secrets)
@@ -70,6 +72,7 @@ func newPlanDraft(projectID string, plan *nexusapi.Plan) *planDraft {
 		description: ui.NewSignal(""),
 		model:       ui.NewSignal(""),
 		effort:      ui.NewSignal(""),
+		jevMode:     ui.NewSignal(""),
 	}
 	if plan != nil {
 		d.id = plan.ID
@@ -78,6 +81,7 @@ func newPlanDraft(projectID string, plan *nexusapi.Plan) *planDraft {
 		d.description.Set(plan.Description)
 		d.model.Set(plan.Model)
 		d.effort.Set(plan.Effort)
+		d.jevMode.Set(plan.JevMode)
 		steps := append([]nexusapi.Step(nil), plan.Steps...)
 		sort.Slice(steps, func(i, j int) bool { return steps[i].Position < steps[j].Position })
 		for i := range steps {
@@ -100,14 +104,14 @@ func (d *planDraft) ensureCatalog(cat catalog) {
 func (d *stepDraft) snapshot() string {
 	parts := []string{
 		d.id, d.stage.Peek(), d.title.Peek(), d.prompt.Peek(), d.directory.Peek(),
-		d.model.Peek(), d.effort.Peek(), fmt.Sprint(d.approval.Peek()),
+		d.model.Peek(), d.effort.Peek(), d.jevMode.Peek(), fmt.Sprint(d.approval.Peek()),
 		strings.Join(d.skills.selected(), ","), strings.Join(d.secrets.selected(), ","),
 	}
 	return strings.Join(parts, "\x00")
 }
 
 func (d *planDraft) snapshot() string {
-	parts := []string{d.name.Peek(), d.description.Peek(), d.model.Peek(), d.effort.Peek()}
+	parts := []string{d.name.Peek(), d.description.Peek(), d.model.Peek(), d.effort.Peek(), d.jevMode.Peek()}
 	for _, step := range d.steps {
 		parts = append(parts, step.snapshot())
 	}
@@ -149,6 +153,7 @@ func (d *planDraft) input(cat catalog) (nexusapi.PlanInput, []string) {
 			Directory: strings.TrimSpace(step.directory.Peek()),
 			Model:     strings.TrimSpace(step.model.Peek()),
 			Effort:    strings.TrimSpace(step.effort.Peek()),
+			JevMode:   strings.TrimSpace(step.jevMode.Peek()),
 			Skills:    step.skills.selected(),
 			Secrets:   step.secrets.selected(),
 			Approval:  step.approval.Peek(),
@@ -157,6 +162,7 @@ func (d *planDraft) input(cat catalog) (nexusapi.PlanInput, []string) {
 	enabled := d.enabled
 	model := strings.TrimSpace(d.model.Peek())
 	effort := strings.TrimSpace(d.effort.Peek())
+	jevMode := strings.TrimSpace(d.jevMode.Peek())
 	return nexusapi.PlanInput{
 		ProjectID:   d.projectID,
 		Name:        name,
@@ -164,6 +170,7 @@ func (d *planDraft) input(cat catalog) (nexusapi.PlanInput, []string) {
 		Enabled:     &enabled,
 		Model:       &model,
 		Effort:      &effort,
+		JevMode:     &jevMode,
 		Steps:       steps,
 	}, problems
 }
@@ -349,6 +356,13 @@ func (a *App) planEditorView(st state) {
 		a.modelEffortView(st.catalog, draft.model, draft.effort,
 			"Predeterminado de opencode",
 			func() string { return "Predeterminado" })
+		ui.Text("Decisiones con Jev del plan (los pasos lo heredan si no eligen otro)").Style(body)
+		ui.SelectNamed(draft.jevMode, []string{"", "off", "shadow", "on"}, func(v string) string {
+			if v == "" {
+				return "Heredar del proyecto"
+			}
+			return jevModeLabel(v)
+		}).Label("Decisiones con Jev del plan")
 
 		ui.Row().Style(rowGap).Children(func() {
 			ui.Text("Pasos").Style(head)
@@ -412,6 +426,14 @@ func (a *App) planEditorView(st state) {
 				a.checklistView("Secretos del paso (solo nombres)", step.secrets, step.secretAdd,
 					fmt.Sprintf("Agregar secreto al paso %d", i+1), "NEXUS_…",
 					func() { a.addStepName(step.secrets, step.secretAdd) })
+				ui.Text("Decisiones con Jev del paso").Style(body)
+				ui.SelectNamed(step.jevMode, []string{"", "off", "shadow", "on"}, func(v string) string {
+					if v == "" {
+						planMode := jevShortModeLabel(draft.jevMode.Peek())
+						return "Heredar del plan (" + planMode + ")"
+					}
+					return jevModeLabel(v)
+				}).Label(fmt.Sprintf("Decisiones con Jev del paso %d", i+1))
 				ui.Checkbox(step.approval, "Aprobación humana antes de este paso")
 			})
 		}

@@ -414,7 +414,12 @@ antes de guardar (solo un resultado positivo cifra y persiste la key), botón
 Probar conexión, quitar key y estados claros de error (key rechazada, sin
 acceso, sin saldo, sin conexión/timeout). La key nunca vuelve por API.
 
-**Prioridad:** P1 (siguiente: modo sombra por proyecto y actuación en runs).
+**Hecho (Entrega 2):** selector de modo Jev por proyecto (`off`/`shadow`/`on`) en
+Proyecto, y en plan y paso con herencia visible; el runner en sombra pide el
+juicio al terminar cada paso y lo muestra en el run (probabilidad, umbral 0.90,
+acción propuesta, modo y fallback si Jev falla) sin alterar el resultado.
+
+**Prioridad:** P1 (siguiente: actuación real con umbral, reintentos y Telegram).
 
 ---
 

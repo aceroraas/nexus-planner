@@ -5,6 +5,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -14,10 +15,19 @@ import (
 	"sync"
 	"time"
 
+	"nexus/internal/jev"
 	"nexus/internal/opencode"
 	"nexus/internal/planner"
 	"nexus/internal/vault"
 )
+
+// JevJudge is the optional Decisiones con Jev capability. The runner only
+// calls it when a step's resolved mode is shadow or on; without a configured
+// key the service answers ErrNotConfigured and nothing is recorded.
+type JevJudge interface {
+	JudgeStep(ctx context.Context, input jev.StepInput) (jev.Decision, error)
+	Threshold() float64
+}
 
 type OpenCode interface {
 	CreateSession(ctx context.Context, title, directory, model, effort string, policies map[string]string) (opencode.Session, error)
@@ -46,7 +56,11 @@ type Runner struct {
 	onFinished   func(ctx context.Context, projectID, runID, title, status, detail string)
 	vault        *vault.Vault
 	dataDir      string
+	jev          JevJudge
 }
+
+// SetJev wires the optional Jev decision service for shadow/audit judgments.
+func (r *Runner) SetJev(j JevJudge) { r.jev = j }
 
 func New(store *planner.Store, oc OpenCode, defaultModel string, stepTimeout time.Duration, logger *slog.Logger) *Runner {
 	if logger == nil {
@@ -236,6 +250,7 @@ func (r *Runner) execute(ctx context.Context, runID string) {
 		dir, derr := resolveDir(project.Path, rs.Directory)
 		if derr != nil {
 			r.failStep(rs, derr)
+			r.judgeStep(ctx, rs)
 			failure = rs.Title + ": " + derr.Error()
 			break
 		}
@@ -257,6 +272,7 @@ func (r *Runner) execute(ctx context.Context, runID string) {
 			run.Status = planner.RunWaiting
 			if err := r.store.UpdateRun(ctx, run); err != nil {
 				r.failStep(rs, err)
+				r.judgeStep(ctx, rs)
 				failure = rs.Title + ": " + err.Error()
 				break
 			}
@@ -279,6 +295,7 @@ func (r *Runner) execute(ctx context.Context, runID string) {
 			r.mu.Unlock()
 			if !approved {
 				r.failStep(rs, fmt.Errorf("paso rechazado"))
+				r.judgeStep(ctx, rs)
 				failure = rs.Title + ": rechazado"
 				break
 			}
@@ -296,6 +313,7 @@ func (r *Runner) execute(ctx context.Context, runID string) {
 		callCancel()
 		if serr != nil {
 			r.failStep(rs, fmt.Errorf("crear sesión opencode: %w", serr))
+			r.judgeStep(ctx, rs)
 			failure = rs.Title + ": " + serr.Error()
 			break
 		}
@@ -305,6 +323,7 @@ func (r *Runner) execute(ctx context.Context, runID string) {
 		files, notes, cleanup, secErr := r.materializeSecrets(ctx, plan.ProjectID, run.ID, rs.ID, rs.Secrets)
 		if secErr != nil {
 			r.failStep(rs, secErr)
+			r.judgeStep(ctx, rs)
 			failure = rs.Title + ": " + secErr.Error()
 			break
 		}
@@ -326,6 +345,7 @@ func (r *Runner) execute(ctx context.Context, runID string) {
 		if perr != nil {
 			cleanup()
 			r.failStep(rs, fmt.Errorf("enviar prompt: %w", perr))
+			r.judgeStep(ctx, rs)
 			failure = rs.Title + ": " + perr.Error()
 			break
 		}
@@ -340,6 +360,7 @@ func (r *Runner) execute(ctx context.Context, runID string) {
 		if werr != nil {
 			_ = r.oc.Interrupt(context.Background(), session.ID)
 			r.failStep(rs, fmt.Errorf("esperar la sesión: %w", werr))
+			r.judgeStep(ctx, rs)
 			failure = rs.Title + ": " + werr.Error()
 			break
 		}
@@ -363,6 +384,7 @@ func (r *Runner) execute(ctx context.Context, runID string) {
 		readCancel()
 		if merr != nil {
 			r.failStep(rs, fmt.Errorf("leer la sesión: %w", merr))
+			r.judgeStep(ctx, rs)
 			failure = rs.Title + ": " + merr.Error()
 			break
 		}
@@ -374,6 +396,7 @@ func (r *Runner) execute(ctx context.Context, runID string) {
 			finished := time.Now().UTC()
 			rs.FinishedAt = &finished
 			_ = r.store.UpdateRunStep(ctx, *rs)
+			r.judgeStep(ctx, rs)
 			failure = rs.Title + ": la sesión terminó con error"
 			break
 		}
@@ -382,6 +405,7 @@ func (r *Runner) execute(ctx context.Context, runID string) {
 		finished := time.Now().UTC()
 		rs.FinishedAt = &finished
 		_ = r.store.UpdateRunStep(ctx, *rs)
+		r.judgeStep(ctx, rs)
 		lastOutput = output
 	}
 
@@ -406,6 +430,69 @@ func (r *Runner) execute(ctx context.Context, runID string) {
 	}
 	if r.onFinished != nil && status != planner.RunCanceled {
 		go r.onFinished(context.Background(), plan.ProjectID, runID, run.Title, status, failure)
+	}
+}
+
+// judgeStep records Jev's judgment when the snapshot mode is shadow or on.
+// In Entrega 2 the judgment is never applied (Applied=false): the run keeps
+// its existing result. A provider error is recorded as a fallback; no key
+// configured means no trace at all.
+func (r *Runner) judgeStep(ctx context.Context, rs *planner.RunStep) {
+	if r.jev == nil || ctx.Err() != nil {
+		return
+	}
+	mode := strings.TrimSpace(rs.JevMode)
+	if mode != planner.JevModeShadow && mode != planner.JevModeOn {
+		return
+	}
+	decision, err := r.jev.JudgeStep(ctx, jev.StepInput{
+		Title:        rs.Title,
+		Objective:    rs.Prompt,
+		Output:       rs.Output,
+		Error:        rs.Error,
+		InputTokens:  rs.InputTokens,
+		OutputTokens: rs.OutputTokens,
+		CostUSD:      rs.CostUSD,
+	})
+	now := time.Now().UTC()
+	if err != nil {
+		if errors.Is(err, jev.ErrNotConfigured) {
+			return
+		}
+		rs.JevDecision = &planner.JevDecision{
+			Mode:           mode,
+			Question:       jev.StepQuestion,
+			Options:        jev.StepCriteria(),
+			Threshold:      r.jev.Threshold(),
+			Fallback:       true,
+			FallbackReason: err.Error(),
+			Model:          jev.ModelOpenRouterJev,
+			CreatedAt:      now,
+		}
+	} else {
+		rs.JevDecision = &planner.JevDecision{
+			Mode:          mode,
+			Question:      decision.Question,
+			Options:       decision.Options,
+			Choice:        decision.Choice,
+			Probability:   decision.Probability,
+			Probabilities: decision.Probabilities,
+			Threshold:     decision.Threshold,
+			ThresholdMet:  decision.ThresholdMet,
+			WouldAction:   decision.Choice,
+			Applied:       false,
+			Fallback:      false,
+			Model:         decision.Model,
+			ModelUsed:     decision.ModelUsed,
+			InputTokens:   decision.Usage.InputTokens,
+			OutputTokens:  decision.Usage.OutputTokens,
+			CostUSD:       decision.Usage.Cost,
+			LatencyMS:     decision.LatencyMS,
+			CreatedAt:     now,
+		}
+	}
+	if updateErr := r.store.UpdateRunStep(context.Background(), *rs); updateErr != nil {
+		r.logger.Warn("run.jev_decision_save", "step", rs.ID, "err", updateErr)
 	}
 }
 

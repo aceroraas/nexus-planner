@@ -252,6 +252,9 @@ type App struct {
 	resourcesDir   string // mygo PathResources when main provides it
 	autoStartTried bool
 
+	// Decisions con Jev a nivel project (select de la pantalla Proyecto).
+	projectJevMode *ui.Signal[string]
+
 	// Settings form fields, own signals like the wizard's.
 	setURL         *ui.Signal[string]
 	setUser        *ui.Signal[string]
@@ -339,6 +342,7 @@ func newConfiguredApp(client *nexusapi.Client, store settingsStore, kr keyring, 
 
 		palette:        newCommandPalette(),
 		miniState:      ui.NewSignalFunc(miniRunState{}, miniRunStateEqual),
+		projectJevMode: ui.NewSignal("off"),
 		setURL:         ui.NewSignal(boot.Settings.URL),
 		setUser:        ui.NewSignal(boot.Settings.Username),
 		setPassword:    ui.NewSignal(""),
@@ -564,6 +568,11 @@ func (a *App) openProject(id string) {
 				return
 			}
 			st.runs, st.err = runs, ""
+			mode := detail.Project.JevMode
+			if mode == "" {
+				mode = "off"
+			}
+			a.projectJevMode.Set(mode)
 		})
 	}()
 }
@@ -1132,6 +1141,20 @@ func (a *App) projectView(st state) {
 			chipSmall("Alertas de Telegram", func() { a.openProjectTelegram(projectID, projectName) })
 			chipSmall("Automatizaciones y disparadores", func() { a.openAutomations(projectID, projectName) })
 		})
+		ui.Column().Style(card).Children(func() {
+			ui.Row().Style(rowGap).Children(func() {
+				ui.Text("Decisiones con Jev del proyecto").Style(body)
+				ui.SelectNamed(a.projectJevMode, []string{"off", "shadow", "on"}, jevModeLabel).
+					Label("Modo Jev del proyecto").
+					OnChange(func() { a.saveProjectJevMode() })
+				if st.busy {
+					ui.Text("Guardando…").Style(small)
+				}
+			})
+			ui.Text("Requiere la API key configurada en Decisiones con Jev. El plan y los pasos heredan este modo si no eligen uno propio; en sombra Jev registra su juicio en el run sin actuar.").Style(small)
+			ui.Button("Cambiar key de OpenRouter").Style(buttonSmall, buttonGhost).
+				OnClick(func() { a.openJev() })
+		})
 		a.projectWatchPanel(detail.Project, st)
 		a.projectTasksPanel(st, detail)
 		a.projectPlansPanel(st, detail)
@@ -1361,6 +1384,9 @@ func (a *App) runView(st state) {
 						ui.Text(truncate(step.Output, 700)).Style(s.Of(s.FontSize(12), s.Font("monospace"), s.TextColor(colorMuted), s.MaxLines(10), s.LineHeight(1.5)))
 					})
 				}
+				if d := step.JevDecision; d != nil {
+					a.jevDecisionView(d)
+				}
 				if step.Status == "waiting_approval" {
 					ui.Row().Style(s.Of(s.Gap(8))).Children(func() {
 						ui.PrimaryButton("Aprobar paso").Style(buttonSmall).Disabled(st.busy).
@@ -1374,6 +1400,56 @@ func (a *App) runView(st state) {
 				}
 			})
 		}
+	})
+}
+
+func (a *App) jevDecisionView(d *nexusapi.JevDecision) {
+	border := colorViolet.Alpha(0.3)
+	background := colorViolet.Alpha(0.06)
+	if d.Fallback {
+		border = colorWarn.Alpha(0.35)
+		background = colorWarn.Alpha(0.06)
+	}
+	ui.Column().Style(s.Of(s.Padding(12), s.Gap(5), s.Radius(10), s.BorderWidth(1), s.BorderColor(border), s.Background(background))).Children(func() {
+		if d.Fallback {
+			ui.Row().Style(rowGap).Children(func() {
+				ui.Text("Jev no disponible (fallback)").Style(s.Of(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(colorWarn)))
+				badge("modo "+jevShortModeLabel(d.Mode), colorFaint)
+			})
+			reason := d.FallbackReason
+			if reason == "" {
+				reason = "No se pudo obtener el juicio de Jev."
+			}
+			ui.Text(reason + " El run siguió el comportamiento actual.").Style(small)
+			ui.Text(fmt.Sprintf("Umbral %.2f", d.Threshold)).Style(monoText)
+			return
+		}
+		row := ui.Row().Style(s.Of(s.Gap(8), s.Align(s.Center)))
+		row.Children(func() {
+			ui.Text("Decisión de Jev").Style(s.Of(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(colorViolet)))
+			thresholdText := fmt.Sprintf("probabilidad %.0f%% · debajo del umbral %.2f", d.Probability*100, d.Threshold)
+			if d.ThresholdMet {
+				thresholdText = fmt.Sprintf("probabilidad %.0f%% · supera umbral %.2f", d.Probability*100, d.Threshold)
+			}
+			badge(thresholdText, colorAccent)
+			mode := "modo " + jevShortModeLabel(d.Mode)
+			if d.Applied {
+				mode += " · aplicada"
+			} else {
+				mode += " · no aplicada"
+			}
+			badge(mode, colorFaint)
+		})
+		ui.Text(d.Question + " — habría elegido: " + jevActionLabel(d.WouldAction)).Style(body)
+		meta := []string{}
+		if d.ModelUsed != "" {
+			meta = append(meta, "modelo "+d.ModelUsed)
+		}
+		meta = append(meta, fmt.Sprintf("latencia %d ms", d.LatencyMS))
+		if d.CostUSD > 0 {
+			meta = append(meta, fmt.Sprintf("costo US$ %.6f", d.CostUSD))
+		}
+		ui.Text(strings.Join(meta, " · ")).Style(monoText)
 	})
 }
 
@@ -1536,6 +1612,9 @@ func planMeta(plan nexusapi.Plan) string {
 	if plan.Effort != "" {
 		parts = append(parts, "effort "+plan.Effort)
 	}
+	if plan.JevMode != "" {
+		parts = append(parts, "Jev "+jevShortModeLabel(plan.JevMode))
+	}
 	if plan.LastRunAt != nil {
 		parts = append(parts, "último run "+plan.LastRunAt.Local().Format("2006-01-02 15:04"))
 	}
@@ -1589,6 +1668,9 @@ func runStepMeta(step nexusapi.RunStep) string {
 	}
 	if step.CostUSD > 0 {
 		parts = append(parts, fmt.Sprintf("US$ %.4f", step.CostUSD))
+	}
+	if step.JevMode != "" && step.JevMode != "off" {
+		parts = append(parts, "Jev "+jevShortModeLabel(step.JevMode))
 	}
 	return strings.Join(parts, " · ")
 }
