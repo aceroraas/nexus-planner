@@ -49,11 +49,12 @@ func (j *scriptedJudge) callCount() int {
 }
 
 type scriptedOC struct {
-	mu          sync.Mutex
-	seq         int
-	models      []string
-	failMessage bool
-	failCreate  bool
+	mu           sync.Mutex
+	seq          int
+	models       []string
+	failMessage  bool
+	failMessages int
+	failCreate   bool
 }
 
 func (f *scriptedOC) CreateSession(_ context.Context, title, directory, model, effort string, _ map[string]string) (opencode.Session, error) {
@@ -77,6 +78,10 @@ func (f *scriptedOC) Session(_ context.Context, id string) (opencode.Session, er
 func (f *scriptedOC) Messages(_ context.Context, id string) ([]opencode.Message, error) {
 	f.mu.Lock()
 	fail := f.failMessage
+	if f.failMessages > 0 {
+		f.failMessages--
+		fail = true
+	}
 	f.mu.Unlock()
 	if fail {
 		return []opencode.Message{{
@@ -98,18 +103,25 @@ func (f *scriptedOC) modelCalls() []string {
 }
 
 func e3Decision(choice string, probability float64) jev.Decision {
+	failureClass := jev.FailureClassPermanent
+	if probability >= 0.90 {
+		failureClass = jev.FailureClassTransient
+	}
 	return jev.Decision{
-		Question:      jev.StepQuestion,
-		Options:       jev.StepCriteria(),
-		Choice:        choice,
-		Probability:   probability,
-		Probabilities: map[string]float64{choice: probability},
-		Threshold:     0.90,
-		ThresholdMet:  probability >= 0.90,
-		Model:         jev.ModelOpenRouterJev,
-		ModelUsed:     "typesafe/jev-1.14-20261014",
-		Usage:         jev.Usage{InputTokens: 120, Cost: 0.00002},
-		LatencyMS:     9,
+		Question:            jev.StepQuestion,
+		Options:             jev.StepCriteria(),
+		Choice:              choice,
+		Probability:         probability,
+		Probabilities:       map[string]float64{choice: probability},
+		Threshold:           0.90,
+		ThresholdMet:        probability >= 0.90,
+		Model:               jev.ModelOpenRouterJev,
+		ModelUsed:           "typesafe/jev-1.14-20261014",
+		Usage:               jev.Usage{InputTokens: 120, Cost: 0.00002},
+		LatencyMS:           9,
+		FailureClass:        failureClass,
+		FailureProbability:  probability,
+		FailureThresholdMet: probability >= 0.90,
 	}
 }
 

@@ -154,6 +154,7 @@ func New(d Deps) *Server {
 	mux.HandleFunc("PATCH /api/plans/{id}", s.updatePlan)
 	mux.HandleFunc("DELETE /api/plans/{id}", s.deletePlan)
 	mux.HandleFunc("POST /api/plans/{id}/run", s.runPlan)
+	mux.HandleFunc("POST /api/plans/{id}/review", s.planReview)
 	mux.HandleFunc("GET /api/runs/{id}", s.getRun)
 	mux.HandleFunc("DELETE /api/runs/{id}", s.deleteRun)
 	mux.HandleFunc("POST /api/runs/delete", s.deleteRuns)
@@ -1760,6 +1761,82 @@ func (s *Server) updatePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+type planReviewSuggestion struct {
+	Available     bool               `json:"available"`
+	Fallback      bool               `json:"fallback,omitempty"`
+	Reason        string             `json:"reason,omitempty"`
+	Question      string             `json:"question,omitempty"`
+	Options       map[string]string  `json:"options,omitempty"`
+	Choice        string             `json:"choice,omitempty"`
+	Probability   float64            `json:"probability,omitempty"`
+	Probabilities map[string]float64 `json:"probabilities,omitempty"`
+	Threshold     float64            `json:"threshold,omitempty"`
+	ThresholdMet  bool               `json:"threshold_met,omitempty"`
+	Model         string             `json:"model,omitempty"`
+	ModelUsed     string             `json:"model_used,omitempty"`
+	InputTokens   int                `json:"input_tokens,omitempty"`
+	OutputTokens  int                `json:"output_tokens,omitempty"`
+	CostUSD       float64            `json:"cost_usd,omitempty"`
+	LatencyMS     int                `json:"latency_ms,omitempty"`
+}
+
+type planReviewResponse struct {
+	History    planner.PlanHistory   `json:"history"`
+	Issues     []string              `json:"issues"`
+	Suggestion *planReviewSuggestion `json:"suggestion,omitempty"`
+}
+
+// planReview summarizes immutable run history for a plan and asks Jev for an
+// advisory keep/adjust/human suggestion. It never edits the plan. Without a
+// Jev key it still returns the deterministic history and signals.
+func (s *Server) planReview(w http.ResponseWriter, r *http.Request) {
+	history, err := s.store.PlanHistory(r.Context(), r.PathValue("id"), 20)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	issues := append([]string{}, history.Signals...)
+	resp := planReviewResponse{History: history, Issues: issues}
+	if s.jev == nil {
+		resp.Suggestion = &planReviewSuggestion{Available: false, Reason: "Jev no disponible"}
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+	input := jev.PlanReviewInput{
+		PlanName: history.PlanName, PlanDescription: history.PlanDescription,
+		TotalRuns: history.TotalRuns, CompletedRuns: history.CompletedRuns, FailedRuns: history.FailedRuns,
+		TotalCostUSD: history.TotalCostUSD, AvgCostCompleted: history.AvgCostCompleted,
+		JevCostUSD: history.TotalJevCostUSD, Signals: history.Signals,
+	}
+	for _, st := range history.Steps {
+		input.Steps = append(input.Steps, jev.PlanReviewStep{
+			Title: st.Title, Model: st.Model, Runs: st.Runs, Completed: st.Completed, Failed: st.Failed,
+			AvgCostUSD: st.AvgCostUSD, AvgInputTokens: st.AvgInputTokens, AvgOutputTokens: st.AvgOutputTokens,
+			Decisions: st.Decisions, Fallbacks: st.Fallbacks, Retries: st.Retries, Escalations: st.Escalations,
+			Routing: st.Routing, LastChoice: st.LastChoice, LastProbability: st.LastProbability,
+		})
+	}
+	decision, err := s.jev.ReviewPlan(r.Context(), input)
+	if err != nil {
+		if errors.Is(err, jev.ErrNotConfigured) {
+			resp.Suggestion = &planReviewSuggestion{Available: false, Reason: "Jev no configurado"}
+		} else {
+			resp.Suggestion = &planReviewSuggestion{Available: true, Fallback: true, Reason: err.Error()}
+		}
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+	resp.Suggestion = &planReviewSuggestion{
+		Available: true, Question: decision.Question, Options: decision.Options,
+		Choice: decision.Choice, Probability: decision.Probability, Probabilities: decision.Probabilities,
+		Threshold: decision.Threshold, ThresholdMet: decision.ThresholdMet,
+		Model: decision.Model, ModelUsed: decision.ModelUsed,
+		InputTokens: decision.Usage.InputTokens, OutputTokens: decision.Usage.OutputTokens,
+		CostUSD: decision.Usage.Cost, LatencyMS: decision.LatencyMS,
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) deletePlan(w http.ResponseWriter, r *http.Request) {

@@ -425,7 +425,17 @@ fuerte (`NEXUS_JEV_STRONG_MODEL`) o pedir humano (pausa `waiting_approval`,
 botones de continuar/rechazar y notificación por Telegram). El run muestra el
 historial de intentos y decisiones aplicadas o salteadas con su motivo.
 
-**Prioridad:** P1 (siguiente: fallos/permisos en Entrega 4).
+**Hecho (Entrega 4):** clasificación transitorio/permanente de fallos antes de
+reintentar; pre-clasificación de permisos con auto-`once` solo para riesgo bajo
+≥ 0.90, guard determinístico que manda destructivos/sistema/credenciales a
+humano en todos los modos, y circuit breaker de Jev (3 fallos / 30 s).
+
+**Hecho (Entrega 5):** ruteo de modelo económico/fuerte antes de cada paso
+(`jev_routing`, sombra registra / activo aplica) y **Revisar con Jev** en el
+plan: historial, costo total y por run completado, costo Jev, señales y
+sugerencia `keep`/`adjust`/`human` sin editar el plan.
+
+**Prioridad:** completo (seguimiento de resultados con runs reales).
 
 ---
 

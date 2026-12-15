@@ -17,6 +17,7 @@ import (
 
 	"nexus/internal/jev"
 	"nexus/internal/opencode"
+	"nexus/internal/permissions"
 	"nexus/internal/planner"
 	"nexus/internal/vault"
 )
@@ -27,6 +28,20 @@ import (
 type JevJudge interface {
 	JudgeStep(ctx context.Context, input jev.StepInput) (jev.Decision, error)
 	Threshold() float64
+}
+
+// JevRouter is implemented by the Jev service in Entrega 5.
+type JevRouter interface {
+	JudgeRoute(ctx context.Context, input jev.RouteInput) (jev.RouteDecision, error)
+}
+
+// JevPermissionJudge is implemented by the Jev service in Entrega 4.
+type JevPermissionJudge interface {
+	JudgePermission(ctx context.Context, input jev.PermissionInput) (jev.PermissionDecision, error)
+}
+
+type permissionReplier interface {
+	ReplyPermission(ctx context.Context, sessionID, requestID, decision, message string) error
 }
 
 type OpenCode interface {
@@ -52,12 +67,13 @@ var (
 )
 
 type Runner struct {
-	store        *planner.Store
-	oc           OpenCode
-	logger       *slog.Logger
-	defaultModel string
-	strongModel  string
-	stepTimeout  time.Duration
+	store         *planner.Store
+	oc            OpenCode
+	logger        *slog.Logger
+	defaultModel  string
+	strongModel   string
+	economicModel string
+	stepTimeout   time.Duration
 
 	mu           sync.Mutex
 	cancels      map[string]context.CancelFunc
@@ -80,6 +96,9 @@ func (r *Runner) SetJev(j JevJudge) { r.jev = j }
 // "escalate" in mode on. Empty disables escalation (audited as skipped)
 // instead of guessing a possibly weaker plan/default model.
 func (r *Runner) SetStrongModel(model string) { r.strongModel = strings.TrimSpace(model) }
+
+// SetEconomicModel configures the economic model suggested by Jev routing.
+func (r *Runner) SetEconomicModel(model string) { r.economicModel = strings.TrimSpace(model) }
 
 func New(store *planner.Store, oc OpenCode, defaultModel string, stepTimeout time.Duration, logger *slog.Logger) *Runner {
 	if logger == nil {
@@ -276,7 +295,7 @@ outer:
 		if effort == "" {
 			effort = strings.TrimSpace(plan.Effort)
 		}
-		activeModel := baseModel
+		activeModel := r.routeStep(ctx, plan, rs, baseModel)
 
 	attempts:
 		for {
@@ -315,6 +334,7 @@ outer:
 			dec := outcome.Decision
 			rerun := false
 			stopRun := false
+			failedStep := rs.Status == planner.StepFailed
 			if dec != nil && outcome.Mode == planner.JevModeOn {
 				switch {
 				case dec.Fallback:
@@ -332,19 +352,31 @@ outer:
 					}
 					attemptFailure = ""
 				case dec.Choice == jev.StepActionRetry:
-					if r.canRerun(rs.ID, stepReruns, retriesRun) {
+					switch {
+					case failedStep && dec.FailureClass != jev.FailureClassTransient:
+						dec.SkippedReason = failureRetrySkipReason(dec)
+					case !r.canRerun(rs.ID, stepReruns, retriesRun):
+						dec.SkippedReason = retryCapReason(rs.ID, retriesRun, stepReruns)
+					default:
 						dec.Applied = true
 						stepReruns[rs.ID]++
 						retriesRun++
 						resetStepForRerun(rs)
 						attemptFailure = ""
 						rerun = true
-					} else {
-						dec.SkippedReason = retryCapReason(rs.ID, retriesRun, stepReruns)
 					}
 				case dec.Choice == jev.StepActionEscalate:
 					target := r.escalationTarget(activeModel)
-					if !escalatedSteps[rs.ID] && r.canRerun(rs.ID, stepReruns, retriesRun) && target != "" {
+					switch {
+					case failedStep && dec.FailureClass != jev.FailureClassTransient:
+						dec.SkippedReason = failureRetrySkipReason(dec)
+					case escalatedSteps[rs.ID]:
+						dec.SkippedReason = "este paso ya fue escalado una vez"
+					case !r.canRerun(rs.ID, stepReruns, retriesRun):
+						dec.SkippedReason = retryCapReason(rs.ID, retriesRun, stepReruns)
+					case target == "":
+						dec.SkippedReason = "no hay un modelo más fuerte configurado (NEXUS_JEV_STRONG_MODEL)"
+					default:
 						dec.Applied = true
 						escalatedSteps[rs.ID] = true
 						activeModel = target
@@ -353,15 +385,6 @@ outer:
 						resetStepForRerun(rs)
 						attemptFailure = ""
 						rerun = true
-					} else {
-						switch {
-						case escalatedSteps[rs.ID]:
-							dec.SkippedReason = "este paso ya fue escalado una vez"
-						case target == "":
-							dec.SkippedReason = "no hay un modelo más fuerte configurado (NEXUS_JEV_STRONG_MODEL)"
-						default:
-							dec.SkippedReason = retryCapReason(rs.ID, retriesRun, stepReruns)
-						}
 					}
 				case dec.Choice == jev.StepActionHuman:
 					dec.Applied = true
@@ -484,7 +507,7 @@ func (r *Runner) runStepAttempt(ctx context.Context, plan planner.Plan, project 
 		return fmt.Errorf("enviar prompt: %w", perr)
 	}
 
-	werr := r.waitStep(ctx, session.ID, project.Path, plan.ProjectID, run.ID, rs.ID, rs.Title)
+	werr := r.waitStep(ctx, session.ID, project.Path, plan.ProjectID, run.ID, rs)
 	cleanup()
 	if ctx.Err() != nil {
 		r.finishStepCanceled(ctx, rs)
@@ -664,24 +687,27 @@ func (r *Runner) judgeStep(ctx context.Context, rs *planner.RunStep) judgeOutcom
 		}
 	} else {
 		record = planner.JevDecision{
-			Mode:          mode,
-			Question:      decision.Question,
-			Options:       decision.Options,
-			Choice:        decision.Choice,
-			Probability:   decision.Probability,
-			Probabilities: decision.Probabilities,
-			Threshold:     decision.Threshold,
-			ThresholdMet:  decision.ThresholdMet,
-			WouldAction:   decision.Choice,
-			Applied:       false,
-			Fallback:      false,
-			Model:         decision.Model,
-			ModelUsed:     decision.ModelUsed,
-			InputTokens:   decision.Usage.InputTokens,
-			OutputTokens:  decision.Usage.OutputTokens,
-			CostUSD:       decision.Usage.Cost,
-			LatencyMS:     decision.LatencyMS,
-			CreatedAt:     now,
+			Mode:                mode,
+			Question:            decision.Question,
+			Options:             decision.Options,
+			Choice:              decision.Choice,
+			Probability:         decision.Probability,
+			Probabilities:       decision.Probabilities,
+			Threshold:           decision.Threshold,
+			ThresholdMet:        decision.ThresholdMet,
+			WouldAction:         decision.Choice,
+			Applied:             false,
+			Fallback:            false,
+			Model:               decision.Model,
+			ModelUsed:           decision.ModelUsed,
+			InputTokens:         decision.Usage.InputTokens,
+			OutputTokens:        decision.Usage.OutputTokens,
+			CostUSD:             decision.Usage.Cost,
+			LatencyMS:           decision.LatencyMS,
+			CreatedAt:           now,
+			FailureClass:        decision.FailureClass,
+			FailureProbability:  decision.FailureProbability,
+			FailureThresholdMet: decision.FailureThresholdMet,
 		}
 	}
 	rs.JevDecisions = append(rs.JevDecisions, record)
@@ -695,8 +721,9 @@ type permissionLister interface {
 
 // waitStep waits for opencode and, while waiting, polls pending tool
 // permissions so the person can be warned in Telegram even if the web UI is
-// closed. Clients without the permission API just fall back to Wait.
-func (r *Runner) waitStep(ctx context.Context, sessionID, directory, projectID, runID, stepID, stepTitle string) error {
+// closed. In mode on, low-risk permissions may be auto-approved by Jev after
+// the deterministic destructive guard; everything else stays human.
+func (r *Runner) waitStep(ctx context.Context, sessionID, directory, projectID, runID string, rs *planner.RunStep) error {
 	lister, ok := r.oc.(permissionLister)
 	if !ok {
 		waitCtx, cancel := context.WithTimeout(ctx, r.stepTimeout)
@@ -726,12 +753,190 @@ func (r *Runner) waitStep(ctx context.Context, sessionID, directory, projectID, 
 					continue
 				}
 				seen[item.ID] = true
+				if r.autoApprovePermission(ctx, projectID, runID, rs, item) {
+					continue
+				}
 				if r.onPermission != nil {
-					go r.onPermission(context.Background(), projectID, runID, stepID, stepTitle, item)
+					go r.onPermission(context.Background(), projectID, runID, rs.ID, rs.Title, item)
 				}
 			}
 		}
 	}
+}
+
+func failureRetrySkipReason(d *planner.JevDecision) string {
+	if d.FailureClass == jev.FailureClassPermanent {
+		if d.FailureProbability > 0 {
+			return fmt.Sprintf("Jev clasificó el fallo como permanente (probabilidad %.2f)", d.FailureProbability)
+		}
+		return "Jev clasificó el fallo como permanente"
+	}
+	return "sin clasificación de fallo transitorio de Jev"
+}
+
+// routeStep asks Jev for an economic/strong model suggestion before the step
+// starts. Shadow only records the suggestion; on applies it when configured
+// and above threshold. It runs once per step (not per retry attempt).
+func (r *Runner) routeStep(ctx context.Context, plan planner.Plan, rs *planner.RunStep, current string) string {
+	if r.jev == nil || ctx.Err() != nil {
+		return current
+	}
+	mode := strings.TrimSpace(rs.JevMode)
+	if mode != planner.JevModeShadow && mode != planner.JevModeOn {
+		return current
+	}
+	router, ok := r.jev.(JevRouter)
+	if !ok {
+		return current
+	}
+	decision, err := router.JudgeRoute(ctx, jev.RouteInput{
+		PlanName:        plan.Name,
+		PlanDescription: plan.Description,
+		Stage:           rs.Stage,
+		Title:           rs.Title,
+		Objective:       rs.Prompt,
+	})
+	now := time.Now().UTC()
+	var record planner.JevRouting
+	if err != nil {
+		if errors.Is(err, jev.ErrNotConfigured) {
+			return current
+		}
+		record = planner.JevRouting{
+			Mode: mode, Question: jev.RouteQuestion, Options: jev.RouteCriteria(),
+			Threshold: r.jev.Threshold(), Fallback: true, FallbackReason: err.Error(),
+			SkippedReason: "Jev no disponible: fallback al modelo actual",
+			Model:         jev.ModelOpenRouterJev, PreviousModel: current, CreatedAt: now,
+		}
+	} else {
+		record = planner.JevRouting{
+			Mode: mode, Question: decision.Question, Options: decision.Options,
+			Choice: decision.Choice, Probability: decision.Probability,
+			Probabilities: decision.Probabilities, Threshold: decision.Threshold,
+			ThresholdMet: decision.ThresholdMet, PreviousModel: current,
+			Model: decision.Model, ModelUsed: decision.ModelUsed,
+			InputTokens: decision.Usage.InputTokens, OutputTokens: decision.Usage.OutputTokens,
+			CostUSD: decision.Usage.Cost, LatencyMS: decision.LatencyMS, CreatedAt: now,
+		}
+		target := ""
+		switch decision.Choice {
+		case jev.RouteEconomic:
+			target = r.economicModel
+		case jev.RouteStrong:
+			target = r.strongModel
+		}
+		record.RoutedModel = target
+		switch {
+		case mode == planner.JevModeShadow:
+			record.SkippedReason = "modo sombra: sugerencia registrada sin aplicar"
+		case !decision.ThresholdMet:
+			record.SkippedReason = fmt.Sprintf("probabilidad debajo del umbral %.2f", decision.Threshold)
+		case target == "":
+			record.SkippedReason = "modelo destino no configurado (NEXUS_JEV_ECONOMIC_MODEL / NEXUS_JEV_STRONG_MODEL)"
+		case target == current:
+			record.SkippedReason = "el paso ya usa ese modelo"
+		default:
+			record.Applied = true
+			current = target
+		}
+	}
+	rs.JevRouting = &record
+	if err := r.store.UpdateRunStep(context.Background(), *rs); err != nil {
+		r.logger.Warn("run.jev_routing_save", "step", rs.ID, "err", err)
+	}
+	return current
+}
+
+func (r *Runner) appendPermissionDecision(rs *planner.RunStep, record planner.JevPermissionDecision) {
+	rs.JevPermissions = append(rs.JevPermissions, record)
+	if err := r.store.UpdateRunStep(context.Background(), *rs); err != nil {
+		r.logger.Warn("run.jev_permission_save", "step", rs.ID, "err", err)
+	}
+}
+
+// autoApprovePermission implements the E4 permission pre-classification.
+// Only mode on, Jev low risk >= threshold, and the deterministic destructive
+// guard passing can reply "once"; every other case falls to a human.
+func (r *Runner) autoApprovePermission(ctx context.Context, projectID, runID string, rs *planner.RunStep, item opencode.PermissionRequest) bool {
+	mode := strings.TrimSpace(rs.JevMode)
+	if mode != planner.JevModeOn || r.jev == nil {
+		return false
+	}
+	judge, ok := r.jev.(JevPermissionJudge)
+	if !ok {
+		return false
+	}
+	replier, ok := r.oc.(permissionReplier)
+	if !ok {
+		return false
+	}
+	now := time.Now().UTC()
+	record := planner.JevPermissionDecision{
+		RequestID: item.ID, Mode: mode, Question: jev.PermissionQuestion, Options: jev.PermissionCriteria(),
+		Action: item.Action, Resources: append([]string(nil), item.Resources...),
+		Threshold: r.jev.Threshold(), CreatedAt: now,
+	}
+	if permissions.IsDestructive(item) {
+		record.Destructive = true
+		record.Risk = jev.PermissionRiskHigh
+		record.SkippedReason = "acción destructiva o sensible: siempre requiere humano"
+		r.appendPermissionDecision(rs, record)
+		r.logger.Warn("jev.permission_destructive_human", "run", runID, "step", rs.ID, "action", item.Action)
+		return false
+	}
+	decision, err := judge.JudgePermission(ctx, jev.PermissionInput{
+		StepTitle: rs.Title, Action: item.Action, Resources: item.Resources, Message: item.Message,
+	})
+	if err != nil {
+		if errors.Is(err, jev.ErrNotConfigured) {
+			return false
+		}
+		record.Fallback = true
+		record.FallbackReason = err.Error()
+		record.Model = jev.ModelOpenRouterJev
+		record.SkippedReason = "Jev no disponible: fallback a humano"
+		r.appendPermissionDecision(rs, record)
+		return false
+	}
+	record.Question = decision.Question
+	record.Options = decision.Options
+	record.Risk = decision.Risk
+	record.Probability = decision.Probability
+	record.Probabilities = decision.Probabilities
+	record.Threshold = decision.Threshold
+	record.ThresholdMet = decision.ThresholdMet
+	record.Model = decision.Model
+	record.ModelUsed = decision.ModelUsed
+	record.InputTokens = decision.Usage.InputTokens
+	record.OutputTokens = decision.Usage.OutputTokens
+	record.CostUSD = decision.Usage.Cost
+	record.LatencyMS = decision.LatencyMS
+	switch {
+	case decision.Risk == jev.PermissionRiskHigh:
+		record.SkippedReason = "riesgo alto: siempre requiere humano"
+	case decision.Risk == jev.PermissionRiskDubious:
+		record.SkippedReason = "riesgo dudoso: requiere humano"
+	case !decision.ThresholdMet:
+		record.SkippedReason = fmt.Sprintf("probabilidad debajo del umbral %.2f", decision.Threshold)
+	}
+	if record.SkippedReason != "" {
+		r.appendPermissionDecision(rs, record)
+		return false
+	}
+	replyCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	err = replier.ReplyPermission(replyCtx, item.SessionID, item.ID, "once", "")
+	cancel()
+	if err != nil {
+		record.SkippedReason = "no se pudo responder a opencode: " + err.Error()
+		record.Fallback = true
+		record.FallbackReason = err.Error()
+		r.appendPermissionDecision(rs, record)
+		return false
+	}
+	record.AutoApproved = true
+	r.appendPermissionDecision(rs, record)
+	r.logger.Info("jev.permission_auto_approved", "run", runID, "step", rs.ID, "action", item.Action, "probability", decision.Probability)
+	return true
 }
 
 func (r *Runner) emitStep(projectID, runID, runTitle, stepTitle string, position, total int, status, detail string) {

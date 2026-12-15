@@ -79,6 +79,120 @@ export type JevDecision = {
   cost_usd?: number
   latency_ms?: number
   created_at: string
+  failure_class?: string
+  failure_probability?: number
+  failure_threshold_met?: boolean
+}
+
+export type JevRouting = {
+  mode?: string
+  question: string
+  options?: Record<string, string>
+  choice?: string
+  probability?: number
+  probabilities?: Record<string, number>
+  threshold: number
+  threshold_met: boolean
+  previous_model?: string
+  routed_model?: string
+  applied: boolean
+  skipped_reason?: string
+  fallback: boolean
+  fallback_reason?: string
+  model?: string
+  model_used?: string
+  input_tokens?: number
+  output_tokens?: number
+  cost_usd?: number
+  latency_ms?: number
+  created_at: string
+}
+
+export type JevPermissionDecision = {
+  request_id: string
+  mode?: string
+  question: string
+  options?: Record<string, string>
+  action: string
+  resources?: string[]
+  risk?: string
+  probability?: number
+  probabilities?: Record<string, number>
+  threshold: number
+  threshold_met: boolean
+  destructive: boolean
+  auto_approved: boolean
+  skipped_reason?: string
+  fallback: boolean
+  fallback_reason?: string
+  model?: string
+  model_used?: string
+  input_tokens?: number
+  output_tokens?: number
+  cost_usd?: number
+  latency_ms?: number
+  created_at: string
+}
+
+export type PlanStepHistory = {
+  step_id: string
+  title: string
+  model?: string
+  runs: number
+  completed: number
+  failed: number
+  avg_cost_usd: number
+  avg_input_tokens: number
+  avg_output_tokens: number
+  decisions: Record<string, number>
+  fallbacks: number
+  retries: number
+  escalations: number
+  routing: Record<string, number>
+  last_choice?: string
+  last_probability?: number
+}
+
+export type PlanHistory = {
+  plan_id: string
+  plan_name: string
+  plan_description?: string
+  total_runs: number
+  completed_runs: number
+  failed_runs: number
+  canceled_runs: number
+  total_cost_usd: number
+  avg_cost_completed_usd: number
+  total_jev_cost_usd: number
+  total_input_tokens: number
+  total_output_tokens: number
+  steps: PlanStepHistory[]
+  signals: string[]
+}
+
+export type PlanReviewSuggestion = {
+  available: boolean
+  fallback?: boolean
+  reason?: string
+  question?: string
+  options?: Record<string, string>
+  choice?: string
+  probability?: number
+  probabilities?: Record<string, number>
+  threshold?: number
+  threshold_met?: boolean
+  model?: string
+  model_used?: string
+  input_tokens?: number
+  output_tokens?: number
+  cost_usd?: number
+  latency_ms?: number
+}
+
+export type PlanReview = {
+  history: PlanHistory
+  issues: string[]
+  suggestion?: PlanReviewSuggestion
 }
 
 export type Plan = {
@@ -132,6 +246,8 @@ export type RunStep = {
   finished_at?: string | null
   jev_decision?: JevDecision
   jev_decisions?: JevDecision[]
+  jev_routing?: JevRouting
+  jev_permissions?: JevPermissionDecision[]
 }
 
 export type Run = {

@@ -132,6 +132,7 @@ externo.
 | `NEXUS_OPENCODE_PASSWORD` | vacío | Password del servidor opencode existente. Basic user: `opencode`. |
 | `NEXUS_DEFAULT_MODEL` | vacío | Modelo por defecto de los pasos. Formato `provider/model`. |
 | `NEXUS_JEV_STRONG_MODEL` | vacío | Modelo fuerte al que escala Jev en modo `on`; si falta, escalar queda auditado como no aplicado. |
+| `NEXUS_JEV_ECONOMIC_MODEL` | vacío | Modelo económico sugerido por el ruteo de Jev. |
 | `NEXUS_STEP_TIMEOUT` | `1800` | Timeout de un paso, en segundos. |
 | `NEXUS_LOG_LEVEL` | `info` | `debug`, `info`, `warn` o `error`. |
 
@@ -188,11 +189,28 @@ se redacta: no pongas secretos en instrucciones ni salidas.
 En **activo** (`on`), si la probabilidad alcanza el umbral `0.90`, Jev decide:
 continuar, reintentar el paso (tope de 2 por paso y 5 por run), escalar a
 `NEXUS_JEV_STRONG_MODEL` (una vez por paso; si no está configurado no adivina
-otro modelo y lo audita como no aplicado) o pedir humano. Pedir humano pausa el run en `waiting_approval` y notifica
-por el canal de aprobación existente (web y Telegram); aprobar continúa y
-rechazar detiene el run. Debajo del umbral o ante fallback, no actúa y sigue el
-comportamiento actual con el motivo auditado. Todos los intentos del paso
-quedan en `jev_decisions` (historial completo).
+otro modelo y lo audita como no aplicado) o pedir humano. Pedir humano pausa el
+run en `waiting_approval` y notifica por el canal de aprobación existente (web
+y Telegram); aprobar continúa y rechazar detiene el run. Debajo del umbral o
+ante fallback, no actúa y sigue el comportamiento actual con el motivo
+auditado. Todos los intentos del paso quedan en `jev_decisions` (historial
+completo).
+
+**Fallos y permisos:** un paso fallido consulta además si el error es
+transitorio o permanente; solo transitorio por encima del umbral permite
+reintentar/escalar, y los fallos permanentes siguen el comportamiento actual.
+Los permisos de herramientas en modo `on` se clasifican en riesgo bajo, dudoso o
+alto: solo bajo ≥ 0.90 se auto-responde `once`, y un guard determinístico local
+bloquea siempre acciones destructivas, de sistema/credenciales o irreversibles,
+que van a humano en cualquier modo. Tras 3 fallos seguidos del proveedor, el
+circuit breaker hace fallar rápido las llamadas automáticas durante 30 s.
+
+**Ruteo y optimización:** antes de cada paso Jev puede sugerir el modelo
+económico o fuerte (`NEXUS_JEV_ECONOMIC_MODEL` / `NEXUS_JEV_STRONG_MODEL`); en
+sombra solo registra `jev_routing`, en activo aplica si supera 0.90. En el plan,
+**Revisar con Jev** muestra historial de runs, costo total, promedio por run
+completado, costo de Jev y una sugerencia `keep`/`adjust`/`human` sin modificar
+el plan.
 
 ## 4. Servicio persistente con systemd
 

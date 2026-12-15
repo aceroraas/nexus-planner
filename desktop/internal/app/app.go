@@ -66,8 +66,9 @@ type state struct {
 	detail    nexusapi.ProjectDetail
 	runs      []nexusapi.Run
 
-	plan nexusapi.Plan
-	run  nexusapi.Run
+	plan       nexusapi.Plan
+	planReview *nexusapi.PlanReview
+	run        nexusapi.Run
 
 	// Editores de tarea/plan: borrador en edición y catálogo compartido.
 	catalog        catalog
@@ -578,7 +579,10 @@ func (a *App) openProject(id string) {
 }
 
 func (a *App) openPlan(id string) {
-	a.post(func(st *state) { st.screen, st.loading, st.err, st.notice = screenPlan, true, "", "" })
+	a.post(func(st *state) {
+		st.screen, st.loading, st.err, st.notice = screenPlan, true, "", ""
+		st.planReview = nil
+	})
 	go func() {
 		ctx, cancel := apiCtx()
 		defer cancel()
@@ -1267,6 +1271,7 @@ func (a *App) planView(st state) {
 			ui.Button("Copiar enlace nexus://").OnClick(func() {
 				a.copyDeepLink(deepLink{Kind: linkPlan, ID: plan.ID})
 			})
+			ui.Button("Revisar con Jev").Disabled(st.busy).OnClick(func() { a.reviewPlan(plan.ID) })
 			ui.Button("Editar plan").OnClick(func() { a.openPlanEditor(&plan) })
 			ui.PrimaryButton("Ejecutar plan").Disabled(st.busy || len(steps) == 0).
 				OnClick(func() { a.runPlan(plan.ID, "") })
@@ -1276,6 +1281,9 @@ func (a *App) planView(st state) {
 		}
 		if meta := planMeta(plan); meta != "" {
 			ui.Text(meta).Style(small)
+		}
+		if st.planReview != nil {
+			a.planReviewView(*st.planReview)
 		}
 		ui.Text("Carril").Style(head)
 		if len(steps) == 0 {
@@ -1384,6 +1392,9 @@ func (a *App) runView(st state) {
 						ui.Text(truncate(step.Output, 700)).Style(s.Of(s.FontSize(12), s.Font("monospace"), s.TextColor(colorMuted), s.MaxLines(10), s.LineHeight(1.5)))
 					})
 				}
+				if step.JevRouting != nil {
+					a.jevRoutingView(step.JevRouting)
+				}
 				decisions := step.JevDecisions
 				if len(decisions) == 0 && step.JevDecision != nil {
 					decisions = []nexusapi.JevDecision{*step.JevDecision}
@@ -1391,6 +1402,9 @@ func (a *App) runView(st state) {
 				for idx := range decisions {
 					d := decisions[idx]
 					a.jevDecisionView(&d, idx+1, len(decisions))
+				}
+				if len(step.JevPermissions) > 0 {
+					a.jevPermissionsView(step.JevPermissions)
 				}
 				if step.Status == "waiting_approval" {
 					humanGate := jevHumanGate(step, decisions)
@@ -1419,6 +1433,77 @@ func jevHumanGate(step nexusapi.RunStep, decisions []nexusapi.JevDecision) bool 
 	}
 	last := decisions[len(decisions)-1]
 	return last.Mode == "on" && last.Choice == "human" && last.Applied
+}
+
+func (a *App) jevRoutingView(r *nexusapi.JevRouting) {
+	border := colorAccent2.Alpha(0.35)
+	if r.Fallback {
+		border = colorWarn.Alpha(0.35)
+	}
+	label := "—"
+	switch r.Choice {
+	case "economic":
+		label = "Modelo económico"
+	case "strong":
+		label = "Modelo fuerte"
+	}
+	ui.Column().Style(s.Of(s.Padding(12), s.Gap(5), s.Radius(10), s.BorderWidth(1), s.BorderColor(border), s.Background(colorAccent2.Alpha(0.05)))).Children(func() {
+		ui.Row().Style(rowGap).Children(func() {
+			ui.Text("Ruteo de modelo con Jev").Style(s.Of(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(colorAccent2)))
+			applied := "no aplicado"
+			if r.Applied {
+				applied = "aplicado"
+			}
+			badge("modo "+jevShortModeLabel(r.Mode)+" · "+applied, colorFaint)
+			if r.Fallback {
+				badge("fallback", colorWarn)
+			} else {
+				badge(fmt.Sprintf("probabilidad %.0f%% · umbral %.2f", r.Probability*100, r.Threshold), colorAccent)
+			}
+		})
+		if r.Fallback {
+			ui.Text(r.FallbackReason + " El paso mantuvo su modelo actual.").Style(small)
+		} else {
+			ui.Text(fmt.Sprintf("%s — sugirió %s", r.Question, label)).Style(body)
+		}
+		if r.SkippedReason != "" {
+			ui.Text("Motivo: " + r.SkippedReason + ".").Style(small)
+		}
+		meta := []string{}
+		if r.PreviousModel != "" || r.RoutedModel != "" {
+			meta = append(meta, r.PreviousModel+" → "+r.RoutedModel)
+		}
+		if r.ModelUsed != "" {
+			meta = append(meta, "modelo "+r.ModelUsed)
+		}
+		meta = append(meta, fmt.Sprintf("latencia %d ms", r.LatencyMS))
+		ui.Text(strings.Join(meta, " · ")).Style(monoText)
+	})
+}
+
+func (a *App) jevPermissionsView(items []nexusapi.JevPermissionDecision) {
+	ui.Column().Style(s.Of(s.Padding(12), s.Gap(5), s.Radius(10), s.BorderWidth(1), s.BorderColor(colorAccent.Alpha(0.25)), s.Background(colorAccent.Alpha(0.04)))).Children(func() {
+		ui.Text("Permisos pre-clasificados por Jev").Style(strongText)
+		for _, p := range items {
+			status := "humano"
+			if p.AutoApproved {
+				status = "auto-aprobado una vez"
+			} else if p.Destructive {
+				status = "destructivo · humano"
+			}
+			line := status + " · " + p.Action
+			if len(p.Resources) > 0 {
+				line += " · " + strings.Join(p.Resources, " ")
+			}
+			if p.Risk != "" {
+				line += fmt.Sprintf(" · riesgo %s (%.0f%%)", p.Risk, p.Probability*100)
+			}
+			if p.SkippedReason != "" {
+				line += " · " + p.SkippedReason
+			}
+			ui.Text(line).Style(small)
+		}
+	})
 }
 
 func (a *App) jevDecisionView(d *nexusapi.JevDecision, attempt, total int) {
@@ -1466,6 +1551,13 @@ func (a *App) jevDecisionView(d *nexusapi.JevDecision, attempt, total int) {
 				mode += " · no aplicada"
 			}
 			badge(mode, colorFaint)
+			if d.FailureClass != "" {
+				label := "fallo permanente"
+				if d.FailureClass == "transient" {
+					label = "fallo transitorio"
+				}
+				badge(fmt.Sprintf("%s (%.0f%%)", label, d.FailureProbability*100), colorFaint)
+			}
 		})
 		verb := "habría elegido"
 		if d.Applied {

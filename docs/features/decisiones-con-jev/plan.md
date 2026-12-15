@@ -1,8 +1,9 @@
 # Decisiones con Jev (Jev Ready) — plan de entregas
 
 Fecha: 2026-12-14
-Estado: Entregas 1 y 2 mergeadas en `development` (PR #29 y #30). Entrega 3
-implementada en `feat/decisiones-con-jev-entrega-3` (sale de `development`); Entregas 4–5 pendientes, cada una en su propia rama/PR contra `development`.
+Estado: Entregas 1, 2 y 3 mergeadas en `development` (PR #29, #30 y #31).
+Entregas 4 y 5 implementadas juntas en `feat/decisiones-con-jev-entrega-4-5`
+(sale de `development`, PR pendiente de revisión) con `VERSION` `0.5.0`.
 
 Flujo acordado: features nuevas salen de `main`, las entregas continuas salen
 de `development`. Las PR se revisan contra `development`; cuando todo
@@ -117,24 +118,40 @@ latencia extra.
 - Nota de implementación: `VERSION` sube a `0.4.0` por el guard de CI del flujo
   `development`.
 
-### Entrega 4 — Fallos y permisos
+### Entrega 4 — Fallos y permisos (implementada en `feat/decisiones-con-jev-entrega-4-5`)
 
-- [ ] Circuit breaker de Jev: tras fallos consecutivos del proveedor, cortar
-      llamadas durante una ventana de enfriamiento para no pagar 2 s por nodo
-      ni encolar runs paralelos (detalle anotado desde la revisión de E3).
-- [ ] Clasificación de fallo transitorio/permanente antes de matar el run; solo
-      lo transitorio se reintenta, con tope.
-- [ ] Pre-clasificación de riesgo de permisos: riesgo bajo pasa, dudoso llega al
-      humano, destructivo **siempre** humano.
-- [ ] Tests de que ningún permiso destructivo se auto-aprueba en ningún modo.
+- [x] Circuit breaker de Jev: tras 3 fallos consecutivos del proveedor, corta
+      llamadas automáticas durante 30 s y hace una sonda al enfriar; estado
+      `breaker_open`/`breaker_until` visible en `/api/jev/status`.
+- [x] Clasificación de fallo transitorio/permanente en la misma llamada de
+      juicio (pregunta `failure_transient`); solo transitorio ≥ 0.90 habilita
+      retry/escalate, el resto sigue el comportamiento actual con motivo
+      auditado y los topes de E3 siguen mandando.
+- [x] Pre-clasificación de riesgo de permisos (`low`/`dubious`/`high`): en modo
+      `on`, solo `low` ≥ 0.90 se responde `once`; guard determinístico local
+      bloquea destructivos/sistema/credenciales en todos los modos. Dudoso,
+      alto, fallback y debajo de umbral van a humano; auditoría en
+      `jev_permissions`.
+- [x] Tests: fallo transitorio reintenta y completa, permanente/sin clasificar
+      no reintenta, destructivos nunca auto-aprobados en `on`/`shadow`/`off`,
+      dudoso/alto/umbral/fallback a humano, breaker fail-fast y recuperación.
 - Aceptación: fallos transitorios no matan el run; destructivos siempre esperan
   humano.
 
-### Entrega 5 — Ruteo de modelo y optimización de planes
+### Entrega 5 — Ruteo de modelo y optimización de planes (implementada en `feat/decisiones-con-jev-entrega-4-5`)
 
-- [ ] Sugerencia de modelo por nodo según dificultad juzgada.
-- [ ] Análisis de historial de runs y decisiones para proponer ajustes de plan.
-- [ ] Costo por plan terminado medible antes y después.
+- [x] Ruteo de modelo por nodo: pregunta `model_route` (económico/fuerte) con
+      umbral 0.90 antes del paso; `shadow` registra sin aplicar, `on` aplica con
+      `NEXUS_JEV_ECONOMIC_MODEL` / `NEXUS_JEV_STRONG_MODEL`; auditoría en
+      `jev_routing` visible en run web y desktop.
+- [x] Historial determinístico por plan (`Store.PlanHistory`): runs, costo total,
+      promedio por run completado, costo Jev, tokens, fallos/decisiones/ruteo
+      por paso y señales repetidas.
+- [x] Revisión de plan con Jev (`POST /api/plans/{id}/review` + botón **Revisar
+      con Jev** web/desktop): sugerencia `keep`/`adjust`/`human` con umbral y
+      fallback; sin key devuelve historial y señales sin errores ni llamadas.
+- [ ] Validación con runs reales de que el ahorro de costo se sostiene en el
+      tiempo (queda como seguimiento operativo, no bloquea la entrega).
 - Aceptación: propuestas de ajuste y ahorro medibles sin cambiar la historia
   inmutable de runs pasados.
 

@@ -263,6 +263,7 @@ make test       # Go -race + build de la UI
 | `NEXUS_LOG_LEVEL` | `info` | `debug`, `info`, `warn` o `error` |
 | `NEXUS_DEFAULT_MODEL` | — | Modelo por defecto de los pasos |
 | `NEXUS_JEV_STRONG_MODEL` | — | Modelo fuerte al que escala Jev en modo `on`; si falta, escalar queda auditado como no aplicado |
+| `NEXUS_JEV_ECONOMIC_MODEL` | — | Modelo económico que sugiere el ruteo de Jev cuando el paso no necesita el fuerte |
 | `NEXUS_STEP_TIMEOUT` | `1800` | Timeout por paso, en segundos |
 | `NEXUS_AUTH_USER` | `nexus` | Usuario de Basic Auth |
 | `NEXUS_AUTH_PASSWORD` | — | Password de Basic Auth; vacío desactiva auth |
@@ -342,6 +343,31 @@ En **Decisiones con Jev** (barra lateral):
   - Si Jev falla o queda debajo del umbral, no actúa: fallback al comportamiento
     actual con el motivo auditado. Cada intento queda en `jev_decisions` con la
     acción aplicada o salteada, manteniendo la historia completa del paso.
+- **Clasificación de fallos**: cuando un paso falla en modo `on`, Jev clasifica
+  el error como transitorio o permanente en la misma llamada de juicio. Solo un
+  fallo transitorio por encima del umbral habilita reintentar/escalar (y los
+  topes siguen aplicando); un fallo permanente o sin clasificación no se
+  reintenta y el run sigue el comportamiento actual, con el motivo auditado.
+- **Permisos**: en modo `on`, Jev pre-clasifica el permiso de herramienta como
+  riesgo bajo, dudoso o alto. Solo riesgo **bajo** con probabilidad ≥ 0.90 se
+  responde automáticamente como `once`, y siempre pasa primero por un guard
+  determinístico local: cualquier acción destructiva, de sistema/credenciales
+  o irreversible (rm, sudo, git push --force, DROP TABLE, .env, etc.) queda
+  siempre para humano en cualquier modo. Dudoso, alto, debajo de umbral o
+  fallback también van a humano. Cada decisión queda en `jev_permissions`.
+- **Circuit breaker**: tras 3 fallos consecutivos del proveedor, las llamadas
+  automáticas a Jev fallan rápido durante 30 s (sin pagar el timeout por nodo),
+  y se reintenta una sonda al enfriar.
+- **Ruteo de modelo**: antes de ejecutar un paso, Jev sugiere modelo económico o
+  fuerte según la dificultad. En `shadow` registra la sugerencia sin cambiar el
+  modelo; en `on`, si supera 0.90 y `NEXUS_JEV_ECONOMIC_MODEL` /
+  `NEXUS_JEV_STRONG_MODEL` están configurados, aplica el modelo elegido. Queda
+  auditado en `jev_routing`.
+- **Optimización de planes**: **Revisar con Jev** en el plan (o
+  `POST /api/plans/{id}/review`) calcula un resumen determinístico del historial
+  —runs, costo total, promedio por run completado, costo de Jev, fallos y
+  decisiones por paso— y una sugerencia Jev `keep`/`adjust`/`human` sin editar
+  el plan. Sin key devuelve igual el historial y señales, sin errores.
 
 ## Seguridad
 
