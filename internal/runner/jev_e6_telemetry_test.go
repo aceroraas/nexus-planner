@@ -406,3 +406,92 @@ func TestWaitStepAutoApprovedPermissionHasNoPollingTickSpuriousWait(t *testing.T
 		t.Fatalf("permiso no auto-aprobado = %+v", rs.JevPermissions)
 	}
 }
+
+type blockingWaitOC struct {
+	*scriptedOC
+	started chan struct{}
+	once    sync.Once
+}
+
+func (f *blockingWaitOC) Wait(ctx context.Context, _ string) error {
+	f.once.Do(func() { close(f.started) })
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestRunnerCancelPersistsAttemptAndDoesNotCountStepFailedInBaseline(t *testing.T) {
+	ctx, store, run := e3Fixture(t, planner.JevModeOff, "", []planner.Step{{Title: "Uno", Prompt: "uno"}})
+	oc := &blockingWaitOC{scriptedOC: &scriptedOC{}, started: make(chan struct{})}
+	r := New(store, oc, "", time.Minute, nil)
+	r.Start(ctx, run.ID)
+	select {
+	case <-oc.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("el run no llegó a esperar a opencode")
+	}
+	r.Cancel(run.ID)
+	got := waitRunStatus(t, ctx, store, run.ID, planner.RunCanceled)
+	if got.Steps[0].Status != planner.StepFailed || got.Steps[0].Error != "cancelado" {
+		t.Fatalf("paso cancelado = %+v", got.Steps[0])
+	}
+	attempts, err := store.StepAttempts(ctx, run.ID)
+	if err != nil || len(attempts) != 1 {
+		t.Fatalf("cancelar perdió la fila de intento: %+v, %v", attempts, err)
+	}
+	plan, _ := store.GetPlan(ctx, run.PlanID)
+	data, err := store.GetCalibrationData(ctx, plan.ProjectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data.Baseline == nil || data.Baseline.RunsCanceled != 1 || data.Baseline.StepsFailed != 0 || data.Baseline.StepsTotal != 1 {
+		t.Fatalf("baseline contó mal un run cancelado: %+v", data.Baseline)
+	}
+}
+
+type releasableWaitOC struct {
+	*scriptedOC
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (f *releasableWaitOC) Wait(ctx context.Context, _ string) error {
+	f.once.Do(func() { close(f.started) })
+	select {
+	case <-f.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestRunnerInFlightClearLearningDoesNotResurrectDecisions(t *testing.T) {
+	ctx, store, run := e3Fixture(t, planner.JevModeOn, "", []planner.Step{{Title: "Uno", Prompt: "uno"}})
+	judge := &scriptedJudge{decisions: []jev.Decision{e3Decision(jev.StepActionContinue, 0.95)}}
+	oc := &releasableWaitOC{scriptedOC: &scriptedOC{}, started: make(chan struct{}), release: make(chan struct{})}
+	r := New(store, oc, "", time.Minute, nil)
+	r.SetJev(judge)
+	r.Start(ctx, run.ID)
+	select {
+	case <-oc.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("el run no llegó a esperar a opencode")
+	}
+	if err := store.ClearLearning(ctx); err != nil {
+		t.Fatal(err)
+	}
+	close(oc.release)
+	got := waitRunStatus(t, ctx, store, run.ID, planner.RunCompleted)
+	if len(got.Steps[0].JevDecisions) != 0 || got.Steps[0].JevDecision != nil {
+		t.Fatalf("run en curso re-embebió decisiones tras vaciar: %+v", got.Steps[0])
+	}
+	plan, _ := store.GetPlan(ctx, run.PlanID)
+	rows, _ := store.ListLearningDecisions(ctx, plan.ProjectID)
+	data, _ := store.GetCalibrationData(ctx, plan.ProjectID)
+	if len(rows) != 0 || len(data.Aggregates) != 0 || len(data.Fallbacks) != 0 || data.Baseline != nil {
+		t.Fatalf("run en curso resucitó aprendizaje: rows=%+v data=%+v", rows, data)
+	}
+	if attempts, _ := store.StepAttempts(ctx, run.ID); len(attempts) == 0 {
+		t.Fatal("el intento del run post-vaciado debe seguir en registros simples")
+	}
+}

@@ -320,7 +320,7 @@ func (a *App) jevCalibrationView(st state) {
 			ui.Text("Telemetría apagada: se muestra solo lo ya aprendido; no se recolecta ni exporta nada nuevo.").Style(small)
 		}
 		c := report.Criterion
-		ui.Text(fmt.Sprintf("Criterio: permisos ≥ %d etiquetados · pasos/fallos/ruteo ≥ %d por tipo · cerca umbral (≥ %.2f) ≥ %d por tipo · permisos 0 FP/0 dañinos · 0 destructivos auto-aprobados · tope FP juicio/ruteo/análisis ≤ %.1f%%. Activar `on` siempre es manual.",
+		ui.Text(fmt.Sprintf("Criterio: permisos low ≥ %d etiquetados · pasos/fallos/ruteo ≥ %d por tipo · cerca umbral (≥ %.2f) ≥ %d por tipo · permisos low 0 FP/0 dañinos · 0 destructivos auto-aprobados · tope FP juicio/ruteo/análisis ≤ %.1f%%. Activar `on` siempre es manual.",
 			c.MinPermissionDecisions, c.MinOtherTypeDecisions, c.NearThresholdLow, c.MinNearThresholdDecisions, c.MaxJudgmentFalsePositiveRate*100)).Style(small)
 		for _, reason := range c.Reasons {
 			ui.Text("• " + reason).Style(small)

@@ -1,9 +1,11 @@
 package jev
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -188,5 +190,100 @@ func TestLearningJSONLRedactsFallbackReason(t *testing.T) {
 	}
 	if !strings.Contains(text, "REDACTADO") {
 		t.Fatalf("export no redactó fallback_reason: %s", text)
+	}
+}
+
+func TestDubiousRejectedDoesNotSatisfyLowRiskCriterion(t *testing.T) {
+	records := make([]planner.JevAuditRecord, 0, 400)
+	for i := 0; i < 100; i++ {
+		records = append(records, planner.JevAuditRecord{
+			DecisionID: fmt.Sprintf("dubious-%d", i), Type: "permission", Choice: "dubious", Risk: "dubious",
+			Probability: 0.95, Threshold: 0.90, ThresholdMet: true,
+			Outcome: planner.JevOutcomeHumanGateHit, OutcomeSource: planner.JevOutcomeSourceHuman,
+		})
+	}
+	for i := 0; i < 100; i++ {
+		records = append(records,
+			planner.JevAuditRecord{
+				DecisionID: fmt.Sprintf("step-%d", i), Type: "step", Choice: "continue", Probability: 0.93,
+				Threshold: 0.90, ThresholdMet: true, Applied: true,
+				Outcome: planner.JevOutcomeCorrect, OutcomeSource: planner.JevOutcomeSourceRunResult,
+				FailureClass: "transient", FailureProbability: 0.91, FailureThresholdMet: true,
+			},
+			planner.JevAuditRecord{
+				DecisionID: fmt.Sprintf("route-%d", i), Type: "route", Choice: "economic", Probability: 0.92,
+				Threshold: 0.90, ThresholdMet: true, Applied: true,
+				Outcome: planner.JevOutcomeCorrect, OutcomeSource: planner.JevOutcomeSourceRunResult,
+			},
+		)
+	}
+	report := Calibrate("p1", records)
+	if report.ReadyForOn || report.Criterion.Ready {
+		t.Fatalf("permisos dubious no deben habilitar el criterio: %+v", report.Criterion)
+	}
+	joined := strings.Join(report.Criterion.Reasons, " | ")
+	if !strings.Contains(joined, "permisos low etiquetados: 0/100") {
+		t.Fatalf("falta motivo de muestra low: %v", report.Criterion.Reasons)
+	}
+	if !strings.Contains(joined, "permission low cerca del umbral") {
+		t.Fatalf("falta motivo near-threshold low: %v", report.Criterion.Reasons)
+	}
+	for _, typ := range report.Types {
+		if typ.Type == "permission" && (typ.LowLabeled != 0 || typ.LowNearThresholdLabeled != 0 || typ.Labeled != 100) {
+			t.Fatalf("permisos dubious contaron como low: %+v", typ)
+		}
+	}
+}
+
+func TestCalibrationReportSanitizesFallbackReasonsAtExportLevel(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, err := store.SetTelemetryPreference(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	secretReason := "fallo ghp_1234567890abcdefghij FOO_TOKEN=supersecreto123 -----BEGIN KEY-----abc-----END KEY-----"
+	if err := store.UpsertLearningDecision(ctx, planner.LearningDecision{
+		DecisionID: "fallback-secret", Type: "step", ProjectID: "p1", Probability: 0,
+		Fallback: true, FallbackReason: secretReason,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := store.GetCalibrationData(ctx, "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := BuildReport(data)
+	raw, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	for _, forbidden := range []string{"ghp_1234567890abcdefghij", "supersecreto123", "BEGIN KEY"} {
+		if strings.Contains(text, forbidden) {
+			t.Fatalf("reporte filtró %q: %s", forbidden, text)
+		}
+	}
+	if !strings.Contains(text, "REDACTADO") {
+		t.Fatalf("reporte no muestra redacción: %s", text)
+	}
+	// Defense in depth: even a raw legacy fallback reason in CalibrationData
+	// must be redacted by BuildReport like the export.
+	legacy := planner.CalibrationData{
+		ProjectID: "p1", Telemetry: planner.TelemetryState{Enabled: true, RetentionDays: planner.TelemetryRetentionDays},
+		Fallbacks: []planner.CalibrationFallbackAggregate{{
+			ProjectID: "p1", DecisionType: "step", Count: 1,
+			Reason: "error con xoxb-1234567890-secret y /home/alice/repo",
+		}},
+	}
+	legacyReport := BuildReport(legacy)
+	legacyRaw, _ := json.Marshal(legacyReport)
+	for _, forbidden := range []string{"xoxb-1234567890-secret", "/home/alice"} {
+		if strings.Contains(string(legacyRaw), forbidden) {
+			t.Fatalf("reporte legacy filtró %q: %s", forbidden, legacyRaw)
+		}
 	}
 }

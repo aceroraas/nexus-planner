@@ -24,7 +24,7 @@ func TestTelemetrySwitchDefaultExplicitClearAndRetention(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, _ = store.TelemetryState(ctx)
-	if !state.Enabled || !state.DerivedFromJev || state.WindowStart == nil {
+	if !state.Enabled || !state.DerivedFromJev || state.WindowStart != nil {
 		t.Fatalf("default derivado con key = %+v", state)
 	}
 	if _, err := store.SetTelemetryPreference(ctx, false); err != nil {

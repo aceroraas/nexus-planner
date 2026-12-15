@@ -321,7 +321,7 @@ outer:
 
 			attemptErr := r.runStepAttempt(ctx, plan, project, &run, task, rs, i, len(run.Steps), lastOutput, activeModel, effort)
 			if errors.Is(attemptErr, errRunCanceled) {
-				if rs.Status == planner.StepRunning {
+				if rs.Status != planner.StepFailed || rs.Error != "cancelado" {
 					r.finishStepCanceled(ctx, rs)
 				}
 				r.recordAttemptTelemetry(ctx, plan, project, run.ID, rs)
@@ -743,9 +743,12 @@ func (r *Runner) gateStep(ctx context.Context, plan planner.Plan, run *planner.R
 	if waitMS < 0 {
 		waitMS = 0
 	}
+	canceled := ctx.Err() != nil
 	decision := "rejected"
 	if approved {
 		decision = "approved"
+	} else if canceled {
+		decision = "canceled"
 	}
 	if r.store.TelemetryEnabled(ctx) {
 		rs.HumanWaitMS += waitMS
@@ -755,6 +758,9 @@ func (r *Runner) gateStep(ctx context.Context, plan planner.Plan, run *planner.R
 			Actor: "human", Decision: decision, WaitMS: waitMS, CreatedAt: nowTime, ResolvedAt: &nowTime,
 		})
 		_ = r.store.UpdateRunStep(ctx, *rs)
+	}
+	if canceled {
+		return false, waitMS, errRunCanceled
 	}
 	if !approved {
 		return false, waitMS, errStepRejected
@@ -1259,6 +1265,11 @@ func (r *Runner) autoApprovePermission(ctx context.Context, projectRoot, runID s
 }
 
 func (r *Runner) recordAttemptTelemetry(ctx context.Context, plan planner.Plan, project planner.Project, runID string, rs *planner.RunStep) {
+	// Cancellation cancels the run context; the attempt row still belongs to
+	// the run history and baseline, so persist it with a live context.
+	if ctx == nil || ctx.Err() != nil {
+		ctx = context.Background()
+	}
 	if !r.store.TelemetryEnabled(ctx) {
 		return
 	}

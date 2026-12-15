@@ -155,7 +155,7 @@ func TestTelemetryDefaultFromJevKeyAndPlanReviewOff(t *testing.T) {
 	}
 	rec = doJevRequest(srv, http.MethodGet, "/api/telemetry", "")
 	_ = json.Unmarshal(rec.Body.Bytes(), &state)
-	if !state.Enabled || !state.DerivedFromJev || state.Explicit != "" || state.WindowStart == nil {
+	if !state.Enabled || !state.DerivedFromJev || state.Explicit != "" || state.WindowStart != nil {
 		t.Fatalf("derived on = %+v", state)
 	}
 	rec = doJevRequest(srv, http.MethodPost, "/api/plans/"+plan.ID+"/review", "")

@@ -57,6 +57,9 @@ type CalibrationBucket struct {
 	Inconclusive            int     `json:"inconclusive"`
 	Unlabeled               int     `json:"unlabeled"`
 	Fallbacks               int     `json:"fallbacks"`
+	LowTotal                int     `json:"low_total,omitempty"`
+	LowLabeled              int     `json:"low_labeled,omitempty"`
+	LowNearThresholdLabeled int     `json:"low_near_threshold_labeled,omitempty"`
 	CostUSD                 float64 `json:"cost_usd"`
 	AvgLatencyMS            float64 `json:"avg_latency_ms"`
 	LatencySamples          int     `json:"latency_samples,omitempty"`
@@ -82,6 +85,9 @@ type CalibrationType struct {
 	FPUpper95               float64             `json:"fp_upper_95"`
 	NearThreshold           int                 `json:"near_threshold"`
 	NearThresholdLabeled    int                 `json:"near_threshold_labeled"`
+	LowTotal                int                 `json:"low_total,omitempty"`
+	LowLabeled              int                 `json:"low_labeled,omitempty"`
+	LowNearThresholdLabeled int                 `json:"low_near_threshold_labeled,omitempty"`
 	Buckets                 []CalibrationBucket `json:"buckets"`
 }
 

@@ -250,20 +250,25 @@ latencia extra.
       `DELETE /api/telemetry` + `DELETE /api/telemetry/learning`. Default
       derivado sin preferencia explícita: encendido con key Jev, apagado sin
       key. La preferencia explícita (`on`/`off`) se guarda y manda siempre;
-      quitar la key no apaga una recolección autorizada. Al encender desde
-      apagado se inicia una ventana nueva (`telemetry_window_start`).
+      quitar la key no apaga una recolección autorizada. Al encender
+      explícitamente desde apagado se inicia una ventana nueva
+      (`telemetry_window_start`); el primer encendido derivado por key no
+      descarta la calibración previa ni abre una ventana que la oculte.
 - [x] **Apagado**: no se recolectan pasos/esperas/outcomes/agregados ni se
       llama a Jev para juicio de paso, ruteo, revisión o análisis diagnóstico y
       no se exporta; sí se conserva la auditoría mínima de seguridad de
       permisos (allowlisted, destructivo, riesgo, probabilidad, auto-aprobado),
       sin outcome/costo/tokens de mejora. Sin key o en `off` Nexus sigue como
       hoy.
-- [x] **Ventana y filtros**: al pasar de apagado a encendido se reinician los
-      agregados/fallbacks/baseline de calibración y se filtra por
+- [x] **Ventana y filtros**: al encender explícitamente desde apagado se
+      reinician los agregados/fallbacks/baseline de calibración y se filtra por
       `telemetry_window_start` (filas previas/backfill no cuentan en la ventana
-      nueva; los backfills no corren con telemetría apagada). Vaciar aprendizaje
-      borra también las decisiones embebidas en runs/steps para que un etiquetado
-      posterior no resucite el aprendizaje. La auditoría de seguridad guarda
+      nueva; los backfills no corren con telemetría apagada; el primer default
+      derivado por key preserva esa calibración previa). Vaciar aprendizaje
+      incrementa una época/barrera atómica y borra también las decisiones
+      embebidas en runs/steps: runs en curso, snapshots, revisiones en memoria y
+      backfills iniciados antes del vaciado no pueden re-embeberse ni reaprender
+      después. La auditoría de seguridad guarda
       solo identificación, allowlist/destructivo/riesgo/probabilidad/auto-aprobado
       y resolución humana (sin recursos crudos, costo ni outcome), y las
       auto-aprobaciones se auditan antes de responder a opencode. En shadow con
@@ -272,10 +277,13 @@ latencia extra.
       - Aprendido: `jev_learning_outcomes` (identidad estable por decisión) +
         `jev_calibration_aggregates`/`jev_calibration_fallbacks` +
         baseline. Sobrevive al borrado de runs/planes y a limpiar telemetría;
-        se actualiza al etiquetar. Solo se borra manualmente con **Vaciar
-        aprendizaje** (`DELETE /api/telemetry/learning` con confirmación).
+        es la fuente canónica al etiquetar (preserva métricas aunque se hayan
+        borrado intentos/run/plan o la revisión simple). Solo se borra
+        manualmente con **Vaciar aprendizaje** (`DELETE /api/telemetry/learning`
+        con confirmación).
       - Registros simples: `telemetry_step_attempts`, `telemetry_events`,
-        `telemetry_plan_reviews`. Se purgan a 365 días y con **Borrar
+        `telemetry_plan_reviews` y la auditoría legacy del asistente
+        `assistant_permission_audits`. Se purgan a 365 días y con **Borrar
         telemetría guardada** (`DELETE /api/telemetry`).
       - Auditoría de seguridad: `security_permission_audits` (capa propia;
         sobrevive a limpiar telemetría, se borra con Vaciar aprendizaje).
@@ -310,10 +318,11 @@ latencia extra.
       total, etiquetados, aciertos, FP, FN, aciertos de gate humano, dañinos,
       destructivos auto-aprobados, fallbacks (también por motivo), costo,
       latencia media y cota Wilson 95%; línea base de éxitos (runs/pasos,
-      tokens/caché/razonamiento, costo). Criterio escrito: permisos ≥100
-      etiquetados con 0 FP/0 dañinos/0 destructivos auto, pasos/fallos/ruteo
-      ≥50 y ≥25 cerca del umbral por tipo, tope FP juicio/ruteo/análisis ≤1%;
-      activación manual.
+      tokens/caché/razonamiento, costo). Criterio escrito: permisos `low` ≥100
+      etiquetados (los `dubious`/`high` no inflan la muestra) con 0 FP/0 dañinos/0
+      destructivos auto, pasos/fallos/ruteo ≥50 y ≥25 cerca del umbral por tipo,
+      tope FP juicio/ruteo/análisis ≤1%; activación manual. Los motivos de
+      fallback se redactan con los mismos patrones que el export.
 - [x] **Export JSONL seguro**: `GET /api/jev/calibration/export` (deshabilitado
       con telemetría apagada) entrega pregunta, opciones, elección, acción
       (nombre de herramienta), probabilidad, umbral, resultado real, costo y
@@ -329,7 +338,7 @@ latencia extra.
       guardada** y **Vaciar aprendizaje** con confirmación; calibración con
       FN/fallbacks/latencia/línea base; run muestra caché, razonamiento,
       esperas, intento, reintento y decisiones humanas.
-- [x] **Tests**: `-race` de capas/interruptor/default explícito, seguridad
+- [x] **Tests**: `-race` de capas/interruptor/default explícito, barrera de vaciado y snapshots, etiquetado desde la fila aprendida, criterio low, seguridad
       mínima con telemetría apagada, retención/compactación/borrados,
       identidad estable sin duplicar agregados, falsos negativos y reglas
       humanas, captura de caché/reasoning e intentos, plan reviews, export

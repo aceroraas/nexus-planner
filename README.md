@@ -433,17 +433,21 @@ En **Decisiones con Jev** (barra lateral):
   **Recolectar telemetría para mejoras** (`GET/PUT /api/telemetry`) visible en
   web y desktop. Sin preferencia explícita queda encendida si hay key Jev y
   apagada sin key; una preferencia guardada manda siempre y quitar la key solo
-  detiene las llamadas a Jev, no la recolección autorizada. Apagada no se
+  detiene las llamadas a Jev, no la recolección autorizada. Encender
+  explícitamente desde apagado abre una ventana nueva; el primer encendido
+  derivado por key preserva la calibración previa. Apagada no se
   guarda nada nuevo para calibración/harness/tokens ni se exporta ni se llama a
   Jev para juicio/ruteo/revisión/diagnóstico, pero se conserva la auditoría
   mínima de seguridad de permisos (allowlist, destructivo, riesgo,
   probabilidad, auto-aprobado), sin outcome/costo/tokens de mejora.
   - **Capas**: lo aprendido (`jev_learning_outcomes`, agregados y baseline)
-    sobrevive al borrado de runs/planes y a limpiar telemetría; solo se borra
-    manualmente con **Vaciar aprendizaje** (confirmación), que también borra la
-    auditoría de seguridad. **Borrar telemetría guardada** borra solo registros
-    simples (intentos de paso, eventos de espera/aprobación, revisiones de
-    plan), sin tocar lo aprendido. Retención de simples: 365 días (configurable
+    sobrevive al borrado de runs/planes y a limpiar telemetría; es la fuente
+    canónica al etiquetar y preserva sus métricas. Solo se borra manualmente con
+    **Vaciar aprendizaje** (confirmación), que usa una barrera atómica contra
+    runs en curso, snapshots y backfills, y también borra la auditoría de
+    seguridad. **Borrar telemetría guardada** borra solo registros simples
+    (intentos de paso, eventos de espera/aprobación, revisiones de plan y la
+    auditoría legacy del asistente), sin tocar lo aprendido. Retención de simples: 365 días (configurable
     por API entre 1 y 3650); al purgar se compactan detalles viejos contra
     agregados ya mantenidos y se poda el detalle aprendido por encima de
     50.000 filas sin perder agregados.
@@ -461,8 +465,9 @@ En **Decisiones con Jev** (barra lateral):
     95% y línea base de éxitos. `GET /api/jev/calibration/export` exporta JSONL
     seguro (pregunta, opciones, elección, herramienta, probabilidad, outcome,
     costo; nunca comandos crudos, recursos ni salidas) y se deshabilita con
-    telemetría apagada. Criterio de activación manual: permisos ≥100
-    etiquetados con 0 FP/0 dañinos/0 destructivos auto; pasos/fallos/ruteo ≥50
+    telemetría apagada. Criterio de activación manual: permisos `low` ≥100
+    etiquetados (los `dubious`/`high` no cuentan) con 0 FP/0 dañinos/0
+    destructivos auto; pasos/fallos/ruteo ≥50
     y ≥25 cerca del umbral por tipo; tope de FP de juicio/ruteo/análisis ≤1%.
     Reglas humanas: `low` aprobado = falso negativo de activación; `low`
     rechazado = acierto del gate; `high` aprobado = falso positivo de riesgo.

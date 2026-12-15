@@ -229,6 +229,9 @@ export type CalibrationBucket = {
   inconclusive: number
   unlabeled: number
   fallbacks: number
+  low_total?: number
+  low_labeled?: number
+  low_near_threshold_labeled?: number
   cost_usd: number
   avg_latency_ms: number
   latency_samples?: number
@@ -254,6 +257,9 @@ export type CalibrationType = {
   fp_upper_95: number
   near_threshold: number
   near_threshold_labeled: number
+  low_total?: number
+  low_labeled?: number
+  low_near_threshold_labeled?: number
   buckets: CalibrationBucket[]
 }
 

@@ -264,8 +264,9 @@ apaga y el ahorro/calidad se mide en la calibración tipo `analysis`.
 interruptor global **Recolectar telemetría para mejoras**. Sin preferencia
 explícita queda encendido si hay key de Jev y apagado si no; la preferencia
 guardada (`on`/`off`) manda siempre y quitar la key solo cesa las llamadas a
-Jev, no la recolección autorizada. Al encender desde apagado se abre una ventana
-nueva. Apagado no se guarda nada nuevo para calibración/harness/tokens, no se
+Jev, no la recolección autorizada. Al encender explícitamente desde apagado se
+abre una ventana nueva; el primer encendido derivado por key no descarta la
+calibración previa. Apagado no se guarda nada nuevo para calibración/harness/tokens, no se
 exporta y no se llama a Jev para juicio de paso/ruteo/revisión/diagnóstico; se
 conserva solo la auditoría mínima de seguridad de permisos (allowlist,
 destructivo, riesgo, probabilidad, auto-aprobado), sin outcome/costo/tokens de
@@ -273,10 +274,13 @@ mejora. Sin key o en `off` todo funciona como antes.
 
 Hay tres capas: **aprendido** (`jev_learning_outcomes`, agregados de
 calibración y línea base; sobrevive al borrado de runs/planes y a limpiar
-telemetría; solo se borra con **Vaciar aprendizaje** confirmado, que también
-borra la auditoría de seguridad), **registros simples** (intentos de paso,
-eventos de aprobación/espera y revisiones de plan; se borran con **Borrar
-telemetría guardada** y se purgan a 365 días configurables por API, compactando
+telemetría; es la fuente canónica al etiquetar y preserva sus métricas; solo se
+borra con **Vaciar aprendizaje** confirmado, que usa una barrera atómica contra
+runs en curso, snapshots y backfills, y también borra la auditoría de seguridad),
+**registros simples** (intentos de paso, eventos de aprobación/espera,
+revisiones de plan y la auditoría legacy `assistant_permission_audits`; se
+borran con **Borrar telemetría guardada** y se purgan a 365 días configurables
+por API, compactando
 lo viejo contra los agregados ya mantenidos y podando el detalle aprendido por
 encima de 50.000 filas) y **auditoría de seguridad** de permisos
 (`security_permission_audits`).
@@ -297,9 +301,13 @@ muestra por tipo y rango de probabilidad (`<0.70`, `0.70-0.85`, `0.85-0.90`,
 `0.90-0.95`, `0.95-0.99`, `0.99+`) total, aciertos, FP, FN, gate humano,
 dañinos, destructivos auto-aprobados, fallbacks por motivo, costo, latencia
 media, cota FP 95% (Wilson) y línea base de éxitos. El criterio de activación
-manual es: permisos ≥100 etiquetados con 0 FP/0 dañinos/0 destructivos
-auto-aprobados; pasos/fallos/ruteo ≥50 etiquetados y ≥25 cerca del umbral por
-tipo; tope FP de juicio/ruteo/análisis ≤1%. `GET
+manual es: permisos `low` ≥100 etiquetados (los `dubious`/`high` no cuentan
+para la muestra) con 0 FP/0 dañinos/0 destructivos auto-aprobados;
+pasos/fallos/ruteo ≥50 etiquetados y ≥25 cerca del umbral por tipo; tope FP de
+juicio/ruteo/análisis ≤1%. Vaciar aprendizaje usa una barrera atómica para que
+runs en curso y snapshots previos no resuciten decisiones; etiquetar actualiza
+la capa aprendida preservando sus métricas aunque se hayan borrado telemetría,
+run o plan. `GET
 /api/jev/calibration/export` entrega JSONL seguro (pregunta, opciones, elección,
 herramienta, probabilidad, resultado real, costo; nunca comandos crudos,
 recursos ni salidas) y se deshabilita con telemetría apagada. Revisar plan

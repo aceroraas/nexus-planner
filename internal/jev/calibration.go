@@ -37,6 +37,9 @@ type CalibrationBucket struct {
 	Inconclusive            int     `json:"inconclusive"`
 	Unlabeled               int     `json:"unlabeled"`
 	Fallbacks               int     `json:"fallbacks"`
+	LowTotal                int     `json:"low_total,omitempty"`
+	LowLabeled              int     `json:"low_labeled,omitempty"`
+	LowNearThresholdLabeled int     `json:"low_near_threshold_labeled,omitempty"`
 	CostUSD                 float64 `json:"cost_usd"`
 	AvgLatencyMS            float64 `json:"avg_latency_ms"`
 	LatencySamples          int     `json:"latency_samples,omitempty"`
@@ -62,6 +65,9 @@ type CalibrationType struct {
 	FPUpper95               float64             `json:"fp_upper_95"`
 	NearThreshold           int                 `json:"near_threshold"`
 	NearThresholdLabeled    int                 `json:"near_threshold_labeled"`
+	LowTotal                int                 `json:"low_total,omitempty"`
+	LowLabeled              int                 `json:"low_labeled,omitempty"`
+	LowNearThresholdLabeled int                 `json:"low_near_threshold_labeled,omitempty"`
 	Buckets                 []CalibrationBucket `json:"buckets"`
 }
 
@@ -191,6 +197,15 @@ func classifyLearning(row planner.LearningDecision) (labeled, hit, fp, fn, human
 
 func addLearningToBucket(b *CalibrationBucket, row planner.LearningDecision) {
 	b.Total++
+	if row.Type == "permission" && strings.EqualFold(strings.TrimSpace(row.Risk), "low") {
+		b.LowTotal++
+		if row.Outcome != "" {
+			b.LowLabeled++
+			if row.Probability >= CalibrationNearThresholdLow && row.Probability <= 1 {
+				b.LowNearThresholdLabeled++
+			}
+		}
+	}
 	b.CostUSD += row.CostUSD
 	if row.Fallback {
 		b.Fallbacks++
@@ -298,6 +313,9 @@ func buildReport(projectID string, rows map[string]map[int]*CalibrationBucket, f
 				dst.Inconclusive += src.Inconclusive
 				dst.Unlabeled += src.Unlabeled
 				dst.Fallbacks += src.Fallbacks
+				dst.LowTotal += src.LowTotal
+				dst.LowLabeled += src.LowLabeled
+				dst.LowNearThresholdLabeled += src.LowNearThresholdLabeled
 				dst.CostUSD += src.CostUSD
 				dst.AvgLatencyMS += src.AvgLatencyMS
 				dst.LatencySamples += src.LatencySamples
@@ -314,6 +332,9 @@ func buildReport(projectID string, rows map[string]map[int]*CalibrationBucket, f
 			st.Inconclusive += b.Inconclusive
 			st.Unlabeled += b.Unlabeled
 			st.Fallbacks += b.Fallbacks
+			st.LowTotal += b.LowTotal
+			st.LowLabeled += b.LowLabeled
+			st.LowNearThresholdLabeled += b.LowNearThresholdLabeled
 			st.CostUSD += b.CostUSD
 			if b.Label == "0.85-0.90" || b.Label == "0.90-0.95" || b.Label == "0.95-0.99" || b.Label == "0.99+" {
 				st.NearThreshold += b.Total
@@ -342,8 +363,12 @@ func buildReport(projectID string, rows map[string]map[int]*CalibrationBucket, f
 		}
 		fallbackTotal := 0
 		for reason, count := range fallbacks[t] {
+			reason = strings.TrimSpace(redactAnalysisText(reason))
+			if reason == "" {
+				reason = "sin motivo"
+			}
 			fallbackTotal += count
-			st.FallbacksByReason[reason] = count
+			st.FallbacksByReason[reason] += count
 			report.FallbacksByReason = append(report.FallbacksByReason, CalibrationFallback{Type: t, Reason: reason, Count: count})
 		}
 		st.Fallbacks = fallbackTotal
@@ -354,8 +379,8 @@ func buildReport(projectID string, rows map[string]map[int]*CalibrationBucket, f
 	// Destructive auto-approvals are tracked in aggregates; total number is in report types.
 
 	reasons := []string{}
-	if perm := typeBy["permission"]; perm.Labeled < CalibrationMinPermission {
-		reasons = append(reasons, fmt.Sprintf("permisos etiquetados: %d/%d", perm.Labeled, CalibrationMinPermission))
+	if perm := typeBy["permission"]; perm.LowLabeled < CalibrationMinPermission {
+		reasons = append(reasons, fmt.Sprintf("permisos low etiquetados: %d/%d", perm.LowLabeled, CalibrationMinPermission))
 	}
 	for _, name := range []string{"step", "failure", "route"} {
 		st := typeBy[name]
@@ -366,8 +391,8 @@ func buildReport(projectID string, rows map[string]map[int]*CalibrationBucket, f
 			reasons = append(reasons, fmt.Sprintf("%s cerca del umbral (0.85-1.00) etiquetados: %d/%d", name, st.NearThresholdLabeled, CalibrationMinNearThreshold))
 		}
 	}
-	if perm := typeBy["permission"]; perm.NearThresholdLabeled < CalibrationMinNearThreshold {
-		reasons = append(reasons, fmt.Sprintf("permission cerca del umbral (0.85-1.00) etiquetados: %d/%d", perm.NearThresholdLabeled, CalibrationMinNearThreshold))
+	if perm := typeBy["permission"]; perm.LowNearThresholdLabeled < CalibrationMinNearThreshold {
+		reasons = append(reasons, fmt.Sprintf("permission low cerca del umbral (0.85-1.00) etiquetados: %d/%d", perm.LowNearThresholdLabeled, CalibrationMinNearThreshold))
 	}
 	if perm := typeBy["permission"]; perm.FalsePositives > CalibrationMaxPermissionFP {
 		reasons = append(reasons, fmt.Sprintf("permisos con falsos positivos: %d (máximo %d)", perm.FalsePositives, CalibrationMaxPermissionFP))
@@ -430,6 +455,9 @@ func BuildReport(data planner.CalibrationData) CalibrationReport {
 		b.Inconclusive += a.Inconclusive
 		b.Unlabeled += a.Unlabeled
 		b.Fallbacks += a.Fallbacks
+		b.LowTotal += a.LowTotal
+		b.LowLabeled += a.LowLabeled
+		b.LowNearThresholdLabeled += a.LowNearThresholdLabeled
 		b.CostUSD += a.CostUSD
 		if a.LatencyCount > 0 {
 			b.AvgLatencyMS += float64(a.LatencySumMS)
@@ -573,8 +601,12 @@ func Calibrate(projectID string, records []planner.JevAuditRecord) CalibrationRe
 			}
 		case "permission":
 			if record.Choice != "" && record.Probability > 0 {
+				risk := record.Risk
+				if risk == "" {
+					risk = record.Choice
+				}
 				add(planner.LearningDecision{
-					DecisionID: record.DecisionID, Type: "permission", Choice: record.Choice, Risk: record.Risk,
+					DecisionID: record.DecisionID, Type: "permission", Choice: record.Choice, Risk: risk,
 					Probability: record.Probability, Threshold: record.Threshold, ThresholdMet: record.ThresholdMet,
 					Applied: record.AutoApproved, Allowlisted: record.Allowlisted, Destructive: record.Destructive,
 					AutoApproved: record.AutoApproved, Fallback: record.Fallback, FallbackReason: record.FallbackReason,

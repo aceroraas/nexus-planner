@@ -391,6 +391,9 @@ CREATE TABLE IF NOT EXISTS jev_calibration_aggregates (
   latency_count INTEGER NOT NULL DEFAULT 0,
   near_threshold INTEGER NOT NULL DEFAULT 0,
   near_threshold_labeled INTEGER NOT NULL DEFAULT 0,
+  low_total INTEGER NOT NULL DEFAULT 0,
+  low_labeled INTEGER NOT NULL DEFAULT 0,
+  low_near_threshold_labeled INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (project_id, decision_type, bucket)
 );
 CREATE TABLE IF NOT EXISTS jev_calibration_fallbacks (
@@ -512,6 +515,9 @@ CREATE TABLE IF NOT EXISTS secrets (
 		{"run_steps", "jev_routing", "TEXT NOT NULL DEFAULT ''"},
 		{"run_steps", "jev_permissions", "TEXT NOT NULL DEFAULT '[]'"},
 		{"runs", "jev_analysis", "TEXT NOT NULL DEFAULT ''"},
+		{"jev_calibration_aggregates", "low_total", "INTEGER NOT NULL DEFAULT 0"},
+		{"jev_calibration_aggregates", "low_labeled", "INTEGER NOT NULL DEFAULT 0"},
+		{"jev_calibration_aggregates", "low_near_threshold_labeled", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		if err := s.ensureColumn(ctx, col.table, col.name, col.def); err != nil {
 			return err
@@ -1367,12 +1373,28 @@ func (s *Store) UpdateRunStep(ctx context.Context, rs RunStep) error {
 		}
 		permissions = string(raw)
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE run_steps SET status=?,session_id=?,output=?,error=?,model_used=?,input_tokens=?,output_tokens=?,cache_read_tokens=?,cache_write_tokens=?,reasoning_tokens=?,cost_usd=?,prior_input_tokens=?,prior_output_tokens=?,prior_cache_read_tokens=?,prior_cache_write_tokens=?,prior_reasoning_tokens=?,prior_cost_usd=?,prior_session_ids=?,attempt=?,human_wait_ms=?,permission_wait_ms=?,started_at=?,finished_at=?,jev_decision=?,jev_routing=?,jev_permissions=? WHERE id=?`,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// A run that started before the last Vaciar aprendizaje is stale: its
+	// in-memory decisions must never be re-embedded after the wipe.
+	if clear := learningClearTime(ctx, tx); !clear.IsZero() {
+		var runStarted sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT r.started_at FROM run_steps rs JOIN runs r ON r.id=rs.run_id WHERE rs.id=?`, rs.ID).Scan(&runStarted); err == nil &&
+			staleForLearningClear(clear, parseStamp(strings.TrimSpace(runStarted.String))) {
+			decision, routing, permissions = "", "", "[]"
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE run_steps SET status=?,session_id=?,output=?,error=?,model_used=?,input_tokens=?,output_tokens=?,cache_read_tokens=?,cache_write_tokens=?,reasoning_tokens=?,cost_usd=?,prior_input_tokens=?,prior_output_tokens=?,prior_cache_read_tokens=?,prior_cache_write_tokens=?,prior_reasoning_tokens=?,prior_cost_usd=?,prior_session_ids=?,attempt=?,human_wait_ms=?,permission_wait_ms=?,started_at=?,finished_at=?,jev_decision=?,jev_routing=?,jev_permissions=? WHERE id=?`,
 		rs.Status, rs.SessionID, rs.Output, rs.Error, rs.ModelUsed, rs.InputTokens, rs.OutputTokens, rs.CacheReadTokens, rs.CacheWriteTokens, rs.ReasoningTokens, rs.CostUSD,
 		rs.PriorInputTokens, rs.PriorOutputTokens, rs.PriorCacheReadTokens, rs.PriorCacheWriteTokens, rs.PriorReasoningTokens, rs.PriorCostUSD, encodeSkills(rs.PriorSessionIDs),
 		rs.Attempt, rs.HumanWaitMS, rs.PermissionWaitMS,
-		started, finished, decision, routing, permissions, rs.ID)
-	return err
+		started, finished, decision, routing, permissions, rs.ID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) FinishRun(ctx context.Context, id, status, errMsg string) error {

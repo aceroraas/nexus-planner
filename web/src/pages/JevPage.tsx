@@ -374,9 +374,9 @@ export function JevPage() {
               <div>
                 <strong>{calibration.ready_for_on ? 'Criterio escrito cumplido (promoción manual)' : 'Todavía no cumple el criterio para modo on'}</strong>
                 <p className="muted">
-                  {calibration.records} decisiones registradas · permisos ≥ {calibration.criterion.min_permission_decisions} etiquetados ·
+                  {calibration.records} decisiones registradas · permisos low ≥ {calibration.criterion.min_permission_decisions} etiquetados ·
                   pasos/fallos/ruteo ≥ {calibration.criterion.min_other_type_decisions} cada uno · cerca del umbral (≥ {calibration.criterion.near_threshold_low.toFixed(2)}) ≥{' '}
-                  {calibration.criterion.min_near_threshold_decisions} por tipo · permisos con 0 FP y 0 dañinos · 0 destructivos auto-aprobados ·
+                  {calibration.criterion.min_near_threshold_decisions} por tipo · permisos low con 0 FP y 0 dañinos · 0 destructivos auto-aprobados ·
                   tope FP juicio/ruteo/análisis ≤ {(calibration.criterion.max_judgment_false_positive_rate * 100).toFixed(1)}%.
                   Activar `on` siempre es manual por proyecto; para un canary, dejá el proyecto en `shadow` y activá `on` solo en un plan o paso.
                 </p>
