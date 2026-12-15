@@ -2338,6 +2338,14 @@ func (s *Server) resendGlobalAssistantMessage(w http.ResponseWriter, r *http.Req
 			writeError(w, http.StatusConflict, "asistente ocupado", err.Error())
 			return
 		}
+		if errors.Is(err, assistant.ErrNotLatestMessage) {
+			writeError(w, http.StatusConflict, "el mensaje no es el último turno", err.Error())
+			return
+		}
+		if errors.Is(err, assistant.ErrRewindBoundary) {
+			writeError(w, http.StatusConflict, "no se puede rebobinar la sesión de opencode", err.Error())
+			return
+		}
 		if errors.Is(err, assistant.ErrNotUserMessage) || errors.Is(err, planner.ErrNotFound) {
 			writeError(w, http.StatusBadRequest, "mensaje inválido", err.Error())
 			return
@@ -2357,6 +2365,14 @@ func (s *Server) undoGlobalAssistantMessage(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		if errors.Is(err, assistant.ErrBusy) {
 			writeError(w, http.StatusConflict, "asistente ocupado", err.Error())
+			return
+		}
+		if errors.Is(err, assistant.ErrNotLatestMessage) {
+			writeError(w, http.StatusConflict, "el mensaje no es el último turno", err.Error())
+			return
+		}
+		if errors.Is(err, assistant.ErrRewindBoundary) {
+			writeError(w, http.StatusConflict, "no se puede rebobinar la sesión de opencode", err.Error())
 			return
 		}
 		if errors.Is(err, assistant.ErrNotUserMessage) || errors.Is(err, planner.ErrNotFound) {

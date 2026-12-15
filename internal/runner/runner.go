@@ -328,6 +328,12 @@ outer:
 				failure = rs.Title + ": rechazado"
 				break outer
 			}
+			var formFail *stepFormError
+			if errors.As(attemptErr, &formFail) {
+				r.failStep(rs, formFail)
+				failure = rs.Title + ": " + formFail.Error()
+				break outer
+			}
 			attemptFailure := ""
 			if attemptErr != nil {
 				if rs.Status != planner.StepFailed || rs.Error != attemptErr.Error() {
@@ -624,7 +630,16 @@ func (r *Runner) runStepAttempt(ctx context.Context, plan planner.Plan, project 
 	}
 	prompt := composePrompt(plan, project, *rs, index, total, lastOutput, notes, task)
 	promptCtx, promptCancel := context.WithTimeout(ctx, 2*time.Minute)
-	r.cancelStepForms(promptCtx, session.ID)
+	questions, formErr := r.cancelStepForms(promptCtx, session.ID)
+	promptCancel()
+	if len(questions) > 0 {
+		cleanup()
+		return &stepFormError{Questions: questions, Cause: formErr}
+	}
+	if formErr != nil && !formErrorNotFound(formErr) {
+		r.logger.Warn("runner.form_check", "step", rs.ID, "err", formErr)
+	}
+	promptCtx, promptCancel = context.WithTimeout(ctx, 2*time.Minute)
 	perr := r.oc.Prompt(promptCtx, session.ID, prompt, rs.Skills, files)
 	promptCancel()
 	if perr != nil {
@@ -640,6 +655,10 @@ func (r *Runner) runStepAttempt(ctx context.Context, plan planner.Plan, project 
 	}
 	if werr != nil {
 		_ = r.oc.Interrupt(context.Background(), session.ID)
+		var formFail *stepFormError
+		if errors.As(werr, &formFail) {
+			return formFail
+		}
 		return fmt.Errorf("esperar la sesión: %w", werr)
 	}
 
@@ -849,40 +868,142 @@ type formManager interface {
 	CancelForm(context.Context, string, string, string) error
 }
 
-const stepFormCancelMessage = "No hay interfaz para responder formularios interactivos (question) durante la ejecución del paso. No esperes respuesta: continuá con la mejor decisión conservadora y explicá cualquier duda en tu salida final."
+const stepFormCancelMessage = "No hay interfaz para responder formularios interactivos (question) durante la ejecución del paso. La pregunta se cancela y el paso falla para revisión humana."
 
-// waitStep waits for opencode and, while waiting, polls pending tool
-// permissions so the person can be warned in Telegram even if the web UI is
-// closed. In mode on, low-risk permissions may be auto-approved by Jev after
-// the deterministic destructive guard; everything else stays human.
+var (
+	permissionPollInterval = 2 * time.Second
+	runnerFormBaseBackoff  = 200 * time.Millisecond
+	runnerFormMaxBackoff   = 5 * time.Second
+	runnerFormMaxFailures  = 3
+)
+
+func formErrorNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "http 404") || strings.Contains(msg, "not found")
+}
+
+type stepFormError struct {
+	Questions []string
+	Cause     error
+}
+
+func (e *stepFormError) Error() string {
+	msg := "el paso pidió una pregunta interactiva (question) sin interfaz; se cancela para revisión humana"
+	if len(e.Questions) > 0 {
+		msg += ": " + strings.Join(e.Questions, "\n")
+	}
+	if e.Cause != nil {
+		msg += " (" + e.Cause.Error() + ")"
+	}
+	return msg
+}
+
+func (e *stepFormError) Unwrap() error { return e.Cause }
+
 // cancelStepForms dismisses interactive forms (opencode's question tool)
-// because a run step has no UI to answer them; otherwise the session stays
-// busy until the step timeout.
-func (r *Runner) cancelStepForms(ctx context.Context, sessionID string) {
+// because a run step has no UI to answer them. It returns the deterministic
+// question texts and any error so callers fail the step for human review
+// instead of silently completing it.
+func (r *Runner) cancelStepForms(ctx context.Context, sessionID string) ([]string, error) {
 	forms, ok := r.oc.(formManager)
 	if !ok || strings.TrimSpace(sessionID) == "" {
-		return
+		return nil, nil
 	}
 	pollCtx, pollCancel := context.WithTimeout(ctx, 5*time.Second)
 	items, err := forms.Forms(pollCtx, sessionID)
 	pollCancel()
 	if err != nil {
-		return
+		return nil, err
 	}
+	var questions []string
+	var cancelErr error
 	for _, form := range items {
+		if q := form.QuestionText(); q != "" {
+			questions = append(questions, q)
+		}
 		formCtx, formCancel := context.WithTimeout(ctx, 5*time.Second)
 		err := forms.CancelForm(formCtx, sessionID, form.ID, stepFormCancelMessage)
 		formCancel()
-		if err != nil {
+		if err != nil && !formErrorNotFound(err) {
 			if r.logger != nil {
 				r.logger.Warn("runner.form_cancel", "session", sessionID, "form", form.ID, "err", err)
 			}
+			if cancelErr == nil {
+				cancelErr = err
+			}
 			continue
 		}
-		if r.logger != nil {
+		if err == nil && r.logger != nil {
 			r.logger.Info("runner.form_cancelled", "session", sessionID, "form", form.ID, "title", form.Title)
 		}
 	}
+	return questions, cancelErr
+}
+
+type runnerFormPoller struct {
+	sessionID string
+	run       *Runner
+	failures  int
+	questions []string
+	disabled  bool
+}
+
+func appendUniqueRunnerQuestions(existing, add []string) []string {
+	seen := make(map[string]bool, len(existing))
+	for _, q := range existing {
+		seen[q] = true
+	}
+	for _, q := range add {
+		q = strings.TrimSpace(q)
+		if q == "" || seen[q] {
+			continue
+		}
+		seen[q] = true
+		existing = append(existing, q)
+	}
+	return existing
+}
+
+func (p *runnerFormPoller) poll(ctx context.Context) (time.Duration, error) {
+	if p == nil || p.disabled {
+		return 0, nil
+	}
+	qs, err := p.run.cancelStepForms(ctx, p.sessionID)
+	if len(qs) > 0 {
+		p.questions = appendUniqueRunnerQuestions(p.questions, qs)
+	}
+	if err != nil {
+		if formErrorNotFound(err) {
+			p.disabled = true
+			if len(p.questions) > 0 {
+				return 0, &stepFormError{Questions: p.questions}
+			}
+			return 0, nil
+		}
+		p.failures++
+		if p.failures >= runnerFormMaxFailures {
+			return 0, &stepFormError{Questions: p.questions, Cause: fmt.Errorf("no pude consultar/cancelar formularios de opencode: %w", err)}
+		}
+		delay := runnerFormBaseBackoff
+		for i := 1; i < p.failures; i++ {
+			delay *= 2
+			if delay >= runnerFormMaxBackoff {
+				delay = runnerFormMaxBackoff
+				break
+			}
+		}
+		return delay, nil
+	}
+	p.failures = 0
+	// Once any interactive question was seen (even if the first cancel call
+	// errored), never let the step finish silently: fail for human review.
+	if len(p.questions) > 0 {
+		return 0, &stepFormError{Questions: p.questions}
+	}
+	return permissionPollInterval, nil
 }
 
 func (r *Runner) waitStep(ctx context.Context, sessionID, directory, projectID, runID string, rs *planner.RunStep) error {
@@ -898,8 +1019,23 @@ func (r *Runner) waitStep(ctx context.Context, sessionID, directory, projectID, 
 	done := make(chan error, 1)
 	go func() { done <- r.oc.Wait(waitCtx, sessionID) }()
 	seen := map[string]bool{}
-	r.cancelStepForms(ctx, sessionID)
-	ticker := time.NewTicker(2 * time.Second)
+	var formPoller *runnerFormPoller
+	var formTimer *time.Timer
+	var formC <-chan time.Time
+	if canCancelForms {
+		formPoller = &runnerFormPoller{sessionID: sessionID, run: r}
+		delay, err := formPoller.poll(waitCtx)
+		if err != nil {
+			cancel()
+			return err
+		}
+		if delay > 0 {
+			formTimer = time.NewTimer(delay)
+			defer formTimer.Stop()
+			formC = formTimer.C
+		}
+	}
+	ticker := time.NewTicker(permissionPollInterval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -907,8 +1043,18 @@ func (r *Runner) waitStep(ctx context.Context, sessionID, directory, projectID, 
 			return err
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-formC:
+			delay, err := formPoller.poll(waitCtx)
+			if err != nil {
+				cancel()
+				return err
+			}
+			if delay <= 0 {
+				formC = nil
+			} else {
+				formTimer.Reset(delay)
+			}
 		case <-ticker.C:
-			r.cancelStepForms(ctx, sessionID)
 			if !canListPermissions {
 				continue
 			}
@@ -931,6 +1077,7 @@ func (r *Runner) waitStep(ctx context.Context, sessionID, directory, projectID, 
 		}
 	}
 }
+
 func failureRetrySkipReason(d *planner.JevDecision) string {
 	if d.FailureClass == jev.FailureClassPermanent {
 		if d.FailureProbability > 0 {
@@ -1297,7 +1444,7 @@ func composePrompt(plan planner.Plan, project planner.Project, step planner.RunS
 	}
 	b.WriteString("\nAlcance: ejecutá solo este paso. No hagas un relevamiento general del proyecto ni de otros repos salvo que la instrucción lo pida.\n")
 	b.WriteString("Trabajá en la carpeta actual. No pidas confirmación para tareas normales del proyecto. ")
-	b.WriteString("No uses herramientas interactivas de preguntas/formularios (question): nadie puede responderlas durante el paso y la sesión quedaría esperando para siempre. Si falta un dato, seguí con la opción más conservadora y dejá la duda explícita en el resumen. ")
+	b.WriteString("No uses herramientas interactivas de preguntas/formularios (question): nadie puede responderlas durante el paso. Si falta un dato o necesitás una decisión humana, no lo asumas ni sigas a ciegas: explicá la duda y terminá el turno para revisión humana. Si usás un formulario igual, se cancela y el paso falla para revisión humana. ")
 	b.WriteString("Al terminar, resumí en pocas líneas qué hiciste, qué archivos tocaste y qué queda pendiente.\n")
 	return b.String()
 }

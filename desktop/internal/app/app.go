@@ -78,11 +78,15 @@ type state struct {
 	confirmDiscard bool
 
 	// Asistente global.
-	assistantMessages []nexusapi.AssistantMessage
-	assistantFiles    []nexusapi.Attachment
-	assistantJob      nexusapi.AssistantJob
-	assistantPerms    []nexusapi.PermissionRequest
-	confirmClear      bool
+	assistantMessages       []nexusapi.AssistantMessage
+	assistantFiles          []nexusapi.Attachment
+	assistantJob            nexusapi.AssistantJob
+	assistantPerms          []nexusapi.PermissionRequest
+	confirmClear            bool
+	assistantConfirmMode    string // "resend" | "undo"
+	assistantConfirmID      string
+	assistantConfirmPreview string
+	assistantConfirmDiscard int
 
 	// Ajustes: diagnóstico de conexión/daemon/opencode/keyring.
 	settingsDiag string

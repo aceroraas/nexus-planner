@@ -254,6 +254,13 @@ CREATE TABLE IF NOT EXISTS global_assistant_messages (
   opencode_message_id TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_global_assistant_messages ON global_assistant_messages(created_at);
+CREATE TABLE IF NOT EXISTS global_assistant_receipts (
+  target_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  result_id TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (target_id, action)
+);
 CREATE TABLE IF NOT EXISTS app_settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -1925,6 +1932,194 @@ func (s *Store) DeleteGlobalAssistantMessagesFrom(ctx context.Context, messageID
 	return deleted, nil
 }
 
+// ReplaceGlobalAssistantFrom atomically removes target and every later global
+// message. When replacement is non-nil it is inserted as the new user message
+// and the target's attachments are relinked to it instead of being deleted.
+// Attachments belonging only to discarded messages have their metadata removed
+// inside the transaction and their ids returned so the caller can delete the
+// files after success. beforeCommit runs while the transaction is still open;
+// an error rolls the whole DB change back (used to commit opencode's revert
+// only after the local turn is safe to switch).
+func (s *Store) ReplaceGlobalAssistantFrom(ctx context.Context, targetID string, replacement *AssistantMessage, beforeCommit func() error) (AssistantMessage, []string, error) {
+	var out AssistantMessage
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return out, nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var startRowID int64
+	err = tx.QueryRowContext(ctx, `SELECT rowid FROM global_assistant_messages WHERE id=?`, targetID).Scan(&startRowID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, nil, ErrNotFound
+	}
+	if err != nil {
+		return out, nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM global_assistant_messages WHERE rowid >= ? ORDER BY rowid`, startRowID)
+	if err != nil {
+		return out, nil, err
+	}
+	var deletedIDs []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return out, nil, err
+		}
+		deletedIDs = append(deletedIDs, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return out, nil, err
+	}
+	rows.Close()
+
+	// Load target attachments before deleting links; they are reused by a resend.
+	var targetAttachments []Attachment
+	attRows, err := tx.QueryContext(ctx, `SELECT a.id,a.name,a.mime,a.size,a.created_at
+		FROM assistant_attachments ma JOIN attachments a ON a.id=ma.attachment_id
+		WHERE ma.message_id=? ORDER BY ma.position`, targetID)
+	if err != nil {
+		return out, nil, err
+	}
+	for attRows.Next() {
+		var a Attachment
+		var created string
+		if err := attRows.Scan(&a.ID, &a.Name, &a.MIME, &a.Size, &created); err != nil {
+			attRows.Close()
+			return out, nil, err
+		}
+		a.CreatedAt = parseStamp(created)
+		targetAttachments = append(targetAttachments, a)
+	}
+	if err := attRows.Err(); err != nil {
+		attRows.Close()
+		return out, nil, err
+	}
+	attRows.Close()
+
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(deletedIDs)), ",")
+	args := make([]any, len(deletedIDs))
+	for i, id := range deletedIDs {
+		args[i] = id
+	}
+	allAttIDs := map[string]bool{}
+	attRows, err = tx.QueryContext(ctx, `SELECT DISTINCT attachment_id FROM assistant_attachments WHERE message_id IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return out, nil, err
+	}
+	for attRows.Next() {
+		var id string
+		if err := attRows.Scan(&id); err != nil {
+			attRows.Close()
+			return out, nil, err
+		}
+		allAttIDs[id] = true
+	}
+	if err := attRows.Err(); err != nil {
+		attRows.Close()
+		return out, nil, err
+	}
+	attRows.Close()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM assistant_attachments WHERE message_id IN (`+placeholders+`)`, args...); err != nil {
+		return out, nil, err
+	}
+	keep := map[string]bool{}
+	if replacement != nil {
+		for _, a := range targetAttachments {
+			keep[a.ID] = true
+		}
+	}
+	var removed []string
+	for id := range allAttIDs {
+		if keep[id] {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM attachments WHERE id=?`, id); err != nil {
+			return out, nil, err
+		}
+		removed = append(removed, id)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM global_assistant_messages WHERE rowid >= ?`, startRowID); err != nil {
+		return out, nil, err
+	}
+	if replacement != nil {
+		if replacement.ID == "" {
+			replacement.ID = newID()
+		}
+		if replacement.Role == "" {
+			replacement.Role = "user"
+		}
+		if replacement.Actions == "" {
+			replacement.Actions = "[]"
+		}
+		if replacement.CreatedAt.IsZero() {
+			replacement.CreatedAt = now()
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO global_assistant_messages(id,role,content,actions,created_at) VALUES(?,?,?,?,?)`,
+			replacement.ID, replacement.Role, replacement.Content, replacement.Actions, stamp(replacement.CreatedAt)); err != nil {
+			return out, nil, err
+		}
+		for i, a := range targetAttachments {
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO assistant_attachments(message_id,attachment_id,position) VALUES(?,?,?)`,
+				replacement.ID, a.ID, i); err != nil {
+				return out, nil, err
+			}
+		}
+		replacement.Attachments = targetAttachments
+		out = *replacement
+	}
+	action, resultID := "undo", ""
+	if replacement != nil {
+		action, resultID = "resend", replacement.ID
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO global_assistant_receipts(target_id,action,result_id,created_at) VALUES(?,?,?,?)
+		ON CONFLICT(target_id,action) DO UPDATE SET result_id=excluded.result_id, created_at=excluded.created_at`,
+		targetID, action, resultID, stamp(now())); err != nil {
+		return out, nil, err
+	}
+	if beforeCommit != nil {
+		if err := beforeCommit(); err != nil {
+			return AssistantMessage{}, nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return AssistantMessage{}, nil, err
+	}
+	return out, removed, nil
+}
+
+func (s *Store) GlobalAssistantReceipt(ctx context.Context, targetID, action string) (string, bool, error) {
+	var resultID string
+	err := s.db.QueryRowContext(ctx, `SELECT result_id FROM global_assistant_receipts WHERE target_id=? AND action=?`, targetID, action).Scan(&resultID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return resultID, true, nil
+}
+
+func (s *Store) GetGlobalAssistantMessage(ctx context.Context, id string) (AssistantMessage, error) {
+	var m AssistantMessage
+	var created string
+	err := s.db.QueryRowContext(ctx, `SELECT id,role,content,actions,created_at,opencode_message_id FROM global_assistant_messages WHERE id=?`, id).
+		Scan(&m.ID, &m.Role, &m.Content, &m.Actions, &created, &m.OpencodeMessageID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return m, ErrNotFound
+	}
+	if err != nil {
+		return m, err
+	}
+	m.CreatedAt = parseStamp(created)
+	msgs := []AssistantMessage{m}
+	if err := s.attachMessages(ctx, msgs); err != nil {
+		return m, err
+	}
+	return msgs[0], nil
+}
+
 func (s *Store) ClearGlobalAssistantMessages(ctx context.Context) error {
 	rows, err := s.db.QueryContext(ctx, `SELECT id FROM global_assistant_messages`)
 	if err == nil {
@@ -1938,6 +2133,7 @@ func (s *Store) ClearGlobalAssistantMessages(ctx context.Context) error {
 		rows.Close()
 		_ = s.DeleteMessageAttachments(ctx, ids)
 	}
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM global_assistant_receipts`)
 	_, err = s.db.ExecContext(ctx, `DELETE FROM global_assistant_messages`)
 	return err
 }

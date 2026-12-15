@@ -49,13 +49,8 @@ func TestUndoGlobalMessagesUsesOpencodeRevert(t *testing.T) {
 	committed := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message":
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": []opencode.Message{
-				{ID: "msg_u1", Type: "user", Text: "prompt\nMensaje de la persona:\nhola 1"},
-				{ID: "msg_a1", Type: "assistant", Content: []opencode.Part{{Type: "text", Text: "uno"}}},
-				{ID: "msg_u2", Type: "user", Text: "prompt\nMensaje de la persona:\nhola 2"},
-				{ID: "msg_a2", Type: "assistant", Content: []opencode.Part{{Type: "text", Text: "dos"}}},
-			}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message/msg_u2":
+			_, _ = w.Write([]byte(`{"data":{"id":"msg_u2","type":"user","text":"prompt\nMensaje de la persona:\nhola 2"}}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/revert/stage":
 			var body struct {
 				MessageID string `json:"messageID"`
@@ -112,7 +107,6 @@ func TestUndoGlobalLegacyMessageMatchesPromptSuffix(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message":
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": []opencode.Message{
 				{ID: "msg_old", Type: "user", Text: "bloque enorme\nMensaje de la persona:\npregunta vieja"},
-				{ID: "msg_old_a", Type: "assistant", Content: []opencode.Part{{Type: "text", Text: "vieja"}}},
 			}})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/revert/stage":
 			var body struct {
@@ -182,6 +176,8 @@ func TestResendGlobalMessageRewindsAndRerunsWithAttachment(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1":
 			_, _ = w.Write([]byte(`{"data":{"id":"ses_1"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message/msg_orig":
+			_, _ = w.Write([]byte(`{"data":{"id":"msg_orig","type":"user","text":"prompt\nMensaje de la persona:\nreenviar con foto"}}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message":
 			mu.Lock()
 			msgs := append([]opencode.Message{}, sessionMessages...)

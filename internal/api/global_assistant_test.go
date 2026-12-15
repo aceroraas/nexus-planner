@@ -119,11 +119,8 @@ func TestGlobalAssistantUndoAndResendRoutes(t *testing.T) {
 	staged := ""
 	ocServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses1/message":
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": []opencode.Message{
-				{ID: "msg_u1", Type: "user", Text: "prompt\nMensaje de la persona:\nhola"},
-				{ID: "msg_a1", Type: "assistant", Content: []opencode.Part{{Type: "text", Text: "chau"}}},
-			}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses1/message/msg_u1":
+			_, _ = w.Write([]byte(`{"data":{"id":"msg_u1","type":"user","text":"prompt\nMensaje de la persona:\nhola"}}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses1/revert/stage":
 			var body struct {
 				MessageID string `json:"messageID"`
@@ -157,5 +154,39 @@ func TestGlobalAssistantUndoAndResendRoutes(t *testing.T) {
 	rec = doJevRequest(srv, http.MethodPost, "/api/assistant/global/messages/"+assistantMsg.ID+"/resend", "")
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("resend asistente = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestGlobalAssistantResendUndoRejectNonLatestTarget(t *testing.T) {
+	ctx := t.Context()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	_ = store.SetGlobalAssistantSession(ctx, "ses1")
+	u1, _ := store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "user", Content: "uno"})
+	_ = store.SetGlobalAssistantOpencodeMessageID(ctx, u1.ID, "msg_u1")
+	_, _ = store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "assistant", Content: "respuesta"})
+	u2, _ := store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "user", Content: "dos"})
+	_ = store.SetGlobalAssistantOpencodeMessageID(ctx, u2.ID, "msg_u2")
+	stageCalls := 0
+	ocServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/revert/stage") {
+			stageCalls++
+		}
+		http.NotFound(w, r)
+	}))
+	defer ocServer.Close()
+	svc := assistant.New(store, opencode.NewClient(ocServer.URL, ""), nil, nil)
+	srv := New(Deps{Store: store, Assistant: svc})
+	for _, path := range []string{"/resend", "/undo"} {
+		rec := doJevRequest(srv, http.MethodPost, "/api/assistant/global/messages/"+u1.ID+path, "{}")
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "último turno") {
+			t.Fatalf("%s objetivo no-último = %d %s", path, rec.Code, rec.Body.String())
+		}
+	}
+	if stageCalls != 0 {
+		t.Fatalf("objetivo no-último hizo stage: %d", stageCalls)
 	}
 }

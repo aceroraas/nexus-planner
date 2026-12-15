@@ -578,6 +578,43 @@ type FormOption struct {
 	Description string `json:"description"`
 }
 
+// QuestionText formats the form deterministically so callers can preserve the
+// user-facing question/options even when the form cannot be displayed.
+func (f Form) QuestionText() string {
+	var parts []string
+	for _, field := range f.Fields {
+		question := strings.TrimSpace(field.Description)
+		if question == "" {
+			question = strings.TrimSpace(field.Title)
+		}
+		if question != "" {
+			parts = append(parts, question)
+		}
+		var opts []string
+		for _, opt := range field.Options {
+			label := strings.TrimSpace(opt.Label)
+			if label == "" {
+				label = strings.TrimSpace(opt.Value)
+			}
+			if label == "" {
+				continue
+			}
+			line := "- " + label
+			if desc := strings.TrimSpace(opt.Description); desc != "" {
+				line += ": " + desc
+			}
+			opts = append(opts, line)
+		}
+		if len(opts) > 0 {
+			parts = append(parts, strings.Join(opts, "\n"))
+		}
+	}
+	if len(parts) == 0 {
+		return strings.TrimSpace(f.Title)
+	}
+	return strings.Join(parts, "\n")
+}
+
 func (c *Client) Forms(ctx context.Context, sessionID string) ([]Form, error) {
 	var resp struct {
 		Data []Form `json:"data"`
@@ -730,6 +767,28 @@ func (c *Client) Messages(ctx context.Context, sessionID string) ([]Message, err
 		Data []Message `json:"data"`
 	}
 	err := c.do(ctx, http.MethodGet, "/api/session/"+sessionID+"/message?order=asc&limit=200", nil, &resp)
+	return resp.Data, err
+}
+
+// Message fetches one message by ID, independent of the list page limit.
+func (c *Client) Message(ctx context.Context, sessionID, messageID string) (Message, error) {
+	var resp struct {
+		Data Message `json:"data"`
+	}
+	err := c.do(ctx, http.MethodGet, "/api/session/"+url.PathEscape(sessionID)+"/message/"+url.PathEscape(messageID), nil, &resp)
+	return resp.Data, err
+}
+
+// UserMessages returns the newest user messages first (bounded). Used only to
+// resolve legacy chat rows that predate the stored opencode message id.
+func (c *Client) UserMessages(ctx context.Context, sessionID string, limit int) ([]Message, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	var resp struct {
+		Data []Message `json:"data"`
+	}
+	err := c.do(ctx, http.MethodGet, "/api/session/"+url.PathEscape(sessionID)+"/message?type=user&order=desc&limit="+strconv.Itoa(limit), nil, &resp)
 	return resp.Data, err
 }
 

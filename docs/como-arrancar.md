@@ -497,15 +497,21 @@ lo pedís, pregunta y devuelve un botón **Ir a decidir** que abre la pestaña
 correcta y resalta el elemento. La confirmación y el borrado los hacés vos en la
 UI.
 
-En el último mensaje del chat aparecen **Reenviar** y **Deshacer**. **Reenviar**
+En el último turno del chat aparecen **Reenviar** y **Deshacer**; ambas piden
+confirmación indicando cuántos mensajes se descartan, el contexto de opencode y
+que no se deshacen archivos del proyecto ni acciones ya aplicadas. **Reenviar**
 vuelve el contexto de opencode al inicio de ese turno, reenvía el texto y sus
 imágenes y descarta las respuestas posteriores del chat. **Deshacer** elimina
-ese mensaje y lo posterior del chat y usa el revert nativo de opencode
-(`/api/session/{id}/revert/stage` con `files: false` + `/revert/commit`) sin
-tocar archivos del proyecto ni acciones de Nexus ya aplicadas. Nexus guarda el
-ID del mensaje de opencode al enviar el prompt; en chats anteriores al enlace se
-empareja por el texto del prompt. Si el asistente está respondiendo, ambas
-operaciones responden `409` hasta que termine el turno.
+ese mensaje y lo posterior del chat, usa el revert nativo de opencode
+(`/api/session/{id}/revert/stage` con `files: false` + `/revert/commit`) y
+devuelve el texto al composer si está vacío. Nexus guarda el ID del mensaje de
+opencode al enviar el prompt; en chats anteriores al enlace se empareja de
+forma estricta por el texto del prompt y falla si hay ambigüedad o no se puede
+rebobinar. Solo se permite el último mensaje de la persona (`409` si es
+anterior), y si el asistente está respondiendo ambas operaciones también
+responden `409` hasta que termine el turno. Los formularios interactivos
+(`question`) se cancelan; en el asistente la pregunta queda registrada en la
+respuesta y en un paso de run el paso falla para revisión humana.
 
 El modelo se elige en **Asistente → Modelo**. Tiene buscador y filtros:
 

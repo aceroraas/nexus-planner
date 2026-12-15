@@ -164,6 +164,10 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
     if (posting || sending || mutating) return
     const index = messages.findIndex((msg) => msg.id === messageID)
     if (index < 0) return
+    const target = messages[index]
+    const discard = messages.length - index
+    const preview = target.content.length > 140 ? `${target.content.slice(0, 140)}…` : target.content
+    if (!window.confirm(`¿Reenviar este mensaje?\n\n"${preview}"\n\nSe descartan ${discard} mensaje(s) del chat desde este turno (incluido el mensaje y sus respuestas posteriores) y se rebobina el contexto de opencode. Se reenvía el texto${target.attachments?.length ? ' con sus imágenes' : ''} como un turno nuevo. No se deshacen archivos del proyecto ni acciones de Nexus ya aplicadas.`)) return
     let context: PageContext | undefined
     if (getPageContext) {
       try {
@@ -193,6 +197,10 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
     if (posting || sending || mutating) return
     const index = messages.findIndex((msg) => msg.id === messageID)
     if (index < 0) return
+    const target = messages[index]
+    const discard = messages.length - index
+    const preview = target.content.length > 140 ? `${target.content.slice(0, 140)}…` : target.content
+    if (!window.confirm(`¿Deshacer este turno?\n\n"${preview}"\n\nSe eliminarán ${discard} mensaje(s) del chat desde este turno y se rebobina el contexto de opencode. El texto vuelve al composer. No se deshacen archivos del proyecto ni acciones de Nexus ya aplicadas.`)) return
     mutatingRef.current = true
     setMutating(true)
     setError(null)
@@ -200,6 +208,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
     try {
       await api.globalAssistantUndo(messageID)
       setMessages((prev) => prev.slice(0, index))
+      setText((prev) => (prev.trim() ? prev : target.content))
       setSending(false)
       forceScroll.current = true
     } catch (err) {

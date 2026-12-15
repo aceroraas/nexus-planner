@@ -203,6 +203,7 @@ type formFakeOC struct {
 	cancelled bool
 	message   string
 	done      chan struct{}
+	form      opencode.Form
 }
 
 func (f *formFakeOC) Wait(ctx context.Context, id string) error {
@@ -222,7 +223,11 @@ func (f *formFakeOC) Forms(_ context.Context, sessionID string) ([]opencode.Form
 	if f.cancelled {
 		return nil, nil
 	}
-	return []opencode.Form{{ID: "frm_1", SessionID: sessionID, Title: "Questions"}}, nil
+	form := f.form
+	if form.ID == "" {
+		form = opencode.Form{ID: "frm_1", SessionID: sessionID, Title: "Questions"}
+	}
+	return []opencode.Form{form}, nil
 }
 func (f *formFakeOC) CancelForm(_ context.Context, _ string, _ string, message string) error {
 	f.mu.Lock()
@@ -235,7 +240,7 @@ func (f *formFakeOC) CancelForm(_ context.Context, _ string, _ string, message s
 	return nil
 }
 
-func TestWaitStepCancelsPendingQuestionForm(t *testing.T) {
+func TestWaitStepCancelsPendingQuestionFormAndFailsStep(t *testing.T) {
 	ctx := context.Background()
 	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
 	if err != nil {
@@ -246,18 +251,144 @@ func TestWaitStepCancelsPendingQuestionForm(t *testing.T) {
 		fakeOC: &fakeOC{sessions: map[string]string{}, last: map[string]string{}},
 		done:   make(chan struct{}),
 	}
+	fake.form = opencode.Form{
+		ID: "frm_1", SessionID: "ses-form", Title: "Questions",
+		Fields: []opencode.FormField{{Key: "q0", Description: "¿Qué rama querés usar?", Options: []opencode.FormOption{{Label: "main"}, {Label: "feature"}}}},
+	}
 	r := New(store, fake, "", time.Minute, nil)
 	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	if err := r.waitStep(waitCtx, "ses-form", t.TempDir(), "p1", "r1", &planner.RunStep{ID: "step1"}); err != nil {
-		t.Fatalf("waitStep con formulario pendiente: %v", err)
+	err = r.waitStep(waitCtx, "ses-form", t.TempDir(), "p1", "r1", &planner.RunStep{ID: "step1"})
+	if err == nil {
+		t.Fatal("waitStep con formulario pendiente debe fallar, no completar en silencio")
+	}
+	if !strings.Contains(err.Error(), "pregunta interactiva") || !strings.Contains(err.Error(), "¿Qué rama querés usar?") || !strings.Contains(err.Error(), "feature") {
+		t.Fatalf("error sin pregunta preservada: %v", err)
 	}
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	if !fake.cancelled || !strings.Contains(fake.message, "formularios") {
+	if !fake.cancelled || !strings.Contains(fake.message, "falla para revisión humana") {
 		t.Fatalf("formulario no cancelado: cancelled=%v message=%q", fake.cancelled, fake.message)
 	}
-	if !strings.Contains(composePrompt(planner.Plan{Name: "P"}, planner.Project{Name: "D", Path: "/tmp"}, planner.RunStep{Title: "S"}, 0, 1, "", nil, nil), "question") {
-		t.Fatal("el prompt del paso debe advertir contra herramientas de preguntas interactivas")
+	prompt := composePrompt(planner.Plan{Name: "P"}, planner.Project{Name: "D", Path: "/tmp"}, planner.RunStep{Title: "S"}, 0, 1, "", nil, nil)
+	if !strings.Contains(prompt, "question") || !strings.Contains(prompt, "falla para revisión humana") {
+		t.Fatal("el prompt del paso debe advertir contra herramientas de preguntas interactivas y el fallo para revisión humana")
+	}
+	if strings.Contains(strings.ToLower(prompt), "conservadora") {
+		t.Fatal("el prompt no debe pedir continuar con una opción conservadora ante un formulario")
+	}
+}
+
+type questionAfterPromptOC struct {
+	*scriptedOC
+	mu       sync.Mutex
+	prompted bool
+	canceled bool
+	form     opencode.Form
+	message  string
+}
+
+func (f *questionAfterPromptOC) Prompt(ctx context.Context, sessionID, text string, skills []string, files []opencode.PromptFile) error {
+	f.mu.Lock()
+	f.prompted = true
+	f.mu.Unlock()
+	return f.scriptedOC.Prompt(ctx, sessionID, text, skills, files)
+}
+
+func (f *questionAfterPromptOC) Forms(context.Context, string) ([]opencode.Form, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.prompted || f.canceled {
+		return nil, nil
+	}
+	return []opencode.Form{f.form}, nil
+}
+
+func (f *questionAfterPromptOC) CancelForm(_ context.Context, _, _ string, message string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.canceled = true
+	f.message = message
+	return nil
+}
+
+func (f *questionAfterPromptOC) Wait(ctx context.Context, _ string) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestRunnerFormQuestionFailsStepInsteadOfSilentCompletion(t *testing.T) {
+	ctx, store, run := e3Fixture(t, planner.JevModeOff, "", []planner.Step{{Title: "Uno", Prompt: "uno"}})
+	oc := &questionAfterPromptOC{
+		scriptedOC: &scriptedOC{},
+		form: opencode.Form{
+			ID: "frm_run", SessionID: "ses_1", Title: "Questions",
+			Fields: []opencode.FormField{{Key: "q0", Description: "¿Sobrescribo el archivo?", Options: []opencode.FormOption{{Label: "sí"}, {Label: "no"}}}},
+		},
+	}
+	oldInterval := permissionPollInterval
+	permissionPollInterval = 10 * time.Millisecond
+	defer func() { permissionPollInterval = oldInterval }()
+	r := New(store, oc, "", time.Minute, nil)
+	r.Start(ctx, run.ID)
+	got := waitRunStatus(t, ctx, store, run.ID, planner.RunFailed)
+	if got.Steps[0].Status != planner.StepFailed {
+		t.Fatalf("paso no falló: %+v", got.Steps[0])
+	}
+	if !strings.Contains(got.Steps[0].Error, "pregunta interactiva") || !strings.Contains(got.Steps[0].Error, "¿Sobrescribo el archivo?") || !strings.Contains(got.Steps[0].Error, "no") {
+		t.Fatalf("error sin pregunta preservada: %q", got.Steps[0].Error)
+	}
+	if oc.message == "" || !strings.Contains(oc.message, "falla para revisión humana") {
+		t.Fatalf("cancelación no indica fallo/gate: %q", oc.message)
+	}
+}
+
+type persistentFormErrorOC struct {
+	*scriptedOC
+	mu    sync.Mutex
+	calls int
+}
+
+func (f *persistentFormErrorOC) Forms(context.Context, string) ([]opencode.Form, error) {
+	f.mu.Lock()
+	f.calls++
+	f.mu.Unlock()
+	return nil, fmt.Errorf("opencode GET /form: HTTP 500: forms down")
+}
+
+func (f *persistentFormErrorOC) CancelForm(context.Context, string, string, string) error {
+	return nil
+}
+
+func (f *persistentFormErrorOC) Wait(ctx context.Context, _ string) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestRunnerPersistentFormErrorBacksOffAndFails(t *testing.T) {
+	ctx, store, run := e3Fixture(t, planner.JevModeOff, "", []planner.Step{{Title: "Uno", Prompt: "uno"}})
+	oc := &persistentFormErrorOC{scriptedOC: &scriptedOC{}}
+	oldInterval, oldBase, oldMax := permissionPollInterval, runnerFormBaseBackoff, runnerFormMaxFailures
+	permissionPollInterval = 10 * time.Millisecond
+	runnerFormBaseBackoff = 5 * time.Millisecond
+	runnerFormMaxFailures = 3
+	defer func() {
+		permissionPollInterval, runnerFormBaseBackoff, runnerFormMaxFailures = oldInterval, oldBase, oldMax
+	}()
+	r := New(store, oc, "", time.Minute, nil)
+	start := time.Now()
+	r.Start(ctx, run.ID)
+	got := waitRunStatus(t, ctx, store, run.ID, planner.RunFailed)
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("tardó demasiado en fallar: %v", elapsed)
+	}
+	if !strings.Contains(got.Steps[0].Error, "formularios") {
+		t.Fatalf("error sin detalle de formularios: %q", got.Steps[0].Error)
+	}
+	oc.mu.Lock()
+	calls := oc.calls
+	oc.mu.Unlock()
+	if calls != 4 {
+		t.Fatalf("llamadas a Forms esperadas 4 (pre-prompt + 3 con backoff): %d", calls)
 	}
 }

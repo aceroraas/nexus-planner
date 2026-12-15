@@ -31,6 +31,7 @@ func (a *App) openAssistant() {
 	a.post(func(st *state) {
 		st.screen, st.loading, st.err, st.notice = screenAssistant, true, "", ""
 		st.confirmClear = false
+		st.assistantConfirmMode, st.assistantConfirmID, st.assistantConfirmPreview, st.assistantConfirmDiscard = "", "", "", 0
 	})
 	go func() {
 		ctx, cancel := apiCtx()
@@ -190,7 +191,10 @@ func (a *App) clearAssistant() {
 	if st.busy || st.assistantJob.Running() {
 		return
 	}
-	a.post(func(st *state) { st.busy, st.err, st.notice, st.confirmClear = true, "", "", false })
+	a.post(func(st *state) {
+		st.busy, st.err, st.notice, st.confirmClear = true, "", "", false
+		st.assistantConfirmMode, st.assistantConfirmID, st.assistantConfirmPreview, st.assistantConfirmDiscard = "", "", "", 0
+	})
 	go func() {
 		ctx, cancel := apiCtx()
 		defer cancel()
@@ -207,6 +211,56 @@ func (a *App) clearAssistant() {
 			st.notice = "Historial limpio. El asistente empieza de cero."
 		})
 	}()
+}
+
+func (a *App) requestAssistantAction(mode, messageID string) {
+	st := a.snapshot()
+	if st.busy || st.assistantJob.Running() {
+		return
+	}
+	idx := -1
+	for i, msg := range st.assistantMessages {
+		if msg.ID == messageID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return
+	}
+	msg := st.assistantMessages[idx]
+	preview := truncate(strings.TrimSpace(msg.Content), 180)
+	discard := len(st.assistantMessages) - idx
+	a.post(func(st *state) {
+		st.confirmClear = false
+		st.assistantConfirmMode = mode
+		st.assistantConfirmID = messageID
+		st.assistantConfirmPreview = preview
+		st.assistantConfirmDiscard = discard
+	})
+}
+
+func (a *App) cancelAssistantAction() {
+	a.post(func(st *state) {
+		st.assistantConfirmMode, st.assistantConfirmID, st.assistantConfirmPreview, st.assistantConfirmDiscard = "", "", "", 0
+	})
+}
+
+func (a *App) confirmAssistantAction() {
+	st := a.snapshot()
+	mode, id := st.assistantConfirmMode, st.assistantConfirmID
+	if mode == "" || id == "" || st.busy || st.assistantJob.Running() {
+		return
+	}
+	a.post(func(st *state) {
+		st.assistantConfirmMode, st.assistantConfirmID, st.assistantConfirmPreview, st.assistantConfirmDiscard = "", "", "", 0
+	})
+	switch mode {
+	case "resend":
+		a.resendAssistant(id)
+	case "undo":
+		a.undoAssistant(id)
+	}
 }
 
 func (a *App) resendAssistant(messageID string) {
@@ -250,6 +304,13 @@ func (a *App) undoAssistant(messageID string) {
 	if st.busy || st.assistantJob.Running() {
 		return
 	}
+	restoreContent := ""
+	for _, msg := range st.assistantMessages {
+		if msg.ID == messageID {
+			restoreContent = msg.Content
+			break
+		}
+	}
 	a.post(func(st *state) { st.busy, st.err, st.notice = true, "", "" })
 	go func() {
 		ctx, cancel := apiCtx()
@@ -271,8 +332,11 @@ func (a *App) undoAssistant(messageID string) {
 			if idx >= 0 {
 				st.assistantMessages = st.assistantMessages[:idx]
 			}
+			if restoreContent != "" && strings.TrimSpace(a.assistantDraft.Peek()) == "" {
+				a.assistantDraft.Set(restoreContent)
+			}
 			st.assistantJob = nexusapi.AssistantJob{Status: "idle"}
-			st.notice = "Último turno deshecho."
+			st.notice = "Último turno deshecho. El texto volvió al composer."
 		})
 	}()
 }
@@ -346,6 +410,32 @@ func (a *App) assistantView(st state) {
 			})
 		}
 
+		if st.assistantConfirmMode != "" {
+			ui.Column().Style(card).Children(func() {
+				verb := "reenviar este mensaje"
+				action := "Se descartan"
+				confirmLabel := "Sí, reenviar"
+				extra := " Se reenvía el texto y sus imágenes como un turno nuevo."
+				if st.assistantConfirmMode == "undo" {
+					verb = "deshacer este turno"
+					action = "Se eliminarán"
+					confirmLabel = "Sí, deshacer"
+					extra = " El texto vuelve al composer."
+				}
+				ui.Text("¿" + strings.ToUpper(verb[:1]) + verb[1:] + "?").Style(head)
+				if st.assistantConfirmPreview != "" {
+					ui.Text("«" + st.assistantConfirmPreview + "»").Style(small)
+				}
+				ui.Text(fmt.Sprintf("%s %d mensaje(s) del chat desde este turno y se rebobina el contexto de opencode.%s No se deshacen archivos del proyecto ni acciones de Nexus ya aplicadas.", action, st.assistantConfirmDiscard, extra)).Style(body)
+				ui.Row().Style(rowGap).Children(func() {
+					ui.PrimaryButton(confirmLabel).Disabled(st.busy).
+						OnClick(func() { a.confirmAssistantAction() })
+					ui.Button("Cancelar").Disabled(st.busy).
+						OnClick(func() { a.cancelAssistantAction() })
+				})
+			})
+		}
+
 		for _, perm := range st.assistantPerms {
 			perm := perm
 			ui.Column().Style(card).Children(func() {
@@ -404,11 +494,11 @@ func (a *App) assistantView(st state) {
 				if msg.ID == lastMessageID && lastUserID != "" {
 					ui.Row().Style(rowGap).Children(func() {
 						ui.Button("Reenviar").
-							Disabled(st.busy || st.assistantJob.Running()).
-							OnClick(func() { a.resendAssistant(lastUserID) })
+							Disabled(st.busy || st.assistantJob.Running() || st.assistantConfirmMode != "").
+							OnClick(func() { a.requestAssistantAction("resend", lastUserID) })
 						ui.Button("Deshacer").
-							Disabled(st.busy || st.assistantJob.Running()).
-							OnClick(func() { a.undoAssistant(lastUserID) })
+							Disabled(st.busy || st.assistantJob.Running() || st.assistantConfirmMode != "").
+							OnClick(func() { a.requestAssistantAction("undo", lastUserID) })
 					})
 				}
 			})

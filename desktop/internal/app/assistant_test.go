@@ -240,12 +240,25 @@ func TestAssistantResendAndUndo(t *testing.T) {
 	if err := tt.Click("Reenviar"); err != nil {
 		t.Fatalf("click reenviar: %v", err)
 	}
+	waitText(t, tt, "¿Reenviar este mensaje?")
+	waitText(t, tt, "Se descartan 2 mensaje(s) del chat")
+	if err := tt.Click("Sí, reenviar"); err != nil {
+		t.Fatalf("confirmar reenviar: %v", err)
+	}
 	waitText(t, tt, "Mensaje reenviado. El asistente está respondiendo…")
 	waitText(t, tt, "Plan armado en tres pasos.")
 	waitText(t, tt, "Deshacer")
 	if err := tt.Click("Deshacer"); err != nil {
 		t.Fatalf("click deshacer: %v", err)
 	}
+	waitText(t, tt, "¿Deshacer este turno?")
+	waitText(t, tt, "Se eliminarán 2 mensaje(s) del chat")
+	if err := tt.Click("Sí, deshacer"); err != nil {
+		t.Fatalf("confirmar deshacer: %v", err)
+	}
 	waitText(t, tt, "Último turno deshecho.")
 	waitText(t, tt, "Todavía no hay mensajes.")
+	waitState(t, a, "texto restaurado", func(st state) bool {
+		return strings.TrimSpace(a.assistantDraft.Peek()) == "¿qué corre hoy?"
+	})
 }

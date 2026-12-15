@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -81,6 +82,8 @@ func TestNilClientReturnsErrUnavailable(t *testing.T) {
 		"ReplyPermission": func() error { return client.ReplyPermission(ctx, "ses_1", "req_1", "once", "") },
 		"Forms":           func() error { _, err := client.Forms(ctx, "ses_1"); return err },
 		"CancelForm":      func() error { return client.CancelForm(ctx, "ses_1", "frm_1", "") },
+		"Message":         func() error { _, err := client.Message(ctx, "ses_1", "msg_1"); return err },
+		"UserMessages":    func() error { _, err := client.UserMessages(ctx, "ses_1", 10); return err },
 		"ListSecrets":     func() error { _, err := client.ListSecrets(ctx, ""); return err },
 		"SetSecret":       func() error { return client.SetSecret(ctx, "X", "v", "global", "") },
 		"DeleteSecret":    func() error { return client.DeleteSecret(ctx, "X", "global", "") },
@@ -180,5 +183,54 @@ func TestPromptMessageAndRevertEndpoints(t *testing.T) {
 	}
 	if err := client.RevertClear(ctx, "ses_1"); err != nil || !cleared {
 		t.Fatalf("clear=%v err=%v", cleared, err)
+	}
+}
+
+func TestFormQuestionTextIsDeterministicWithOptions(t *testing.T) {
+	form := Form{
+		Title: "Questions",
+		Fields: []FormField{{
+			Key: "q0", Title: "Rama", Description: "¿Qué rama querés usar?",
+			Options: []FormOption{
+				{Value: "main", Label: "main", Description: "rama principal"},
+				{Value: "feature", Label: "feature", Description: "rama nueva"},
+			},
+		}},
+	}
+	got := form.QuestionText()
+	for _, want := range []string{"¿Qué rama querés usar?", "- main: rama principal", "- feature: rama nueva"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("QuestionText() = %q, falta %q", got, want)
+		}
+	}
+	if got != form.QuestionText() {
+		t.Fatal("QuestionText() no es determinístico")
+	}
+}
+
+func TestClientMessageAndUserMessages(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message/msg_1":
+			_, _ = w.Write([]byte(`{"data":{"id":"msg_1","type":"user","text":"hola"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message":
+			if r.URL.Query().Get("type") != "user" || r.URL.Query().Get("order") != "desc" || r.URL.Query().Get("limit") != "5" {
+				http.Error(w, "query inesperada", http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":[{"id":"msg_2","type":"user","text":"dos"},{"id":"msg_1","type":"user","text":"uno"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client := NewClient(server.URL, "")
+	msg, err := client.Message(context.Background(), "ses_1", "msg_1")
+	if err != nil || msg.ID != "msg_1" || msg.Type != "user" || msg.Text != "hola" {
+		t.Fatalf("message = %+v, %v", msg, err)
+	}
+	msgs, err := client.UserMessages(context.Background(), "ses_1", 5)
+	if err != nil || len(msgs) != 2 || msgs[0].ID != "msg_2" {
+		t.Fatalf("user messages = %+v, %v", msgs, err)
 	}
 }
