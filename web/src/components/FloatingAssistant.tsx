@@ -21,6 +21,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
   const [text, setText] = useState('')
   const [posting, setPosting] = useState(false)
   const [sending, setSending] = useState(false)
+  const [mutating, setMutating] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [pollError, setPollError] = useState<string | null>(null)
@@ -28,6 +29,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const presenceId = useRef(newClientId())
   const postingRef = useRef(false)
+  const mutatingRef = useRef(false)
   const stickToBottom = useRef(true)
   const forceScroll = useRef(false)
 
@@ -43,7 +45,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
         if (cancelled) return
         const failures: string[] = []
         if (messagesResult.status === 'fulfilled') {
-          if (!postingRef.current) {
+          if (!postingRef.current && !mutatingRef.current) {
             setMessages((prev) => (messagesEqual(prev, messagesResult.value.data) ? prev : messagesResult.value.data))
           }
         } else {
@@ -118,7 +120,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
 
   const send = async () => {
     const content = text.trim()
-    if (!content || posting || sending || postingRef.current) return
+    if (!content || posting || sending || mutating || postingRef.current) return
     const pending: AssistantMessage = {
       id: `pending-${Date.now()}`,
       project_id: '',
@@ -158,6 +160,56 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
     }
   }
 
+  const resend = async (messageID: string) => {
+    if (posting || sending || mutating) return
+    const index = messages.findIndex((msg) => msg.id === messageID)
+    if (index < 0) return
+    let context: PageContext | undefined
+    if (getPageContext) {
+      try {
+        context = await getPageContext()
+      } catch {
+        context = undefined
+      }
+    }
+    mutatingRef.current = true
+    setMutating(true)
+    setError(null)
+    setPollError(null)
+    try {
+      const result = await api.globalAssistantResend(messageID, context)
+      setMessages((prev) => [...prev.slice(0, index), result.user])
+      setSending(result.job.status === 'running')
+      forceScroll.current = true
+    } catch (err) {
+      setError(friendlyError(err))
+    } finally {
+      mutatingRef.current = false
+      setMutating(false)
+    }
+  }
+
+  const undo = async (messageID: string) => {
+    if (posting || sending || mutating) return
+    const index = messages.findIndex((msg) => msg.id === messageID)
+    if (index < 0) return
+    mutatingRef.current = true
+    setMutating(true)
+    setError(null)
+    setPollError(null)
+    try {
+      await api.globalAssistantUndo(messageID)
+      setMessages((prev) => prev.slice(0, index))
+      setSending(false)
+      forceScroll.current = true
+    } catch (err) {
+      setError(friendlyError(err))
+    } finally {
+      mutatingRef.current = false
+      setMutating(false)
+    }
+  }
+
   const clear = async () => {
     if (!window.confirm('¿Limpiar todo el chat del asistente?')) return
     try {
@@ -172,8 +224,16 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
     }
   }
 
-  const busy = posting || sending
+  const busy = posting || sending || mutating
   const visibleError = error ?? pollError
+
+  const lastUser = (() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role === 'user') return messages[i]
+    }
+    return null
+  })()
+  const lastMessageID = messages.length > 0 ? messages[messages.length - 1].id : ''
 
   const body = (
     <>
@@ -217,8 +277,20 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
           </div>
         ) : (
           <div className="chat-messages">
-            {messages.map((msg) => <ChatMessage key={msg.id} message={msg} compact />)}
-            {busy && (
+            {messages.map((msg) => {
+              const latest = msg.id === lastMessageID && lastUser && !posting && !sending && !mutating
+              return (
+                <ChatMessage
+                  key={msg.id}
+                  message={msg}
+                  compact
+                  onResend={latest ? () => void resend(lastUser.id) : undefined}
+                  onUndo={latest ? () => void undo(lastUser.id) : undefined}
+                  actionsDisabled={mutating}
+                />
+              )
+            })}
+            {(posting || sending) && (
               <div className="chat-msg assistant">
                 <span className="chat-avatar"><Sparkle size={14} /></span>
                 <div className="chat-bubble typing"><span /><span /><span /></div>

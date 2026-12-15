@@ -2,8 +2,10 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -29,9 +31,60 @@ func fakeAssistantNexusd(t *testing.T) (*httptest.Server, func() string) {
 		{"id": "perm1", "sessionID": "ses1", "action": "bash", "resources": []string{"go test ./..."}, "message": "correr tests"},
 	}
 	decision := ""
+	nextUser := 10
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
+		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/assistant/global/messages/") {
+			rest := strings.TrimPrefix(r.URL.Path, "/api/assistant/global/messages/")
+			if strings.HasSuffix(rest, "/resend") {
+				id := strings.TrimSuffix(rest, "/resend")
+				idx := -1
+				content := ""
+				for i, msg := range messages {
+					if msg["id"] == id && msg["role"] == "user" {
+						idx = i
+						content, _ = msg["content"].(string)
+						break
+					}
+				}
+				if idx < 0 {
+					http.NotFound(w, r)
+					return
+				}
+				nextUser++
+				user := map[string]any{
+					"id": fmt.Sprintf("user-%d", nextUser), "role": "user", "content": content,
+					"actions": "[]", "created_at": "2026-12-13T10:02:00Z",
+				}
+				kept := append([]map[string]any{}, messages[:idx]...)
+				messages = append(kept, user)
+				jobStatus, jobPolls = "running", 0
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"user": user,
+					"job":  map[string]any{"id": "j-resend", "status": "running"},
+				})
+				return
+			}
+			if strings.HasSuffix(rest, "/undo") {
+				id := strings.TrimSuffix(rest, "/undo")
+				idx := -1
+				for i, msg := range messages {
+					if msg["id"] == id && msg["role"] == "user" {
+						idx = i
+						break
+					}
+				}
+				if idx < 0 {
+					http.NotFound(w, r)
+					return
+				}
+				messages = append([]map[string]any{}, messages[:idx]...)
+				jobStatus = "idle"
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+				return
+			}
+		}
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/health":
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "service": "nexusd"})
@@ -71,8 +124,9 @@ func fakeAssistantNexusd(t *testing.T) (*httptest.Server, func() string) {
 				jobPolls++
 				if jobPolls >= 3 {
 					jobStatus = "completed"
+					nextUser++
 					messages = append(messages, map[string]any{
-						"id": "m4", "role": "assistant", "content": "Plan armado en tres pasos.",
+						"id": fmt.Sprintf("assistant-%d", nextUser), "role": "assistant", "content": "Plan armado en tres pasos.",
 						"actions": "[]", "created_at": "2026-12-13T10:01:20Z",
 					})
 				}
@@ -166,4 +220,32 @@ func TestAssistantOfflineIsClear(t *testing.T) {
 	waitText(t, tt, "Asistente global")
 	waitText(t, tt, "No pude cargar el asistente")
 	waitText(t, tt, "Reintentar")
+}
+
+func TestAssistantResendAndUndo(t *testing.T) {
+	server, _ := fakeAssistantNexusd(t)
+	defer server.Close()
+
+	a := New(nexusapi.New(server.URL, "nexus", ""))
+	a.pollInterval = 20 * time.Millisecond
+	a.watchInterval = time.Hour
+	tt := ui.NewTester(a.View, 1280, 1800)
+
+	waitText(t, tt, "Nexus Planner")
+	if err := tt.Click("Asistente"); err != nil {
+		t.Fatalf("click asistente desde Inicio: %v", err)
+	}
+	waitText(t, tt, "Un run esperando aprobación.")
+	waitText(t, tt, "Reenviar")
+	if err := tt.Click("Reenviar"); err != nil {
+		t.Fatalf("click reenviar: %v", err)
+	}
+	waitText(t, tt, "Mensaje reenviado. El asistente está respondiendo…")
+	waitText(t, tt, "Plan armado en tres pasos.")
+	waitText(t, tt, "Deshacer")
+	if err := tt.Click("Deshacer"); err != nil {
+		t.Fatalf("click deshacer: %v", err)
+	}
+	waitText(t, tt, "Último turno deshecho.")
+	waitText(t, tt, "Todavía no hay mensajes.")
 }

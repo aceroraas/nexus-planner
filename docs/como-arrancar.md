@@ -497,6 +497,16 @@ lo pedís, pregunta y devuelve un botón **Ir a decidir** que abre la pestaña
 correcta y resalta el elemento. La confirmación y el borrado los hacés vos en la
 UI.
 
+En el último mensaje del chat aparecen **Reenviar** y **Deshacer**. **Reenviar**
+vuelve el contexto de opencode al inicio de ese turno, reenvía el texto y sus
+imágenes y descarta las respuestas posteriores del chat. **Deshacer** elimina
+ese mensaje y lo posterior del chat y usa el revert nativo de opencode
+(`/api/session/{id}/revert/stage` con `files: false` + `/revert/commit`) sin
+tocar archivos del proyecto ni acciones de Nexus ya aplicadas. Nexus guarda el
+ID del mensaje de opencode al enviar el prompt; en chats anteriores al enlace se
+empareja por el texto del prompt. Si el asistente está respondiendo, ambas
+operaciones responden `409` hasta que termine el turno.
+
 El modelo se elige en **Asistente → Modelo**. Tiene buscador y filtros:
 
 - free

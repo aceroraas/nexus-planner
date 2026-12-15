@@ -55,6 +55,9 @@ const Version = "0.4.0"
 // ErrBusy is returned when a turn is already running in the global session.
 var ErrBusy = fmt.Errorf("el asistente ya está respondiendo otra consulta")
 
+// ErrNotUserMessage is returned when resend/undo targets an assistant message.
+var ErrNotUserMessage = errors.New("el mensaje debe ser de la persona")
+
 // Notifier receives the final text of a global assistant turn. Telegram uses
 // it to warn the person when the web UI is not in the foreground.
 type Notifier interface {
@@ -1749,7 +1752,7 @@ func (s *Service) GlobalReplyWithFiles(ctx context.Context, text string, files [
 	if err != nil {
 		return user, planner.AssistantMessage{}, err
 	}
-	reply, err := s.globalTurn(ctx, text, files, nil)
+	reply, err := s.globalTurn(ctx, text, files, nil, user.ID)
 	return user, reply, err
 }
 
@@ -1787,15 +1790,178 @@ func (s *Service) StartGlobalReply(ctx context.Context, text string, files []ope
 	}
 	s.setJob(&job)
 	s.logger.Info("assistant.job.started", "job", job.ID)
-	go s.runGlobalJob(job.ID, text, files, page)
+	go s.runGlobalJob(job.ID, user.ID, text, files, page)
 	return user, job, nil
 }
 
-func (s *Service) runGlobalJob(id, text string, files []opencode.PromptFile, page *PageContext) {
+// ResendGlobalMessage rewinds the global chat to before a user message (both
+// Nexus history and opencode's native session context) and sends that message
+// again as a fresh background turn. Later messages from that point are dropped.
+func (s *Service) ResendGlobalMessage(ctx context.Context, messageID string, page *PageContext) (planner.AssistantMessage, GlobalJob, error) {
+	page = normalizePageContext(page)
+	messageID = strings.TrimSpace(messageID)
+	if s.client == nil {
+		return planner.AssistantMessage{}, GlobalJob{}, opencode.ErrUnavailable
+	}
+	if err := s.beginTurn(); err != nil {
+		return planner.AssistantMessage{}, GlobalJob{}, err
+	}
+	started := false
+	defer func() {
+		if !started {
+			s.endTurn()
+		}
+	}()
+	target, err := s.globalUserTarget(ctx, messageID)
+	if err != nil {
+		return planner.AssistantMessage{}, GlobalJob{}, err
+	}
+	text := strings.TrimSpace(target.Content)
+	if text == "" {
+		return planner.AssistantMessage{}, GlobalJob{}, fmt.Errorf("mensaje vacío")
+	}
+	files, err := s.promptFilesFromMessage(ctx, target)
+	if err != nil {
+		return planner.AssistantMessage{}, GlobalJob{}, err
+	}
+	rewindCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	err = s.rewindGlobalSession(rewindCtx, target)
+	cancel()
+	if err != nil {
+		return planner.AssistantMessage{}, GlobalJob{}, err
+	}
+	if _, err := s.store.DeleteGlobalAssistantMessagesFrom(ctx, target.ID); err != nil {
+		return planner.AssistantMessage{}, GlobalJob{}, err
+	}
+	user, err := s.store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "user", Content: text})
+	if err != nil {
+		return planner.AssistantMessage{}, GlobalJob{}, err
+	}
+	user.Attachments, err = s.savePromptAttachments(ctx, user.ID, files)
+	if err != nil {
+		_, _ = s.store.DeleteGlobalAssistantMessagesFrom(ctx, user.ID)
+		return planner.AssistantMessage{}, GlobalJob{}, err
+	}
+	now := time.Now()
+	job := GlobalJob{
+		ID:        fmt.Sprintf("job-%d", now.UnixNano()),
+		Status:    "running",
+		StartedAt: &now,
+	}
+	s.setJob(&job)
+	s.logger.Info("assistant.job.started", "job", job.ID)
+	started = true
+	go s.runGlobalJob(job.ID, user.ID, text, files, page)
+	return user, job, nil
+}
+
+// UndoGlobalMessagesFrom removes a user message and everything after it from
+// the Nexus chat and rewinds opencode to before that turn. It never touches
+// workspace files or Nexus actions already applied.
+func (s *Service) UndoGlobalMessagesFrom(ctx context.Context, messageID string) error {
+	messageID = strings.TrimSpace(messageID)
+	if err := s.beginTurn(); err != nil {
+		return err
+	}
+	defer s.endTurn()
+	target, err := s.globalUserTarget(ctx, messageID)
+	if err != nil {
+		return err
+	}
+	rewindCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	err = s.rewindGlobalSession(rewindCtx, target)
+	cancel()
+	if err != nil {
+		return err
+	}
+	if _, err := s.store.DeleteGlobalAssistantMessagesFrom(ctx, target.ID); err != nil {
+		return err
+	}
+	s.ResetGlobalJob()
+	return nil
+}
+
+func (s *Service) globalUserTarget(ctx context.Context, messageID string) (planner.AssistantMessage, error) {
+	msgs, err := s.store.ListGlobalAssistantMessages(ctx, 200)
+	if err != nil {
+		return planner.AssistantMessage{}, err
+	}
+	for _, msg := range msgs {
+		if msg.ID != messageID {
+			continue
+		}
+		if msg.Role != "user" {
+			return planner.AssistantMessage{}, ErrNotUserMessage
+		}
+		return msg, nil
+	}
+	return planner.AssistantMessage{}, planner.ErrNotFound
+}
+
+// rewindGlobalSession stages and commits opencode's native revert at the
+// opencode user message corresponding to target. The mapping prefers the ID
+// saved from Prompt; legacy rows fall back to the prompt suffix.
+func (s *Service) rewindGlobalSession(ctx context.Context, target planner.AssistantMessage) error {
+	if s.client == nil {
+		return nil
+	}
+	sessionID, err := s.store.GlobalAssistantSession(ctx)
+	if err != nil {
+		return err
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return nil
+	}
+	items, err := s.client.Messages(ctx, sessionID)
+	if err != nil {
+		// A session deleted outside Nexus has nothing to rewind; any other
+		// opencode error must surface so the chat is not half edited.
+		if _, sessionErr := s.client.Session(ctx, sessionID); sessionErr != nil {
+			return nil
+		}
+		return err
+	}
+	boundary := s.findOpencodeBoundary(items, target)
+	if boundary == "" {
+		return nil
+	}
+	if err := s.client.RevertStage(ctx, sessionID, boundary, false); err != nil {
+		return err
+	}
+	if err := s.client.RevertCommit(ctx, sessionID); err != nil {
+		clearCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = s.client.RevertClear(clearCtx, sessionID)
+		cancel()
+		return err
+	}
+	return nil
+}
+
+func (s *Service) findOpencodeBoundary(items []opencode.Message, target planner.AssistantMessage) string {
+	if id := strings.TrimSpace(target.OpencodeMessageID); id != "" {
+		for _, msg := range items {
+			if msg.ID == id && msg.Type == "user" {
+				return msg.ID
+			}
+		}
+		return ""
+	}
+	suffix := "\nMensaje de la persona:\n" + strings.TrimSpace(target.Content)
+	for i := len(items) - 1; i >= 0; i-- {
+		msg := items[i]
+		if msg.Type == "user" && strings.HasSuffix(msg.Text, suffix) {
+			return msg.ID
+		}
+	}
+	return ""
+}
+
+func (s *Service) runGlobalJob(id, userID, text string, files []opencode.PromptFile, page *PageContext) {
 	defer s.endTurn()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	reply, err := s.globalTurn(ctx, text, files, page)
+	reply, err := s.globalTurn(ctx, text, files, page, userID)
 	if err != nil {
 		errText := "No pude responder: " + err.Error()
 		s.finishJob(id, "failed", errText)
@@ -1877,7 +2043,7 @@ func (s *Service) ReplyGlobalPermission(ctx context.Context, requestID, decision
 	return fmt.Errorf("permiso no encontrado para el asistente global")
 }
 
-func (s *Service) globalTurn(ctx context.Context, text string, files []opencode.PromptFile, page *PageContext) (planner.AssistantMessage, error) {
+func (s *Service) globalTurn(ctx context.Context, text string, files []opencode.PromptFile, page *PageContext, userID string) (planner.AssistantMessage, error) {
 	sessionID, err := s.ensureGlobalSession(ctx)
 	if err != nil {
 		return planner.AssistantMessage{}, err
@@ -1892,8 +2058,14 @@ func (s *Service) globalTurn(ctx context.Context, text string, files []opencode.
 	callCtx, cancel := context.WithTimeout(ctx, 6*time.Minute)
 	defer cancel()
 	s.cancelPendingForms(callCtx, sessionID)
-	if err := s.client.Prompt(callCtx, sessionID, prompt, nil, files); err != nil {
+	opencodeMessageID, err := s.client.PromptMessage(callCtx, sessionID, prompt, nil, files)
+	if err != nil {
 		return planner.AssistantMessage{}, err
+	}
+	if userID != "" && opencodeMessageID != "" {
+		if linkErr := s.store.SetGlobalAssistantOpencodeMessageID(ctx, userID, opencodeMessageID); linkErr != nil {
+			s.logger.Warn("assistant.message_link", "message", userID, "opencode_message", opencodeMessageID, "err", linkErr)
+		}
 	}
 	_, root, mode := s.turnPermissionContext()
 	if s.jev != nil && s.jev.Configured(callCtx) && (mode == planner.JevModeShadow || mode == planner.JevModeOn) {

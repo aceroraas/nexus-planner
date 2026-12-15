@@ -21,6 +21,7 @@ export function AssistantPage({ projects, onNewProject }: { projects: Project[];
   const [retryNonce, setRetryNonce] = useState(0)
   const [posting, setPosting] = useState(false)
   const [sending, setSending] = useState(false)
+  const [mutating, setMutating] = useState(false)
   const [clearing, setClearing] = useState(false)
   // Load errors describe the chat fetch; action errors belong to a mutation and
   // must survive the 2s polling, otherwise a failed send vanishes silently.
@@ -37,6 +38,7 @@ export function AssistantPage({ projects, onNewProject }: { projects: Project[];
   const chatRef = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const postingRef = useRef(false)
+  const mutatingRef = useRef(false)
   const stickToBottom = useRef(true)
   const forceScroll = useRef(false)
 
@@ -63,7 +65,7 @@ export function AssistantPage({ projects, onNewProject }: { projects: Project[];
         if (cancelled) return
         const failures: string[] = []
         if (messagesResult.status === 'fulfilled') {
-          if (!postingRef.current) {
+          if (!postingRef.current && !mutatingRef.current) {
             setMessages((prev) => (messagesEqual(prev, messagesResult.value.data) ? prev : messagesResult.value.data))
           }
         } else {
@@ -183,7 +185,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
 
   const send = async (value?: string) => {
     const content = (value ?? text).trim()
-    if (!content || sending || posting || postingRef.current) return
+    if (!content || sending || posting || mutating || postingRef.current) return
     if (files.length > 0 && selectedModel && !selectedModel.input.includes('image')) {
       setActionError('El modelo elegido no acepta imágenes. Elegí uno con capacidad de imagen.')
       return
@@ -224,6 +226,52 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
     }
   }
 
+  const resend = async (messageID: string) => {
+    if (sending || posting || mutating) return
+    const index = messages.findIndex((msg) => msg.id === messageID)
+    if (index < 0) return
+    let context
+    try {
+      context = await resolvePageContext('/assistant')
+    } catch {
+      context = undefined
+    }
+    mutatingRef.current = true
+    setMutating(true)
+    setActionError(null)
+    try {
+      const result = await api.globalAssistantResend(messageID, context)
+      setMessages((prev) => [...prev.slice(0, index), result.user])
+      setSending(result.job.status === 'running')
+      forceScroll.current = true
+    } catch (err) {
+      setActionError(friendlyError(err))
+    } finally {
+      mutatingRef.current = false
+      setMutating(false)
+    }
+  }
+
+  const undo = async (messageID: string) => {
+    if (sending || posting || mutating) return
+    const index = messages.findIndex((msg) => msg.id === messageID)
+    if (index < 0) return
+    mutatingRef.current = true
+    setMutating(true)
+    setActionError(null)
+    try {
+      await api.globalAssistantUndo(messageID)
+      setMessages((prev) => prev.slice(0, index))
+      setSending(false)
+      forceScroll.current = true
+    } catch (err) {
+      setActionError(friendlyError(err))
+    } finally {
+      mutatingRef.current = false
+      setMutating(false)
+    }
+  }
+
   const openFloating = async () => {
     setActionError(null)
     if (window.documentPictureInPicture) {
@@ -259,6 +307,14 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
     setRetryNonce((n) => n + 1)
   }
 
+  const lastUser = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role === 'user') return messages[i]
+    }
+    return null
+  }, [messages])
+  const lastMessageID = messages.length > 0 ? messages[messages.length - 1].id : ''
+
   return (
     <div className="page assistant-page">
       <header className="page-head">
@@ -273,7 +329,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
             <CornersOut size={15} /> Flotante
           </button>
           {messages.length > 0 && (
-            <button className="btn btn-ghost" onClick={() => void clear()} disabled={clearing || sending || posting}>
+            <button className="btn btn-ghost" onClick={() => void clear()} disabled={clearing || sending || posting || mutating}>
               <Trash size={15} /> {clearing ? 'Limpiando…' : 'Limpiar chat'}
             </button>
           )}
@@ -361,7 +417,18 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
             </div>
           ) : (
             <div className="chat-messages">
-              {messages.map((msg) => <ChatMessage key={msg.id} message={msg} />)}
+              {messages.map((msg) => {
+                const latest = msg.id === lastMessageID && lastUser && !sending && !posting
+                return (
+                  <ChatMessage
+                    key={msg.id}
+                    message={msg}
+                    onResend={latest ? () => void resend(lastUser.id) : undefined}
+                    onUndo={latest ? () => void undo(lastUser.id) : undefined}
+                    actionsDisabled={mutating}
+                  />
+                )
+              })}
               {(posting || sending) && (
                 <div className="chat-msg assistant">
                   <span className="chat-avatar"><Sparkle size={14} /></span>
@@ -406,7 +473,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
               }
             }}
           />
-          <button className="btn btn-accent" disabled={posting || sending || !text.trim()} onClick={() => void send()}>
+          <button className="btn btn-accent" disabled={posting || sending || mutating || !text.trim()} onClick={() => void send()}>
             <PaperPlaneTilt size={16} weight="fill" /> Enviar
           </button>
         </div>

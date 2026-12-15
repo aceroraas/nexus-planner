@@ -250,7 +250,8 @@ CREATE TABLE IF NOT EXISTS global_assistant_messages (
   role TEXT NOT NULL,
   content TEXT NOT NULL,
   actions TEXT NOT NULL DEFAULT '[]',
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  opencode_message_id TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_global_assistant_messages ON global_assistant_messages(created_at);
 CREATE TABLE IF NOT EXISTS app_settings (
@@ -314,6 +315,7 @@ CREATE TABLE IF NOT EXISTS secrets (
 		{"run_steps", "jev_routing", "TEXT NOT NULL DEFAULT ''"},
 		{"run_steps", "jev_permissions", "TEXT NOT NULL DEFAULT '[]'"},
 		{"runs", "jev_analysis", "TEXT NOT NULL DEFAULT ''"},
+		{"global_assistant_messages", "opencode_message_id", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := s.ensureColumn(ctx, col.table, col.name, col.def); err != nil {
 			return err
@@ -1206,13 +1208,14 @@ func (s *Store) FailInterruptedRuns(ctx context.Context) (int64, error) {
 // ---- assistant ----
 
 type AssistantMessage struct {
-	ID          string       `json:"id"`
-	ProjectID   string       `json:"project_id"`
-	Role        string       `json:"role"`
-	Content     string       `json:"content"`
-	Actions     string       `json:"actions"`
-	Attachments []Attachment `json:"attachments,omitempty"`
-	CreatedAt   time.Time    `json:"created_at"`
+	ID                string       `json:"id"`
+	ProjectID         string       `json:"project_id"`
+	Role              string       `json:"role"`
+	Content           string       `json:"content"`
+	Actions           string       `json:"actions"`
+	Attachments       []Attachment `json:"attachments,omitempty"`
+	CreatedAt         time.Time    `json:"created_at"`
+	OpencodeMessageID string       `json:"-"`
 }
 
 func (s *Store) AssistantSession(ctx context.Context, projectID string) (string, error) {
@@ -1864,6 +1867,64 @@ func (s *Store) AddGlobalAssistantMessage(ctx context.Context, msg AssistantMess
 	return msg, err
 }
 
+// SetGlobalAssistantOpencodeMessageID links a Nexus chat turn to the
+// opencode message created by Prompt, so resend/undo can revert the exact
+// opencode boundary instead of guessing by position.
+func (s *Store) SetGlobalAssistantOpencodeMessageID(ctx context.Context, messageID, opencodeMessageID string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE global_assistant_messages SET opencode_message_id=? WHERE id=?`,
+		strings.TrimSpace(opencodeMessageID), messageID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// DeleteGlobalAssistantMessagesFrom removes the target message and every
+// later message in insertion order, including their attachments.
+func (s *Store) DeleteGlobalAssistantMessagesFrom(ctx context.Context, messageID string) ([]AssistantMessage, error) {
+	var startRowID int64
+	err := s.db.QueryRowContext(ctx, `SELECT rowid FROM global_assistant_messages WHERE id=?`, messageID).Scan(&startRowID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id,role,content,actions,created_at,opencode_message_id
+		FROM global_assistant_messages WHERE rowid >= ? ORDER BY rowid`, startRowID)
+	if err != nil {
+		return nil, err
+	}
+	var deleted []AssistantMessage
+	var ids []string
+	for rows.Next() {
+		var m AssistantMessage
+		var created string
+		if err := rows.Scan(&m.ID, &m.Role, &m.Content, &m.Actions, &created, &m.OpencodeMessageID); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		m.CreatedAt = parseStamp(created)
+		deleted = append(deleted, m)
+		ids = append(ids, m.ID)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM global_assistant_messages WHERE rowid >= ?`, startRowID); err != nil {
+		return nil, err
+	}
+	if err := s.DeleteMessageAttachments(ctx, ids); err != nil {
+		return deleted, err
+	}
+	return deleted, nil
+}
+
 func (s *Store) ClearGlobalAssistantMessages(ctx context.Context) error {
 	rows, err := s.db.QueryContext(ctx, `SELECT id FROM global_assistant_messages`)
 	if err == nil {
@@ -1885,7 +1946,7 @@ func (s *Store) ListGlobalAssistantMessages(ctx context.Context, limit int) ([]A
 	if limit <= 0 || limit > 200 {
 		limit = 80
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,role,content,actions,created_at FROM global_assistant_messages ORDER BY created_at DESC LIMIT ?`, limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,role,content,actions,created_at,opencode_message_id FROM global_assistant_messages ORDER BY created_at DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1894,7 +1955,7 @@ func (s *Store) ListGlobalAssistantMessages(ctx context.Context, limit int) ([]A
 	for rows.Next() {
 		var m AssistantMessage
 		var created string
-		if err := rows.Scan(&m.ID, &m.Role, &m.Content, &m.Actions, &created); err != nil {
+		if err := rows.Scan(&m.ID, &m.Role, &m.Content, &m.Actions, &created, &m.OpencodeMessageID); err != nil {
 			return nil, err
 		}
 		m.CreatedAt = parseStamp(created)

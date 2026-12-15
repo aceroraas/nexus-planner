@@ -134,6 +134,8 @@ func New(d Deps) *Server {
 	mux.HandleFunc("DELETE /api/channels/{id}", s.deleteChannel)
 	mux.HandleFunc("GET /api/assistant/global/messages", s.globalAssistantMessages)
 	mux.HandleFunc("POST /api/assistant/global/messages", s.globalAssistantSend)
+	mux.HandleFunc("POST /api/assistant/global/messages/{id}/resend", s.resendGlobalAssistantMessage)
+	mux.HandleFunc("POST /api/assistant/global/messages/{id}/undo", s.undoGlobalAssistantMessage)
 	mux.HandleFunc("GET /api/assistant/global/job", s.globalAssistantJob)
 	mux.HandleFunc("GET /api/assistant/global/permissions", s.globalAssistantPermissions)
 	mux.HandleFunc("POST /api/assistant/global/permissions/{requestID}", s.replyGlobalAssistantPermission)
@@ -2317,6 +2319,54 @@ func (s *Server) globalAssistantSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"user": user, "job": job})
+}
+
+func (s *Server) resendGlobalAssistantMessage(w http.ResponseWriter, r *http.Request) {
+	if s.assistant == nil {
+		writeError(w, http.StatusServiceUnavailable, "asistente no disponible", "")
+		return
+	}
+	var in struct {
+		Context *assistant.PageContext `json:"context"`
+	}
+	if r.ContentLength != 0 && !decode(w, r, &in) {
+		return
+	}
+	user, job, err := s.assistant.ResendGlobalMessage(r.Context(), r.PathValue("id"), in.Context)
+	if err != nil {
+		if errors.Is(err, assistant.ErrBusy) {
+			writeError(w, http.StatusConflict, "asistente ocupado", err.Error())
+			return
+		}
+		if errors.Is(err, assistant.ErrNotUserMessage) || errors.Is(err, planner.ErrNotFound) {
+			writeError(w, http.StatusBadRequest, "mensaje inválido", err.Error())
+			return
+		}
+		s.fail(w, assistantFailure(err))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"user": user, "job": job})
+}
+
+func (s *Server) undoGlobalAssistantMessage(w http.ResponseWriter, r *http.Request) {
+	if s.assistant == nil {
+		writeError(w, http.StatusServiceUnavailable, "asistente no disponible", "")
+		return
+	}
+	err := s.assistant.UndoGlobalMessagesFrom(r.Context(), r.PathValue("id"))
+	if err != nil {
+		if errors.Is(err, assistant.ErrBusy) {
+			writeError(w, http.StatusConflict, "asistente ocupado", err.Error())
+			return
+		}
+		if errors.Is(err, assistant.ErrNotUserMessage) || errors.Is(err, planner.ErrNotFound) {
+			writeError(w, http.StatusBadRequest, "mensaje inválido", err.Error())
+			return
+		}
+		s.fail(w, assistantFailure(err))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) assistantSettings(w http.ResponseWriter, r *http.Request) {

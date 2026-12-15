@@ -611,6 +611,12 @@ code { font-family: var(--mono); font-size: 0.86em; }
 .chat-bubble.typing span:nth-child(3) { animation-delay: 0.3s; }
 @keyframes typing { 0%, 60%, 100% { opacity: 0.25; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-2px); } }
 .chat-actions { display: flex; flex-direction: column; gap: 5px; }
+.chat-msg-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.chat-msg.assistant .chat-msg-actions { justify-content: flex-start; }
+.chat-msg-action { border: 1px solid var(--line-soft); background: transparent; color: var(--muted); border-radius: 7px; padding: 3px 8px; font-size: 11px; cursor: pointer; }
+.chat-msg-action:hover:not(:disabled) { color: var(--text); border-color: var(--line); }
+.chat-msg-action:disabled { opacity: 0.5; cursor: default; }
+
 .action-card { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 9px; padding: 7px 9px; background: var(--bg-soft); font-size: 11px; }
 .action-card.bad { border-color: rgba(255, 110, 110, 0.25); }
 .action-type { font-family: var(--mono); font-size: 9px; text-transform: uppercase; color: var(--accent-2); }

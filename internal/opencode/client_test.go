@@ -68,6 +68,10 @@ func TestNilClientReturnsErrUnavailable(t *testing.T) {
 			return err
 		},
 		"Prompt":          func() error { return client.Prompt(ctx, "ses_1", "hola", nil, nil) },
+		"PromptMessage":   func() error { _, err := client.PromptMessage(ctx, "ses_1", "hola", nil, nil); return err },
+		"RevertStage":     func() error { return client.RevertStage(ctx, "ses_1", "msg_1", false) },
+		"RevertCommit":    func() error { return client.RevertCommit(ctx, "ses_1") },
+		"RevertClear":     func() error { return client.RevertClear(ctx, "ses_1") },
 		"Wait":            func() error { return client.Wait(ctx, "ses_1") },
 		"Session":         func() error { _, err := client.Session(ctx, "ses_1"); return err },
 		"Messages":        func() error { _, err := client.Messages(ctx, "ses_1"); return err },
@@ -121,5 +125,60 @@ func TestFormsListAndCancel(t *testing.T) {
 	}
 	if gotMethod != http.MethodDelete || gotPath != "/api/session/ses_1/form/frm_1" || gotMessage != "no hay UI & texto plano" {
 		t.Fatalf("cancel request = %s %s msg=%q", gotMethod, gotPath, gotMessage)
+	}
+}
+
+func TestPromptMessageAndRevertEndpoints(t *testing.T) {
+	var promptText string
+	var stageMessage string
+	var stageFiles *bool
+	committed, cleared := false, false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/prompt":
+			var body struct {
+				Text string `json:"text"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			promptText = body.Text
+			_, _ = w.Write([]byte(`{"data":{"id":"msg_new"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/revert/stage":
+			var body struct {
+				MessageID string `json:"messageID"`
+				Files     bool   `json:"files"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			stageMessage = body.MessageID
+			f := body.Files
+			stageFiles = &f
+			_, _ = w.Write([]byte(`{"data":{"messageID":"msg_1","files":[]}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/revert/commit":
+			committed = true
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/session/ses_1/revert":
+			cleared = true
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client := NewClient(server.URL, "")
+	ctx := context.Background()
+	id, err := client.PromptMessage(ctx, "ses_1", "hola", nil, nil)
+	if err != nil || id != "msg_new" || promptText != "hola" {
+		t.Fatalf("prompt id=%q text=%q err=%v", id, promptText, err)
+	}
+	if err := client.RevertStage(ctx, "ses_1", "msg_1", false); err != nil {
+		t.Fatalf("stage: %v", err)
+	}
+	if stageMessage != "msg_1" || stageFiles == nil || *stageFiles {
+		t.Fatalf("stage body message=%q files=%v", stageMessage, stageFiles)
+	}
+	if err := client.RevertCommit(ctx, "ses_1"); err != nil || !committed {
+		t.Fatalf("commit=%v err=%v", committed, err)
+	}
+	if err := client.RevertClear(ctx, "ses_1"); err != nil || !cleared {
+		t.Fatalf("clear=%v err=%v", cleared, err)
 	}
 }

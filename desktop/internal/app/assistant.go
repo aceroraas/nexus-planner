@@ -209,6 +209,74 @@ func (a *App) clearAssistant() {
 	}()
 }
 
+func (a *App) resendAssistant(messageID string) {
+	st := a.snapshot()
+	if st.busy || st.assistantJob.Running() {
+		return
+	}
+	a.post(func(st *state) { st.busy, st.err, st.notice = true, "", "" })
+	go func() {
+		ctx, cancel := apiCtx()
+		defer cancel()
+		user, job, err := a.client.ResendGlobalAssistant(ctx, messageID)
+		a.post(func(st *state) {
+			st.busy = false
+			if err != nil {
+				st.err = "No pude reenviar el mensaje: " + err.Error()
+				return
+			}
+			idx := -1
+			for i, msg := range st.assistantMessages {
+				if msg.ID == messageID {
+					idx = i
+					break
+				}
+			}
+			if idx >= 0 {
+				kept := append([]nexusapi.AssistantMessage{}, st.assistantMessages[:idx]...)
+				st.assistantMessages = append(kept, user)
+			} else {
+				st.assistantMessages = append(st.assistantMessages, user)
+			}
+			st.assistantJob = job
+			st.connected = true
+			st.notice = "Mensaje reenviado. El asistente está respondiendo…"
+		})
+	}()
+}
+
+func (a *App) undoAssistant(messageID string) {
+	st := a.snapshot()
+	if st.busy || st.assistantJob.Running() {
+		return
+	}
+	a.post(func(st *state) { st.busy, st.err, st.notice = true, "", "" })
+	go func() {
+		ctx, cancel := apiCtx()
+		defer cancel()
+		err := a.client.UndoGlobalAssistant(ctx, messageID)
+		a.post(func(st *state) {
+			st.busy = false
+			if err != nil {
+				st.err = "No pude deshacer el último turno: " + err.Error()
+				return
+			}
+			idx := -1
+			for i, msg := range st.assistantMessages {
+				if msg.ID == messageID {
+					idx = i
+					break
+				}
+			}
+			if idx >= 0 {
+				st.assistantMessages = st.assistantMessages[:idx]
+			}
+			st.assistantJob = nexusapi.AssistantJob{Status: "idle"}
+			st.notice = "Último turno deshecho."
+		})
+	}()
+}
+
 func (a *App) attachAssistantImages() {
 	paths, err := a.pickImages()
 	if err != nil {
@@ -297,6 +365,17 @@ func (a *App) assistantView(st state) {
 		if len(st.assistantMessages) == 0 {
 			ui.Text("Todavía no hay mensajes. Pedile que arme un plan, revise un proyecto o explique un error.").Style(body)
 		}
+		lastUserID := ""
+		for i := len(st.assistantMessages) - 1; i >= 0; i-- {
+			if st.assistantMessages[i].Role == "user" {
+				lastUserID = st.assistantMessages[i].ID
+				break
+			}
+		}
+		lastMessageID := ""
+		if len(st.assistantMessages) > 0 {
+			lastMessageID = st.assistantMessages[len(st.assistantMessages)-1].ID
+		}
 		for _, msg := range st.assistantMessages {
 			msg := msg
 			ui.Column().Style(card).Children(func() {
@@ -321,6 +400,16 @@ func (a *App) assistantView(st state) {
 						}
 						ui.Text(fmt.Sprintf("%s %s", mark, truncate(act.Detail, 300))).Style(small)
 					}
+				}
+				if msg.ID == lastMessageID && lastUserID != "" {
+					ui.Row().Style(rowGap).Children(func() {
+						ui.Button("Reenviar").
+							Disabled(st.busy || st.assistantJob.Running()).
+							OnClick(func() { a.resendAssistant(lastUserID) })
+						ui.Button("Deshacer").
+							Disabled(st.busy || st.assistantJob.Running()).
+							OnClick(func() { a.undoAssistant(lastUserID) })
+					})
 				}
 			})
 		}

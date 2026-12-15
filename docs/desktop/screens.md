@@ -324,6 +324,7 @@ prioridad (P2).
 - Modelo y esfuerzo.
 - Filtros free/audio/imagen.
 - Limpiar chat.
+- Reenviar y Deshacer el último turno del chat (revert nativo de opencode).
 - Botón Flotante.
 - Tour inicial.
 - Avisos en segundo plano y Telegram.

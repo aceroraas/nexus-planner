@@ -601,7 +601,9 @@ type PromptFile struct {
 	Name string `json:"name,omitempty"`
 }
 
-func (c *Client) Prompt(ctx context.Context, sessionID, text string, skills []string, files []PromptFile) error {
+// PromptMessage posts a prompt and returns the opencode message ID the
+// server created for it (empty when an older server does not return one).
+func (c *Client) PromptMessage(ctx context.Context, sessionID, text string, skills []string, files []PromptFile) (string, error) {
 	body := map[string]any{"text": text}
 	if len(files) > 0 {
 		body["files"] = files
@@ -617,7 +619,18 @@ func (c *Client) Prompt(ctx context.Context, sessionID, text string, skills []st
 			body["skills"] = refs
 		}
 	}
-	return c.do(ctx, http.MethodPost, "/api/session/"+sessionID+"/prompt", body, nil)
+	var resp struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	err := c.do(ctx, http.MethodPost, "/api/session/"+sessionID+"/prompt", body, &resp)
+	return resp.Data.ID, err
+}
+
+func (c *Client) Prompt(ctx context.Context, sessionID, text string, skills []string, files []PromptFile) error {
+	_, err := c.PromptMessage(ctx, sessionID, text, skills, files)
+	return err
 }
 
 func (c *Client) Wait(ctx context.Context, sessionID string) error {
@@ -671,6 +684,21 @@ func (c *Client) Interrupt(ctx context.Context, sessionID string) error {
 
 func (c *Client) DeleteSession(ctx context.Context, sessionID string) error {
 	return c.do(ctx, http.MethodDelete, "/api/session/"+sessionID, nil, nil)
+}
+
+// RevertStage marks a reversible session boundary at messageID (inclusive).
+// files=false leaves workspace files untouched; only the conversation is undone.
+func (c *Client) RevertStage(ctx context.Context, sessionID, messageID string, files bool) error {
+	body := map[string]any{"messageID": messageID, "files": files}
+	return c.do(ctx, http.MethodPost, "/api/session/"+sessionID+"/revert/stage", body, nil)
+}
+
+func (c *Client) RevertCommit(ctx context.Context, sessionID string) error {
+	return c.do(ctx, http.MethodPost, "/api/session/"+sessionID+"/revert/commit", nil, nil)
+}
+
+func (c *Client) RevertClear(ctx context.Context, sessionID string) error {
+	return c.do(ctx, http.MethodDelete, "/api/session/"+sessionID+"/revert", nil, nil)
 }
 
 type Message struct {

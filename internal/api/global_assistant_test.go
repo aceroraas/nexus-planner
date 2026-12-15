@@ -1,10 +1,16 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"nexus/internal/assistant"
+	"nexus/internal/opencode"
+	"nexus/internal/planner"
 )
 
 func decodeGlobalSend(t *testing.T, body string) (globalAssistantSendInput, bool, *httptest.ResponseRecorder) {
@@ -86,5 +92,70 @@ func TestGlobalAssistantSendInputRejectsUnknownContextField(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "invalid JSON body") {
 		t.Fatalf("respuesta = %s", rec.Body.String())
+	}
+}
+
+func TestGlobalAssistantUndoAndResendRoutes(t *testing.T) {
+	ctx := t.Context()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.SetGlobalAssistantSession(ctx, "ses1"); err != nil {
+		t.Fatal(err)
+	}
+	user, err := store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "user", Content: "hola"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetGlobalAssistantOpencodeMessageID(ctx, user.ID, "msg_u1"); err != nil {
+		t.Fatal(err)
+	}
+	assistantMsg, err := store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "assistant", Content: "chau"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	staged := ""
+	ocServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses1/message":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []opencode.Message{
+				{ID: "msg_u1", Type: "user", Text: "prompt\nMensaje de la persona:\nhola"},
+				{ID: "msg_a1", Type: "assistant", Content: []opencode.Part{{Type: "text", Text: "chau"}}},
+			}})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses1/revert/stage":
+			var body struct {
+				MessageID string `json:"messageID"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			staged = body.MessageID
+			_, _ = w.Write([]byte(`{"data":{"messageID":"msg_u1","files":[]}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses1/revert/commit":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ocServer.Close()
+	svc := assistant.New(store, opencode.NewClient(ocServer.URL, ""), nil, nil)
+	srv := New(Deps{Store: store, Assistant: svc})
+
+	rec := doJevRequest(srv, http.MethodPost, "/api/assistant/global/messages/"+user.ID+"/undo", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Fatalf("undo = %d %s", rec.Code, rec.Body.String())
+	}
+	if staged != "msg_u1" {
+		t.Fatalf("stage = %q", staged)
+	}
+	msgs, _ := store.ListGlobalAssistantMessages(ctx, 10)
+	if len(msgs) != 0 {
+		t.Fatalf("mensajes tras undo = %+v", msgs)
+	}
+
+	// Resend on an assistant target is a client error, not a 500.
+	rec = doJevRequest(srv, http.MethodPost, "/api/assistant/global/messages/"+assistantMsg.ID+"/resend", "")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("resend asistente = %d %s", rec.Code, rec.Body.String())
 	}
 }

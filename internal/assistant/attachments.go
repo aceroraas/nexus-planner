@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"os"
 	"strings"
 
 	"nexus/internal/opencode"
@@ -57,4 +59,23 @@ func decodeDataURL(uri string) (string, []byte, error) {
 		return "", nil, errors.New("base64 inválido en el adjunto")
 	}
 	return mime, data, nil
+}
+
+// promptFilesFromMessage rebuilds prompt attachments from the stored files so
+// a resend can attach the same images without keeping the old message row.
+func (s *Service) promptFilesFromMessage(_ context.Context, msg planner.AssistantMessage) ([]opencode.PromptFile, error) {
+	files := make([]opencode.PromptFile, 0, len(msg.Attachments))
+	for _, att := range msg.Attachments {
+		data, err := os.ReadFile(s.store.AttachmentPath(att.ID))
+		if err != nil {
+			return nil, fmt.Errorf("no se pudo recuperar la imagen %q: %w", att.Name, err)
+		}
+		mime := strings.TrimSpace(att.MIME)
+		if mime == "" {
+			mime = "application/octet-stream"
+		}
+		uri := "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)
+		files = append(files, opencode.PromptFile{URI: uri, Name: att.Name})
+	}
+	return files, nil
 }
