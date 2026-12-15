@@ -40,6 +40,7 @@ export function AssistantPage({ projects, onNewProject }: { projects: Project[];
   const postingRef = useRef(false)
   const mutatingRef = useRef(false)
   const clearingRef = useRef(false)
+  const pollEpochRef = useRef(0)
   const stickToBottom = useRef(true)
   const forceScroll = useRef(false)
 
@@ -57,6 +58,7 @@ export function AssistantPage({ projects, onNewProject }: { projects: Project[];
     let cancelled = false
     let first = true
     const tick = async () => {
+      const epoch = pollEpochRef.current
       try {
         // One endpoint failing must not hide the messages from the other.
         const [messagesResult, jobResult] = await Promise.allSettled([
@@ -66,7 +68,7 @@ export function AssistantPage({ projects, onNewProject }: { projects: Project[];
         if (cancelled) return
         const failures: string[] = []
         if (messagesResult.status === 'fulfilled') {
-          if (!postingRef.current && !mutatingRef.current) {
+          if (!postingRef.current && !mutatingRef.current && !clearingRef.current && pollEpochRef.current === epoch) {
             setMessages((prev) => (messagesEqual(prev, messagesResult.value.data) ? prev : messagesResult.value.data))
           }
         } else {
@@ -299,6 +301,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
     if (clearing || posting || sending || mutating || clearingRef.current || postingRef.current || mutatingRef.current) return
     if (!window.confirm('¿Limpiar todo el chat del asistente? También se reinicia el contexto de opencode.')) return
     clearingRef.current = true
+    pollEpochRef.current += 1
     setClearing(true)
     setActionError(null)
     try {
@@ -309,6 +312,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
     } catch (err) {
       setActionError(errorWithDetail(err))
     } finally {
+      pollEpochRef.current += 1
       clearingRef.current = false
       setClearing(false)
     }

@@ -641,6 +641,9 @@ func (r *Runner) runStepAttempt(ctx context.Context, plan planner.Plan, project 
 	perr := r.oc.Prompt(promptCtx, session.ID, prompt, rs.Skills, files)
 	promptCancel()
 	if perr != nil {
+		// The HTTP response may be lost after opencode accepted the prompt;
+		// interrupt so the agent cannot keep running invisibly.
+		_ = r.oc.Interrupt(context.Background(), session.ID)
 		cleanup()
 		return fmt.Errorf("enviar prompt: %w", perr)
 	}
@@ -648,7 +651,14 @@ func (r *Runner) runStepAttempt(ctx context.Context, plan planner.Plan, project 
 	werr := r.waitStepWithPoller(ctx, session.ID, project.Path, plan.ProjectID, run.ID, rs, formPoller)
 	cleanup()
 	if ctx.Err() != nil {
-		r.finishStepCanceled(ctx, rs)
+		var formFail *stepFormError
+		if errors.As(werr, &formFail) && len(formFail.Questions) > 0 {
+			r.finishStepCanceled(ctx, rs, (&stepFormError{Questions: formFail.Questions}).Error())
+		} else if formPoller != nil && len(formPoller.questions) > 0 {
+			r.finishStepCanceled(ctx, rs, (&stepFormError{Questions: formPoller.questions}).Error())
+		} else {
+			r.finishStepCanceled(ctx, rs)
+		}
 		return errRunCanceled
 	}
 	if werr != nil {
@@ -876,11 +886,7 @@ var (
 )
 
 func formErrorNotFound(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "http 404") || strings.Contains(msg, "not found")
+	return opencode.IsNotFound(err)
 }
 
 type stepFormError struct {
@@ -1070,6 +1076,36 @@ func (p *runnerFormPoller) poll(ctx context.Context) (time.Duration, error) {
 	return permissionPollInterval, nil
 }
 
+// finalPoll checks once more after Wait reports completion so a form that
+// appeared after the last timer tick fails the step instead of being lost.
+func (p *runnerFormPoller) finalPoll(ctx context.Context) error {
+	if p == nil || p.disabled {
+		return nil
+	}
+	for {
+		delay, err := p.poll(ctx)
+		if err != nil {
+			return err
+		}
+		if p.disabled || p.failures == 0 {
+			return nil
+		}
+		if delay <= 0 {
+			return nil
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			if len(p.questions) > 0 {
+				return &stepFormError{Questions: append([]string{}, p.questions...), Cause: ctx.Err()}
+			}
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
 func (r *Runner) waitStep(ctx context.Context, sessionID, directory, projectID, runID string, rs *planner.RunStep) error {
 	var poller *runnerFormPoller
 	if _, can := r.oc.(formManager); can {
@@ -1115,6 +1151,12 @@ func (r *Runner) waitStepWithPoller(ctx context.Context, sessionID, directory, p
 	for {
 		select {
 		case err := <-done:
+			if formPoller != nil && waitCtx.Err() == nil {
+				if finalErr := formPoller.finalPoll(waitCtx); finalErr != nil {
+					cancel()
+					return finalErr
+				}
+			}
 			if formPoller != nil && len(formPoller.questions) > 0 {
 				return &stepFormError{Questions: formPoller.questions, Cause: err}
 			}
@@ -1377,12 +1419,17 @@ func (r *Runner) failStep(rs *planner.RunStep, err error) {
 	r.logger.Warn("run.step_failed", "step", rs.ID, "err", err)
 }
 
-func (r *Runner) finishStepCanceled(ctx context.Context, rs *planner.RunStep) {
+func (r *Runner) finishStepCanceled(ctx context.Context, rs *planner.RunStep, details ...string) {
 	if rs.SessionID != "" {
 		_ = r.oc.Interrupt(context.Background(), rs.SessionID)
 	}
 	rs.Status = planner.StepFailed
 	rs.Error = "cancelado"
+	for _, detail := range details {
+		if detail = strings.TrimSpace(detail); detail != "" {
+			rs.Error = truncate(rs.Error+": "+detail, 2000)
+		}
+	}
 	finished := time.Now().UTC()
 	rs.FinishedAt = &finished
 	_ = r.store.UpdateRunStep(context.Background(), *rs)

@@ -170,6 +170,9 @@ func TestUndoRecoversWhenExternalCommitAppliedButResponseLost(t *testing.T) {
 			_, _ = w.Write([]byte(`{"data":{}}`))
 			return
 		}
+		if serveIdleProbe(w, r) {
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message/msg_u1":
 			mu.Lock()
@@ -246,6 +249,9 @@ func TestResendPendingIntentRecoversAfterCrashBeforeSqliteCommit(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
 			_, _ = w.Write([]byte(`{"data":{}}`))
+			return
+		}
+		if serveIdleProbe(w, r) {
 			return
 		}
 		switch {
@@ -330,6 +336,9 @@ func TestResendReceiptRecoversAndRerunsTurnAfterCrash(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
 			_, _ = w.Write([]byte(`{"data":{}}`))
+			return
+		}
+		if serveIdleProbe(w, r) {
 			return
 		}
 		switch {
@@ -417,6 +426,9 @@ func TestResendFailedBeforePromptLeavesReplacementUndoableAndResendable(t *testi
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
 			_, _ = w.Write([]byte(`{"data":{}}`))
+			return
+		}
+		if serveIdleProbe(w, r) {
 			return
 		}
 		switch {
@@ -555,6 +567,8 @@ func TestStoredIDRequiresLatestOpencodeTurnAndIdleSession(t *testing.T) {
 				switch {
 				case r.Method == http.MethodGet && r.URL.Path == "/api/session/active":
 					_, _ = w.Write([]byte(tc.active))
+				case serveIdleProbe(w, r):
+					return
 				case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message":
 					_, _ = w.Write([]byte(tc.list))
 				case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/revert/stage"):
@@ -643,6 +657,9 @@ func TestResendReceiptRecoversLinkedTurnWithoutReposting(t *testing.T) {
 			_, _ = w.Write([]byte(`{"data":{}}`))
 			return
 		}
+		if serveIdleProbe(w, r) {
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1":
 			_, _ = w.Write([]byte(`{"data":{"id":"ses_1"}}`))
@@ -660,7 +677,7 @@ func TestResendReceiptRecoversLinkedTurnWithoutReposting(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message":
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": []opencode.Message{
 				{ID: "msg_new", Type: "user", Text: "prompt"},
-				{ID: "msg_new_a", Type: "assistant", Content: []opencode.Part{{Type: "text", Text: "respuesta retomada"}}},
+				{ID: "msg_new_a", Type: "assistant", Finish: "stop", Content: []opencode.Part{{Type: "text", Text: "respuesta retomada"}}},
 			}})
 		default:
 			http.NotFound(w, r)
@@ -717,11 +734,16 @@ func TestUndoPendingIntentRecoversAfterExternalCommit(t *testing.T) {
 			_, _ = w.Write([]byte(`{"data":{}}`))
 			return
 		}
+		if serveIdleProbe(w, r) {
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/active":
 			_, _ = w.Write([]byte(`{"data":{}}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message/msg_u1":
 			http.NotFound(w, r)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message":
+			_, _ = w.Write([]byte(`{"data":[]}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -762,6 +784,8 @@ func TestPendingRewindRecoveryRejectsExternalLaterTurn(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/active":
 			_, _ = w.Write([]byte(`{"data":{}}`))
+		case serveIdleProbe(w, r):
+			return
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message":
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": []opencode.Message{
 				{ID: "msg_external", Type: "user", Text: "turno externo nuevo"},
@@ -825,6 +849,8 @@ func TestReceiptResendReconcilesAppliedPromptWithoutReposting(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/active":
 			_, _ = w.Write([]byte(`{"data":{}}`))
+		case serveIdleProbe(w, r):
+			return
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1":
 			_, _ = w.Write([]byte(`{"data":{"id":"ses_1"}}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message":
@@ -836,7 +862,7 @@ func TestReceiptResendReconcilesAppliedPromptWithoutReposting(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": []opencode.Message{
 				{ID: "msg_applied", Type: "user", Text: "prompt\nMensaje de la persona:\nhola"},
-				{ID: "msg_applied_a", Type: "assistant", Content: []opencode.Part{{Type: "text", Text: "respuesta aplicada"}}},
+				{ID: "msg_applied_a", Type: "assistant", Finish: "stop", Content: []opencode.Part{{Type: "text", Text: "respuesta aplicada"}}},
 			}})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/prompt":
 			mu.Lock()
@@ -899,6 +925,8 @@ func TestLocalOnlyUndoReconcilesAppliedPromptBeforeShortcut(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/active":
 			_, _ = w.Write([]byte(`{"data":{}}`))
+		case serveIdleProbe(w, r):
+			return
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message":
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": []opencode.Message{
 				{ID: "msg_applied", Type: "user", Text: "prompt\nMensaje de la persona:\nhola"},
@@ -979,6 +1007,10 @@ func TestRewindBusyBlocksOnPendingPermissionFormAndActive404(t *testing.T) {
 			serve: func(w http.ResponseWriter, r *http.Request) bool {
 				if r.URL.Path == "/api/session/active" {
 					_, _ = w.Write([]byte(`{"data":{}}`))
+					return true
+				}
+				if r.URL.Path == "/api/permission/request" {
+					_, _ = w.Write([]byte(`{"data":[]}`))
 					return true
 				}
 				if r.URL.Path == "/api/session/ses_1/form" {

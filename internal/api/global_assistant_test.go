@@ -122,6 +122,14 @@ func TestGlobalAssistantUndoAndResendRoutes(t *testing.T) {
 			_, _ = w.Write([]byte(`{"data":{}}`))
 			return
 		}
+		if r.Method == http.MethodGet && r.URL.Path == "/api/permission/request" {
+			_, _ = w.Write([]byte(`{"data":[]}`))
+			return
+		}
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/form") {
+			_, _ = w.Write([]byte(`{"data":[]}`))
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses1/message/msg_u1":
 			_, _ = w.Write([]byte(`{"data":{"id":"msg_u1","type":"user","text":"prompt\nMensaje de la persona:\nhola"}}`))

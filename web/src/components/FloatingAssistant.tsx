@@ -32,6 +32,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
   const postingRef = useRef(false)
   const mutatingRef = useRef(false)
   const clearingRef = useRef(false)
+  const pollEpochRef = useRef(0)
   const stickToBottom = useRef(true)
   const forceScroll = useRef(false)
 
@@ -39,6 +40,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
     let cancelled = false
     let first = true
     const tick = async () => {
+      const epoch = pollEpochRef.current
       try {
         const [messagesResult, jobResult] = await Promise.allSettled([
           api.globalAssistantMessages(),
@@ -47,7 +49,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
         if (cancelled) return
         const failures: string[] = []
         if (messagesResult.status === 'fulfilled') {
-          if (!postingRef.current && !mutatingRef.current) {
+          if (!postingRef.current && !mutatingRef.current && !clearingRef.current && pollEpochRef.current === epoch) {
             setMessages((prev) => (messagesEqual(prev, messagesResult.value.data) ? prev : messagesResult.value.data))
           }
         } else {
@@ -225,6 +227,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
     if (posting || sending || mutating || clearing || postingRef.current || mutatingRef.current || clearingRef.current) return
     if (!window.confirm('¿Limpiar todo el chat del asistente?')) return
     clearingRef.current = true
+    pollEpochRef.current += 1
     setClearing(true)
     setError(null)
     setPollError(null)
@@ -236,6 +239,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
     } catch (err) {
       setError(errorWithDetail(err))
     } finally {
+      pollEpochRef.current += 1
       clearingRef.current = false
       setClearing(false)
     }

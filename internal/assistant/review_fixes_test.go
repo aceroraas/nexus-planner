@@ -127,6 +127,9 @@ func TestUndoRollsBackDbWhenRevertCommitFails(t *testing.T) {
 			_, _ = w.Write([]byte(`{"data":{}}`))
 			return
 		}
+		if serveIdleProbe(w, r) {
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message/msg_u1":
 			_, _ = w.Write([]byte(`{"data":{"id":"msg_u1","type":"user","text":"prompt"}}`))
@@ -187,6 +190,9 @@ func TestResendRollsBackOnCommitFailureAndValidatesBeforeDestroying(t *testing.T
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
 			_, _ = w.Write([]byte(`{"data":{}}`))
+			return
+		}
+		if serveIdleProbe(w, r) {
 			return
 		}
 		switch {
@@ -452,6 +458,9 @@ func TestUndoIsIdempotentAndDoesNotDeleteNewerTurnsOnRetry(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
 			_, _ = w.Write([]byte(`{"data":{}}`))
+			return
+		}
+		if serveIdleProbe(w, r) {
 			return
 		}
 		switch {

@@ -27,6 +27,29 @@ func (a *App) OpenAssistantFromShortcut() {
 	a.openAssistant()
 }
 
+func (a *App) beginAssistantAction() bool {
+	a.assistantActionMu.Lock()
+	defer a.assistantActionMu.Unlock()
+	if a.assistantActionBusy {
+		return false
+	}
+	a.assistantActionBusy = true
+	return true
+}
+
+func (a *App) endAssistantAction() {
+	a.assistantActionMu.Lock()
+	a.assistantActionBusy = false
+	a.assistantActionMu.Unlock()
+}
+
+func assistantMessagesLastID(messages []nexusapi.AssistantMessage) string {
+	if len(messages) == 0 {
+		return ""
+	}
+	return messages[len(messages)-1].ID
+}
+
 func (a *App) openAssistant() {
 	a.post(func(st *state) {
 		st.screen, st.loading, st.err, st.notice = screenAssistant, true, "", ""
@@ -101,6 +124,9 @@ func (a *App) refreshAssistant() {
 			st.assistantPerms = perms
 		}
 		if messages != nil && msgErr == nil {
+			if st.confirmClear && assistantMessagesLastID(st.assistantMessages) != assistantMessagesLastID(messages) {
+				st.confirmClear = false
+			}
 			st.assistantMessages = messages
 		}
 	})
@@ -113,12 +139,13 @@ func (a *App) sendAssistant() {
 		a.post(func(st *state) { st.err = "Escribí un mensaje antes de enviar." })
 		return
 	}
-	if st.busy || st.assistantJob.Running() {
+	if st.busy || st.assistantJob.Running() || !a.beginAssistantAction() {
 		return
 	}
 	files := append([]nexusapi.Attachment{}, st.assistantFiles...)
 	a.post(func(st *state) {
 		st.busy, st.err, st.notice = true, "", ""
+		st.confirmClear = false
 		st.assistantConfirmMode, st.assistantConfirmID, st.assistantConfirmPreview, st.assistantConfirmDiscard = "", "", "", 0
 		a.assistantDraft.Set("")
 		st.assistantFiles = nil
@@ -129,6 +156,7 @@ func (a *App) sendAssistant() {
 		user, job, err := a.client.SendGlobalAssistantWithFiles(ctx, text, promptFiles(files))
 		a.post(func(st *state) {
 			st.busy = false
+			a.endAssistantAction()
 			if err != nil {
 				// Give the text and images back so nothing typed is lost.
 				a.assistantDraft.Set(text)
@@ -137,6 +165,7 @@ func (a *App) sendAssistant() {
 				return
 			}
 			st.connected = true
+			st.confirmClear = false
 			st.assistantMessages = append(st.assistantMessages, user)
 			st.assistantJob = job
 			st.notice = "Mensaje enviado. El asistente está respondiendo…"
@@ -145,7 +174,7 @@ func (a *App) sendAssistant() {
 }
 
 func (a *App) replyAssistantPermission(requestID, decision string) {
-	if a.snapshot().busy {
+	if a.snapshot().busy || !a.beginAssistantAction() {
 		return
 	}
 	a.post(func(st *state) { st.busy, st.err, st.notice = true, "", "" })
@@ -160,6 +189,7 @@ func (a *App) replyAssistantPermission(requestID, decision string) {
 		}
 		a.post(func(st *state) {
 			st.busy = false
+			a.endAssistantAction()
 			if err != nil {
 				st.err = "No pude responder el permiso: " + err.Error()
 				return
@@ -189,7 +219,7 @@ func (a *App) replyAssistantPermission(requestID, decision string) {
 
 func (a *App) clearAssistant() {
 	st := a.snapshot()
-	if st.busy || st.assistantJob.Running() {
+	if st.busy || st.assistantJob.Running() || !a.beginAssistantAction() {
 		return
 	}
 	a.post(func(st *state) {
@@ -202,6 +232,7 @@ func (a *App) clearAssistant() {
 		err := a.client.ClearGlobalAssistant(ctx)
 		a.post(func(st *state) {
 			st.busy = false
+			a.endAssistantAction()
 			if err != nil {
 				st.err = "No pude limpiar el historial: " + err.Error()
 				return
@@ -266,7 +297,7 @@ func (a *App) confirmAssistantAction() {
 
 func (a *App) resendAssistant(messageID string) {
 	st := a.snapshot()
-	if st.busy || st.assistantJob.Running() {
+	if st.busy || st.assistantJob.Running() || !a.beginAssistantAction() {
 		return
 	}
 	a.post(func(st *state) { st.busy, st.err, st.notice = true, "", "" })
@@ -276,6 +307,7 @@ func (a *App) resendAssistant(messageID string) {
 		user, job, err := a.client.ResendGlobalAssistant(ctx, messageID)
 		a.post(func(st *state) {
 			st.busy = false
+			a.endAssistantAction()
 			if err != nil {
 				st.err = "No pude reenviar el mensaje: " + err.Error()
 				return
@@ -302,7 +334,7 @@ func (a *App) resendAssistant(messageID string) {
 
 func (a *App) undoAssistant(messageID string) {
 	st := a.snapshot()
-	if st.busy || st.assistantJob.Running() {
+	if st.busy || st.assistantJob.Running() || !a.beginAssistantAction() {
 		return
 	}
 	restoreContent := ""
@@ -319,6 +351,7 @@ func (a *App) undoAssistant(messageID string) {
 		err := a.client.UndoGlobalAssistant(ctx, messageID)
 		a.post(func(st *state) {
 			st.busy = false
+			a.endAssistantAction()
 			if err != nil {
 				st.err = "No pude deshacer el último turno: " + err.Error()
 				return

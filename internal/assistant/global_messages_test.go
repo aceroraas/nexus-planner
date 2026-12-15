@@ -52,6 +52,9 @@ func TestUndoGlobalMessagesUsesOpencodeRevert(t *testing.T) {
 			_, _ = w.Write([]byte(`{"data":{}}`))
 			return
 		}
+		if serveIdleProbe(w, r) {
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message/msg_u2":
 			_, _ = w.Write([]byte(`{"data":{"id":"msg_u2","type":"user","text":"prompt\nMensaje de la persona:\nhola 2"}}`))
@@ -111,6 +114,9 @@ func TestUndoGlobalLegacyMessageMatchesPromptSuffix(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
 			_, _ = w.Write([]byte(`{"data":{}}`))
+			return
+		}
+		if serveIdleProbe(w, r) {
 			return
 		}
 		switch {
@@ -185,6 +191,9 @@ func TestResendGlobalMessageRewindsAndRerunsWithAttachment(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
 			_, _ = w.Write([]byte(`{"data":{}}`))
+			return
+		}
+		if serveIdleProbe(w, r) {
 			return
 		}
 		switch {

@@ -433,6 +433,33 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	return nil
 }
 
+// IsNotFound reports whether an error is a real HTTP 404 from opencode.
+// Never classify a 5xx body merely because it contains "not found": callers
+// use this to decide whether a rewind/message was applied, so false positives
+// would delete local history incorrectly.
+func IsNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	// Parse the actual status token emitted by do() ("...: HTTP 500: body")
+	// rather than searching the body: a 500 whose body says "not found" is
+	// NOT a missing message/session.
+	if idx := strings.Index(msg, "http "); idx >= 0 {
+		rest := msg[idx+5:]
+		code := 0
+		digits := 0
+		for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+			code = code*10 + int(rest[digits]-'0')
+			digits++
+		}
+		if digits > 0 {
+			return code == http.StatusNotFound
+		}
+	}
+	return strings.Contains(msg, "status 404") || strings.Contains(msg, "statuscode=404") || strings.Contains(msg, "statuscode:404")
+}
+
 type ModelRef struct {
 	ProviderID string `json:"providerID"`
 	ID         string `json:"id"`
@@ -724,18 +751,16 @@ func (c *Client) Session(ctx context.Context, sessionID string) (Session, error)
 
 // ActiveSessions lists sessions whose agent is running right now. It is used
 // to avoid rewinding a session while an external turn is still in flight.
+// Any entry in the active map blocks: newer opencode versions may emit active
+// types beyond "running"/"busy", and an unknown type must fail closed.
 func (c *Client) ActiveSessions(ctx context.Context) (map[string]bool, error) {
 	var resp struct {
-		Data map[string]struct {
-			Type string `json:"type"`
-		} `json:"data"`
+		Data map[string]json.RawMessage `json:"data"`
 	}
 	err := c.do(ctx, http.MethodGet, "/api/session/active", nil, &resp)
 	out := map[string]bool{}
-	for id, st := range resp.Data {
-		if st.Type == "running" || st.Type == "busy" {
-			out[id] = true
-		}
+	for id := range resp.Data {
+		out[id] = true
 	}
 	return out, err
 }
@@ -763,14 +788,27 @@ func (c *Client) RevertClear(ctx context.Context, sessionID string) error {
 	return c.do(ctx, http.MethodDelete, "/api/session/"+sessionID+"/revert", nil, nil)
 }
 
+// MessageFile is the attachment metadata opencode stores on a user message.
+// The same bytes Nexus sent as a data URL may come back inline or as source.
+type MessageFile struct {
+	Data   string `json:"data"`
+	MIME   string `json:"mime"`
+	Name   string `json:"name"`
+	Source struct {
+		Type string `json:"type"`
+		URI  string `json:"uri"`
+	} `json:"source"`
+}
+
 type Message struct {
-	ID      string  `json:"id"`
-	Type    string  `json:"type"`
-	Text    string  `json:"text"`
-	Content []Part  `json:"content"`
-	Cost    float64 `json:"cost"`
-	Tokens  Tokens  `json:"tokens"`
-	Finish  string  `json:"finish"`
+	ID      string        `json:"id"`
+	Type    string        `json:"type"`
+	Text    string        `json:"text"`
+	Files   []MessageFile `json:"files"`
+	Content []Part        `json:"content"`
+	Cost    float64       `json:"cost"`
+	Tokens  Tokens        `json:"tokens"`
+	Finish  string        `json:"finish"`
 	Time    struct {
 		Created float64 `json:"created"`
 	} `json:"time"`

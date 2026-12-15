@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -261,4 +262,80 @@ func TestAssistantResendAndUndo(t *testing.T) {
 	waitState(t, a, "texto restaurado", func(st state) bool {
 		return strings.TrimSpace(a.assistantDraft.Peek()) == "¿qué corre hoy?"
 	})
+}
+
+func TestAssistantDoubleClearAndConfirmClearedByNewTurn(t *testing.T) {
+	upstream, _ := fakeAssistantNexusd(t)
+	defer upstream.Close()
+	var mu sync.Mutex
+	clears := 0
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete && r.URL.Path == "/api/assistant/global/messages" {
+			mu.Lock()
+			clears++
+			mu.Unlock()
+		}
+		req, err := http.NewRequestWithContext(r.Context(), r.Method, upstream.URL+r.URL.RequestURI(), r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		for k, vals := range r.Header {
+			for _, v := range vals {
+				req.Header.Add(k, v)
+			}
+		}
+		resp, err := upstream.Client().Do(req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		for k, vals := range resp.Header {
+			for _, v := range vals {
+				w.Header().Add(k, v)
+			}
+		}
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+	}))
+	defer proxy.Close()
+
+	a := New(nexusapi.New(proxy.URL, "nexus", ""))
+	a.pollInterval = 20 * time.Millisecond
+	a.watchInterval = time.Hour
+	tt := ui.NewTester(a.View, 1280, 1800)
+	waitText(t, tt, "Nexus Planner")
+	if err := tt.Click("Asistente"); err != nil {
+		t.Fatalf("click asistente: %v", err)
+	}
+	waitText(t, tt, "Un run esperando aprobación.")
+
+	// First open the confirmation card, then start a new turn: it must hide the
+	// old clear card so confirming it cannot wipe the newer turn.
+	if err := tt.Click("Limpiar historial"); err != nil {
+		t.Fatalf("click limpiar: %v", err)
+	}
+	waitText(t, tt, "¿Limpiar todo el historial del asistente?")
+	if err := tt.Click("Ej.: armá un plan para cerrar el P0 del desktop"); err != nil {
+		t.Fatalf("focus textarea: %v", err)
+	}
+	tt.Type("nuevo turno")
+	if err := tt.Click("Enviar mensaje"); err != nil {
+		t.Fatalf("enviar: %v", err)
+	}
+	waitText(t, tt, "Plan armado en tres pasos.")
+	waitState(t, a, "confirmación de limpiar oculta", func(st state) bool { return !st.confirmClear })
+
+	// Two synchronous clear calls before the UI frame processes state must
+	// issue only one DELETE thanks to the latch.
+	a.clearAssistant()
+	a.clearAssistant()
+	waitText(t, tt, "Historial limpio.")
+	mu.Lock()
+	got := clears
+	mu.Unlock()
+	if got != 1 {
+		t.Fatalf("doble confirmación de limpiar envió %d DELETE, quiero 1", got)
+	}
 }

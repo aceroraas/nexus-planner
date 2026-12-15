@@ -117,6 +117,9 @@ type Service struct {
 
 	analysisMu   sync.Mutex
 	analysisBusy map[string]bool
+
+	sessionLocksMu sync.Mutex
+	sessionLocks   map[string]*sync.Mutex
 }
 
 // SetJev wires the optional Jev permission classifier for the global
@@ -332,11 +335,29 @@ var (
 )
 
 func isNotFoundError(err error) bool {
-	if err == nil {
-		return false
+	return opencode.IsNotFound(err)
+}
+
+// lockSession serializes turns (and their form/permission pollers) on the same
+// opencode session. Project and run chats used to run two pollers at once and
+// both could cancel/attach the same question form.
+func (s *Service) lockSession(sessionID string) func() {
+	id := strings.TrimSpace(sessionID)
+	if id == "" {
+		return func() {}
 	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "http 404") || strings.Contains(msg, "not found")
+	s.sessionLocksMu.Lock()
+	if s.sessionLocks == nil {
+		s.sessionLocks = map[string]*sync.Mutex{}
+	}
+	mu := s.sessionLocks[id]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		s.sessionLocks[id] = mu
+	}
+	s.sessionLocksMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
 }
 
 var errEmptyAssistantForm = errors.New("formulario interactivo sin texto")
@@ -516,6 +537,20 @@ func (s *Service) saveRunFormFailure(ctx context.Context, runID string, user pla
 	return user, planner.AssistantMessage{}, err
 }
 
+func (s *Service) saveAnalysisFormFailure(ctx context.Context, runID string, err error) {
+	if text, ok := capturedFormAbort(err); ok {
+		saveCtx := ctx
+		var saveCancel context.CancelFunc
+		if ctx.Err() != nil {
+			saveCtx, saveCancel = context.WithTimeout(context.Background(), 10*time.Second)
+		}
+		_, _ = s.store.AddRunMessage(saveCtx, planner.AssistantMessage{Role: "assistant", Content: text, Actions: "[]"}, runID)
+		if saveCancel != nil {
+			saveCancel()
+		}
+	}
+}
+
 type formPoller struct {
 	service   *Service
 	sessionID string
@@ -614,6 +649,34 @@ func (p *formPoller) poll(ctx context.Context) (time.Duration, error) {
 	return delay, nil
 }
 
+// finalPoll runs one last poll after Wait reports completion so a form that
+// appeared after the previous timer tick is not silently lost. A transient
+// endpoint error is retried with the existing backoff until answered.
+func (p *formPoller) finalPoll(ctx context.Context) error {
+	if p == nil || p.disabled || p.service == nil {
+		return nil
+	}
+	for {
+		delay, err := p.poll(ctx)
+		if err != nil {
+			return err
+		}
+		if p.disabled || p.failures == 0 {
+			return nil
+		}
+		if delay <= 0 {
+			return nil
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return withFormQuestions(ctx.Err(), p.questions)
+		case <-timer.C:
+		}
+	}
+}
+
 func (s *Service) initialFormCheck(ctx context.Context, poller *formPoller) (time.Duration, error) {
 	if poller == nil {
 		return 0, nil
@@ -706,6 +769,12 @@ func (s *Service) waitSessionLoop(ctx context.Context, sessionID string, initial
 	for {
 		select {
 		case err := <-done:
+			if poller != nil && !poller.disabled && ctx.Err() == nil {
+				if finalErr := poller.finalPoll(ctx); finalErr != nil {
+					cancel()
+					return finalErr
+				}
+			}
 			return err
 		case <-ctx.Done():
 			return ctx.Err()
@@ -772,6 +841,8 @@ func (s *Service) ReplyWithFiles(ctx context.Context, projectID, text string, fi
 	if err != nil {
 		return planner.AssistantMessage{}, planner.AssistantMessage{}, err
 	}
+	unlockProject := s.lockSession("project:" + project.ID)
+	defer unlockProject()
 	if err := s.validatePromptAttachments(files); err != nil {
 		return planner.AssistantMessage{}, planner.AssistantMessage{}, err
 	}
@@ -790,6 +861,8 @@ func (s *Service) ReplyWithFiles(ctx context.Context, projectID, text string, fi
 	if err != nil {
 		return user, planner.AssistantMessage{}, err
 	}
+	unlockSession := s.lockSession(sessionID)
+	defer unlockSession()
 	prompt := s.prompt(ctx, project, text)
 	callCtx, cancel := context.WithTimeout(ctx, 6*time.Minute)
 	defer cancel()
@@ -799,6 +872,9 @@ func (s *Service) ReplyWithFiles(ctx context.Context, projectID, text string, fi
 		return s.saveAssistantFormFailure(ctx, projectID, user, err)
 	}
 	if err := s.client.Prompt(callCtx, sessionID, prompt, nil, files); err != nil {
+		// A lost HTTP response can still mean opencode accepted the prompt;
+		// interrupt the session so it never runs invisibly after an error.
+		s.interruptSession(sessionID)
 		return user, planner.AssistantMessage{}, err
 	}
 	if err := s.waitTurn(callCtx, sessionID, formDelay, 0, poller, nil); err != nil {
@@ -806,7 +882,7 @@ func (s *Service) ReplyWithFiles(ctx context.Context, projectID, text string, fi
 	}
 	msgs, err := s.client.Messages(callCtx, sessionID)
 	if err != nil {
-		return user, planner.AssistantMessage{}, err
+		return s.saveAssistantFormFailure(ctx, projectID, user, withFormQuestions(err, poller.questions))
 	}
 	raw := lastAssistantText(msgs)
 	results := s.runActions(ctx, project, raw)
@@ -1889,40 +1965,35 @@ func (s *Service) AnalyzeRun(ctx context.Context, runID string) error {
 	if s.client == nil {
 		return opencode.ErrUnavailable
 	}
+	unlockRun := s.lockSession("run:" + run.ID)
+	defer unlockRun()
 	sessionID, err := s.ensureRunSession(ctx, run, project)
 	if err != nil {
 		return err
 	}
+	unlockSession := s.lockSession(sessionID)
+	defer unlockSession()
 	prompt := s.analysisPrompt(ctx, run, plan, project)
 	callCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	poller := s.newFormPoller(sessionID)
 	formDelay, err := s.initialFormCheck(callCtx, poller)
 	if err != nil {
-		if text, ok := capturedFormAbort(err); ok {
-			_, _ = s.store.AddRunMessage(ctx, planner.AssistantMessage{Role: "assistant", Content: text, Actions: "[]"}, runID)
-		}
+		s.saveAnalysisFormFailure(ctx, runID, err)
 		return err
 	}
 	if err := s.client.Prompt(callCtx, sessionID, prompt, nil, nil); err != nil {
+		s.interruptSession(sessionID)
 		return err
 	}
 	if err := s.waitTurn(callCtx, sessionID, formDelay, 0, poller, nil); err != nil {
-		if text, ok := capturedFormAbort(err); ok {
-			saveCtx := ctx
-			var saveCancel context.CancelFunc
-			if ctx.Err() != nil {
-				saveCtx, saveCancel = context.WithTimeout(context.Background(), 10*time.Second)
-			}
-			_, _ = s.store.AddRunMessage(saveCtx, planner.AssistantMessage{Role: "assistant", Content: text, Actions: "[]"}, runID)
-			if saveCancel != nil {
-				saveCancel()
-			}
-		}
+		s.saveAnalysisFormFailure(ctx, runID, err)
 		return err
 	}
 	msgs, err := s.client.Messages(callCtx, sessionID)
 	if err != nil {
+		err = withFormQuestions(err, poller.questions)
+		s.saveAnalysisFormFailure(ctx, runID, err)
 		return err
 	}
 	text := strings.TrimSpace(lastAssistantText(msgs))
@@ -2016,10 +2087,14 @@ func (s *Service) DiscussRunWithFiles(ctx context.Context, runID, text string, f
 	if err != nil {
 		return planner.AssistantMessage{}, planner.AssistantMessage{}, err
 	}
+	unlockRun := s.lockSession("run:" + run.ID)
+	defer unlockRun()
 	sessionID, err := s.ensureRunSession(ctx, run, project)
 	if err != nil {
 		return planner.AssistantMessage{}, planner.AssistantMessage{}, err
 	}
+	unlockSession := s.lockSession(sessionID)
+	defer unlockSession()
 	if err := s.validatePromptAttachments(files); err != nil {
 		return planner.AssistantMessage{}, planner.AssistantMessage{}, err
 	}
@@ -2036,6 +2111,7 @@ func (s *Service) DiscussRunWithFiles(ctx context.Context, runID, text string, f
 		return s.saveRunFormFailure(ctx, runID, user, err)
 	}
 	if err := s.client.Prompt(callCtx, sessionID, prompt, nil, files); err != nil {
+		s.interruptSession(sessionID)
 		return user, planner.AssistantMessage{}, err
 	}
 	if err := s.waitTurn(callCtx, sessionID, formDelay, 0, poller, nil); err != nil {
@@ -2043,7 +2119,7 @@ func (s *Service) DiscussRunWithFiles(ctx context.Context, runID, text string, f
 	}
 	msgs, err := s.client.Messages(callCtx, sessionID)
 	if err != nil {
-		return user, planner.AssistantMessage{}, err
+		return s.saveRunFormFailure(ctx, runID, user, withFormQuestions(err, poller.questions))
 	}
 	raw := lastAssistantText(msgs)
 	results := s.runActions(ctx, project, raw)
@@ -2312,6 +2388,11 @@ func (s *Service) ResendGlobalMessage(ctx context.Context, messageID string, pag
 		cancel()
 		return planner.AssistantMessage{}, GlobalJob{}, err
 	}
+	// Close the verify→stage gap right before staging.
+	if err := s.verifyRewindStillCurrent(rewindCtx, sessionID, boundary); err != nil {
+		cancel()
+		return planner.AssistantMessage{}, GlobalJob{}, err
+	}
 	stagedSession = sessionID
 	if err := s.client.RevertStage(rewindCtx, sessionID, boundary, false); err != nil {
 		cancel()
@@ -2326,6 +2407,17 @@ func (s *Service) ResendGlobalMessage(ctx context.Context, messageID string, pag
 	}
 	if err := s.store.SaveGlobalAssistantRewind(ctx, rw); err != nil {
 		return planner.AssistantMessage{}, GlobalJob{}, err
+	}
+	// Never commit if an external turn appeared while the stage was being
+	// saved/verified; fail closed and leave the external turn untouched.
+	checkCtx, checkCancel := context.WithTimeout(ctx, rewindTimeout)
+	checkErr := s.verifyRewindStillCurrent(checkCtx, sessionID, boundary)
+	checkCancel()
+	if checkErr != nil {
+		s.clearStagedRevert(sessionID)
+		clearStaged = false
+		_ = s.store.DeleteGlobalAssistantRewind(context.Background(), target.ID)
+		return planner.AssistantMessage{}, GlobalJob{}, checkErr
 	}
 	commitCtx, commitCancel := context.WithTimeout(ctx, rewindTimeout)
 	commitErr := s.client.RevertCommit(commitCtx, sessionID)
@@ -2404,6 +2496,11 @@ func (s *Service) UndoGlobalMessagesFrom(ctx context.Context, messageID string) 
 		cancel()
 		return err
 	}
+	// Close the verify→stage gap right before staging.
+	if err := s.verifyRewindStillCurrent(rewindCtx, sessionID, boundary); err != nil {
+		cancel()
+		return err
+	}
 	if err := s.client.RevertStage(rewindCtx, sessionID, boundary, false); err != nil {
 		cancel()
 		return err
@@ -2420,6 +2517,15 @@ func (s *Service) UndoGlobalMessagesFrom(ctx context.Context, messageID string) 
 	}
 	if err := s.store.SaveGlobalAssistantRewind(ctx, rw); err != nil {
 		return err
+	}
+	checkCtx, checkCancel := context.WithTimeout(ctx, rewindTimeout)
+	checkErr := s.verifyRewindStillCurrent(checkCtx, sessionID, boundary)
+	checkCancel()
+	if checkErr != nil {
+		s.clearStagedRevert(sessionID)
+		clearStaged = false
+		_ = s.store.DeleteGlobalAssistantRewind(context.Background(), target.ID)
+		return checkErr
 	}
 	commitCtx, commitCancel := context.WithTimeout(ctx, rewindTimeout)
 	commitErr := s.client.RevertCommit(commitCtx, sessionID)
@@ -2527,7 +2633,20 @@ func (s *Service) prepareGlobalRewind(ctx context.Context, target planner.Assist
 	suffix := "\nMensaje de la persona:\n" + strings.TrimSpace(target.Content)
 	var matches []opencode.Message
 	for _, msg := range msgs {
-		if msg.Type == "user" && strings.HasSuffix(msg.Text, suffix) {
+		if msg.Type != "" && msg.Type != "user" {
+			continue
+		}
+		if !strings.HasSuffix(msg.Text, suffix) {
+			continue
+		}
+		if !withinLocalOnlyWindow(target.CreatedAt, opencodeMessageTime(msg.Time.Created)) {
+			continue
+		}
+		ok, matchErr := s.localOnlyAttachmentsMatch(target, msg)
+		if matchErr != nil {
+			return "", "", matchErr
+		}
+		if ok {
 			matches = append(matches, msg)
 		}
 	}
@@ -2625,6 +2744,8 @@ func (s *Service) globalTurn(ctx context.Context, text string, files []opencode.
 	if err != nil {
 		return planner.AssistantMessage{}, err
 	}
+	unlockSession := s.lockSession(sessionID)
+	defer unlockSession()
 	projectID := ""
 	if page != nil {
 		projectID = strings.TrimSpace(page.ProjectID)
@@ -2641,6 +2762,7 @@ func (s *Service) globalTurn(ctx context.Context, text string, files []opencode.
 	}
 	opencodeMessageID, err := s.client.PromptMessage(callCtx, sessionID, prompt, nil, files)
 	if err != nil {
+		s.interruptSession(sessionID)
 		return planner.AssistantMessage{}, err
 	}
 	if userID != "" && opencodeMessageID != "" {
@@ -2661,7 +2783,7 @@ func (s *Service) globalTurn(ctx context.Context, text string, files []opencode.
 	}
 	msgs, err := s.client.Messages(callCtx, sessionID)
 	if err != nil {
-		return planner.AssistantMessage{}, err
+		return planner.AssistantMessage{}, withFormQuestions(err, poller.questions)
 	}
 	raw := lastAssistantText(msgs)
 	results := s.runGlobalActions(ctx, raw)
@@ -2677,6 +2799,8 @@ func (s *Service) globalTurn(ctx context.Context, text string, files []opencode.
 var globalPermissionPollInterval = time.Second
 
 func (s *Service) waitGlobalWithPermissions(ctx context.Context, sessionID, projectID, root, mode string) error {
+	unlockSession := s.lockSession(sessionID)
+	defer unlockSession()
 	poller := s.newFormPoller(sessionID)
 	delay, err := s.initialFormCheck(ctx, poller)
 	if err != nil {

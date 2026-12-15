@@ -273,6 +273,12 @@ type App struct {
 	setAutoDaemon  *ui.Signal[bool]
 	setOpenAtLogin *ui.Signal[bool]
 
+	// Synchronous latch for assistant mutations: UI state updates go through
+	// post() asynchronously, so snapshot().busy alone allowed a double click to
+	// send two DELETE/POST requests before the first state update landed.
+	assistantActionMu   sync.Mutex
+	assistantActionBusy bool
+
 	mu          sync.Mutex
 	stateMu     sync.Mutex // guards state signal Peek/Set across goroutines
 	ctx         *ui.Context
