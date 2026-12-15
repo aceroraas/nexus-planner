@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  Brain,
   FloppyDisk,
   Play,
   Plus,
@@ -11,7 +12,7 @@ import {
 } from '@phosphor-icons/react'
 import { api } from '../api'
 import { friendlyError, isAbortError, isNotFound } from '../errors'
-import type { ModelInfo, Plan, SecretMeta, SkillInfo, Step } from '../types'
+import type { ModelInfo, Plan, PlanReview, SecretMeta, SkillInfo, Step } from '../types'
 import { Track } from '../components/Track'
 import { EmptyState, ErrorBox, Spinner, StatusPill } from '../components/Ui'
 import { SkillPicker } from '../components/SkillPicker'
@@ -82,6 +83,9 @@ export function PlanPage() {
   }
   const [error, setError] = useState<string | null>(null)
   const [catalogError, setCatalogError] = useState<string | null>(null)
+  const [review, setReview] = useState<PlanReview | null>(null)
+  const [reviewing, setReviewing] = useState(false)
+  const [reviewError, setReviewError] = useState<string | null>(null)
   const [notFound, setNotFound] = useState(false)
   const [reloadNonce, setReloadNonce] = useState(0)
   const startingRef = useRef(false)
@@ -91,6 +95,9 @@ export function PlanPage() {
     setLoading(true)
     setError(null)
     setCatalogError(null)
+    setReview(null)
+    setReviewing(false)
+    setReviewError(null)
     setNotFound(false)
     setPlan(null)
     setSteps([])
@@ -237,6 +244,20 @@ export function PlanPage() {
     }
   }
 
+  const reviewWithJev = async () => {
+    if (!plan || reviewing) return
+    setReviewing(true)
+    setReviewError(null)
+    try {
+      const result = await api.reviewPlan(plan.id)
+      setReview(result)
+    } catch (err) {
+      setReviewError(friendlyError(err))
+    } finally {
+      setReviewing(false)
+    }
+  }
+
   const run = async () => {
     if (busy || startingRef.current || !plan) return
     startingRef.current = true
@@ -292,6 +313,9 @@ export function PlanPage() {
         </div>
         <div className="head-actions">
           {dirty && <span className="dirty-dot">sin guardar</span>}
+          <button className="btn btn-ghost" onClick={() => void reviewWithJev()} disabled={reviewing || busy}>
+            <Brain size={15} /> {reviewing ? 'Revisando…' : 'Revisar con Jev'}
+          </button>
           <button className="btn btn-ghost" onClick={() => void save()} disabled={busy || !dirty}>
             <FloppyDisk size={15} /> {busy ? 'Guardando…' : 'Guardar'}
           </button>
@@ -350,6 +374,97 @@ export function PlanPage() {
           </label>
         </div>
         <p className="hint">Los pasos heredan el modo del plan si no eligen uno propio. En sombra Jev registra su juicio y no cambia el resultado; en activo decide con umbral 0.90 y topes de reintentos.</p>
+      </section>
+
+      <section className="panel jev-review-panel">
+        <div className="panel-head tight">
+          <div>
+            <h2><Brain size={15} /> Optimización con Jev</h2>
+            <p>Historial de runs y decisiones del plan. Jev propone mantener o ajustar; nunca edita el plan por su cuenta.</p>
+          </div>
+          <button className="btn btn-ghost btn-sm" onClick={() => void reviewWithJev()} disabled={reviewing || busy}>
+            {review ? 'Volver a revisar' : 'Revisar historial'}
+          </button>
+        </div>
+        <ErrorBox error={reviewError} />
+        {!review ? (
+          <p className="hint">Pedí una revisión para ver costo por run completado, fallos por paso y una recomendación de Jev.</p>
+        ) : (
+          <>
+            <div className="jev-review-stats">
+              <span><strong>{review.history.total_runs}</strong> runs</span>
+              <span><strong>{review.history.completed_runs}</strong> completados</span>
+              <span><strong>{review.history.failed_runs}</strong> fallidos</span>
+              <span>Costo total <strong>US$ {review.history.total_cost_usd.toFixed(4)}</strong></span>
+              <span>Promedio por completado <strong>US$ {review.history.avg_cost_completed_usd.toFixed(4)}</strong></span>
+              <span>Costo Jev <strong>US$ {review.history.total_jev_cost_usd.toFixed(6)}</strong></span>
+            </div>
+            {review.issues.length > 0 && (
+              <ul className="jev-review-issues">
+                {review.issues.map((issue, index) => <li key={index}>{issue}</li>)}
+              </ul>
+            )}
+            {review.suggestion && (
+              <div className={`jev-decision ${review.suggestion.fallback ? 'fallback' : ''}`}>
+                <div className="jev-decision-head">
+                  <Brain size={14} aria-hidden="true" />
+                  <strong>Sugerencia de Jev</strong>
+                  {!review.suggestion.available ? (
+                    <span className="mini-badge">{review.suggestion.reason || 'Jev no configurado'}</span>
+                  ) : review.suggestion.fallback ? (
+                    <span className="mini-badge jev-inactive">fallback: {review.suggestion.reason}</span>
+                  ) : (
+                    <>
+                      <span className={`mini-badge ${review.suggestion.threshold_met ? 'jev-active' : 'jev-inactive'}`}>
+                        {Math.round((review.suggestion.probability ?? 0) * 100)}% · umbral {Math.round((review.suggestion.threshold ?? 0) * 100)}%
+                      </span>
+                      <span className="mini-badge">
+                        {review.suggestion.choice === 'keep' ? 'Mantener plan' : review.suggestion.choice === 'adjust' ? 'Ajustar plan' : 'Revisión humana'}
+                      </span>
+                    </>
+                  )}
+                </div>
+                {review.suggestion.available && !review.suggestion.fallback && (
+                  <p>
+                    {review.suggestion.question}{' '}
+                    {review.suggestion.threshold_met
+                      ? 'La sugerencia supera el umbral.'
+                      : 'Queda debajo del umbral: tomala como no concluyente.'}
+                  </p>
+                )}
+                {review.suggestion.model_used && (
+                  <div className="jev-decision-meta">
+                    <span>modelo {review.suggestion.model_used}</span>
+                    {review.suggestion.cost_usd !== undefined && <span>costo US$ {review.suggestion.cost_usd.toFixed(6)}</span>}
+                    {review.suggestion.latency_ms !== undefined && <span>latencia {review.suggestion.latency_ms} ms</span>}
+                  </div>
+                )}
+              </div>
+            )}
+            {review.history.steps.length > 0 && (
+              <div className="jev-review-steps">
+                {review.history.steps.map((step) => (
+                  <div key={step.step_id} className="channel-row">
+                    <span className={`dot ${step.runs > 0 && step.failed === step.runs ? 'dot-off' : 'dot-on'}`} />
+                    <div className="channel-main">
+                      <strong>{step.title}</strong>
+                      <small>
+                        {step.runs} ejecuciones · {step.completed} completadas · {step.failed} fallidas · promedio US$ {step.avg_cost_usd.toFixed(4)}
+                      </small>
+                      <small>
+                        decisiones: {Object.entries(step.decisions).map(([k, v]) => `${k}=${v}`).join(', ') || '—'}
+                        {step.retries > 0 ? ` · reintentos ${step.retries}` : ''}
+                        {step.escalations > 0 ? ` · escalados ${step.escalations}` : ''}
+                        {step.fallbacks > 0 ? ` · fallbacks ${step.fallbacks}` : ''}
+                        {Object.keys(step.routing).length > 0 ? ` · ruteo ${Object.entries(step.routing).map(([k, v]) => `${k}=${v}`).join(', ')}` : ''}
+                      </small>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        )}
       </section>
 
       <section className="panel plan-overview">

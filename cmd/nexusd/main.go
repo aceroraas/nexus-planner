@@ -98,6 +98,7 @@ func main() {
 	jevSvc := jev.NewService(store, secVault, jev.Options{Logger: logger})
 	run.SetJev(jevSvc)
 	run.SetStrongModel(cfg.JevStrongModel)
+	run.SetEconomicModel(cfg.JevEconomicModel)
 	// Una sola comprobación cacheada al arrancar; sin key no llama a nadie.
 	go jevSvc.Startup(ctx)
 	assistantSvc := assistant.New(store, oc.Client(), run, logger)

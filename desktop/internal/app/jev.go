@@ -285,6 +285,13 @@ func (a *App) jevView(st state) {
 			if st.jev.LastCheckAt != nil {
 				ui.Text("Última comprobación: " + st.jev.LastCheckAt.Local().Format("2006-01-02 15:04")).Style(small)
 			}
+			if st.jev.BreakerOpen {
+				until := ""
+				if st.jev.BreakerUntil != nil {
+					until = " hasta " + st.jev.BreakerUntil.Local().Format("15:04:05")
+				}
+				ui.Text("Circuit breaker abierto: llamadas automáticas en pausa" + until + ".").Style(small)
+			}
 		})
 
 		if st.jevConfirmRemove {

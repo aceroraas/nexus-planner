@@ -18,7 +18,7 @@ import {
 } from '@phosphor-icons/react'
 import { api } from '../api'
 import { friendlyError, isAbortError, isNotFound } from '../errors'
-import type { AssistantMessage, JevDecision, PermissionRequest, Plan, Run, RunStep, SessionMessage, SessionPart } from '../types'
+import type { AssistantMessage, JevDecision, JevPermissionDecision, JevRouting, PermissionRequest, Plan, Run, RunStep, SessionMessage, SessionPart } from '../types'
 import { Track } from '../components/Track'
 import { ErrorBox, Spinner, StatusPill } from '../components/Ui'
 import { ChatMessage, messagesEqual } from '../components/Chat'
@@ -589,6 +589,7 @@ function StepDetail({
         </div>
       )}
       {decideError && <div className="error-box" role="alert">{decideError}</div>}
+      {step.jev_routing && <JevRoutingBox routing={step.jev_routing} />}
       {decisions.map((decision, index) => (
         <JevDecisionBox
           key={`${decision.created_at}-${index}`}
@@ -597,6 +598,7 @@ function StepDetail({
           total={decisions.length}
         />
       ))}
+      {(step.jev_permissions?.length ?? 0) > 0 && <JevPermissionsBox permissions={step.jev_permissions ?? []} />}
       <div className="step-cite-row">
         <button className="btn btn-ghost" onClick={onCite}>Citar este paso en el chat</button>
         {canRetry && (step.status === 'failed' || step.status === 'pending') && (
@@ -638,6 +640,71 @@ function StepDetail({
   )
 }
 
+function JevRoutingBox({ routing }: { routing: JevRouting }) {
+  const percent = Math.round((routing.probability ?? 0) * 100)
+  const thresholdPercent = Math.round((routing.threshold ?? 0) * 100)
+  const choiceLabel = routing.choice === 'economic' ? 'Modelo económico' : routing.choice === 'strong' ? 'Modelo fuerte' : routing.choice || '—'
+  const appliedLabel = routing.applied ? 'aplicado' : 'no aplicado'
+  return (
+    <div className={`jev-decision jev-routing ${routing.fallback ? 'fallback' : ''}`}>
+      <div className="jev-decision-head">
+        <Brain size={14} aria-hidden="true" />
+        <strong>Ruteo de modelo con Jev</strong>
+        <span className="mini-badge">modo {jevModeLabel(routing.mode)} · {appliedLabel}</span>
+        {routing.fallback ? (
+          <span className="mini-badge jev-inactive">fallback</span>
+        ) : (
+          <span className={`mini-badge ${routing.threshold_met ? 'jev-active' : 'jev-inactive'}`}>
+            probabilidad {percent}% · {routing.threshold_met ? 'supera' : 'debajo del'} umbral {thresholdPercent}%
+          </span>
+        )}
+      </div>
+      {routing.fallback ? (
+        <p>{routing.fallback_reason || 'No se pudo obtener la sugerencia de modelo.'} El paso mantuvo su modelo actual.</p>
+      ) : (
+        <p>
+          {routing.question || '¿Este paso necesita el modelo fuerte o alcanza con el económico?'}{' '}
+          — sugirió <strong>{choiceLabel}</strong>
+          {routing.previous_model && routing.routed_model ? ` (${routing.previous_model} → ${routing.routed_model})` : ''}.
+        </p>
+      )}
+      {routing.skipped_reason && <p className="jev-decision-meta">Motivo: {routing.skipped_reason}.</p>}
+      <div className="jev-decision-meta">
+        {routing.model_used && <span>modelo {routing.model_used}</span>}
+        {routing.latency_ms !== undefined && <span>latencia {routing.latency_ms} ms</span>}
+        {routing.cost_usd !== undefined && <span>costo US$ {routing.cost_usd.toFixed(6)}</span>}
+        {routing.created_at && <span>{formatTime(routing.created_at)}</span>}
+      </div>
+    </div>
+  )
+}
+
+function JevPermissionsBox({ permissions }: { permissions: JevPermissionDecision[] }) {
+  return (
+    <div className="jev-decision jev-permissions">
+      <div className="jev-decision-head">
+        <Brain size={14} aria-hidden="true" />
+        <strong>Permisos pre-clasificados por Jev</strong>
+      </div>
+      {permissions.map((p, index) => {
+        const percent = Math.round((p.probability ?? 0) * 100)
+        return (
+          <div key={`${p.request_id}-${index}`} className="jev-permission-row">
+            <span className={`mini-badge ${p.auto_approved ? 'jev-active' : 'jev-inactive'}`}>
+              {p.auto_approved ? 'auto-aprobado una vez' : p.destructive ? 'destructivo · humano' : p.allowlisted === false ? 'fuera de allowlist · humano' : 'humano'}
+            </span>
+            <span>
+              <code>{p.action}</code>{(p.resources?.length ?? 0) > 0 ? ` · ${p.resources?.join(' ')}` : ''}
+            </span>
+            {p.risk && <span className="jev-decision-meta">riesgo {p.risk} {p.probability !== undefined ? `(${percent}%)` : ''}</span>}
+            {p.skipped_reason && <span className="jev-decision-meta">· {p.skipped_reason}</span>}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 function JevDecisionBox({ decision, attempt, total }: { decision: JevDecision; attempt: number; total: number }) {
   const percent = Math.round((decision.probability ?? 0) * 100)
   const thresholdPercent = Math.round((decision.threshold ?? 0) * 100)
@@ -673,6 +740,12 @@ function JevDecisionBox({ decision, attempt, total }: { decision: JevDecision; a
           probabilidad {percent}% · {decision.threshold_met ? 'supera' : 'debajo del'} umbral {thresholdPercent}%
         </span>
         <span className="mini-badge">modo {jevModeLabel(decision.mode)} · {appliedLabel}</span>
+        {decision.failure_class && (
+          <span className={`mini-badge ${decision.failure_class === 'transient' ? 'jev-active' : 'jev-inactive'}`}>
+            fallo {decision.failure_class === 'transient' ? 'transitorio' : 'permanente'}
+            {decision.failure_probability !== undefined ? ` (${Math.round(decision.failure_probability * 100)}%)` : ''}
+          </span>
+        )}
       </div>
       <p>
         <strong>{decision.question || '¿Cumplió el objetivo del paso?'}</strong>{' '}
@@ -832,7 +905,9 @@ function sameRun(a: Run, b: Run): boolean {
       step.cost_usd === other.cost_usd &&
       step.finished_at === other.finished_at &&
       step.session_id === other.session_id &&
-      JSON.stringify(step.jev_decisions ?? step.jev_decision ?? null) === JSON.stringify(other.jev_decisions ?? other.jev_decision ?? null)
+      JSON.stringify(step.jev_decisions ?? step.jev_decision ?? null) === JSON.stringify(other.jev_decisions ?? other.jev_decision ?? null) &&
+      JSON.stringify(step.jev_routing ?? null) === JSON.stringify(other.jev_routing ?? null) &&
+      JSON.stringify(step.jev_permissions ?? null) === JSON.stringify(other.jev_permissions ?? null)
     )
   })
 }

@@ -1,4 +1,4 @@
-import type { AssistantJob, AssistantMessage, AutomationInfo, Channel, JevState, MCPConfig, MCPInfo, TriggerInfo, TelegramChannel, ModelInfo, OpenCodeProject, OpencodeStatus, OpencodeUpdate, PageContext, Plan, Project, ProjectBrief, ProjectTelegram, PermissionRequest, Attachment, PromptFile, Run, SecretMeta, SessionMessage, SkillInfo, Step, Task, VersionInfo } from './types'
+import type { AssistantJob, AssistantMessage, AutomationInfo, Channel, JevState, MCPConfig, MCPInfo, PlanReview, TriggerInfo, TelegramChannel, ModelInfo, OpenCodeProject, OpencodeStatus, OpencodeUpdate, PageContext, Plan, Project, ProjectBrief, ProjectTelegram, PermissionRequest, Attachment, PromptFile, Run, SecretMeta, SessionMessage, SkillInfo, Step, Task, VersionInfo } from './types'
 import { ApiError } from './errors'
 
 type ErrorBody = { error?: string; detail?: string }
@@ -193,6 +193,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ task_id: taskId ?? '', trigger: 'manual' }),
     }),
+  reviewPlan: (id: string) => request<PlanReview>(`/api/plans/${id}/review`, { method: 'POST' }),
 
   run: (id: string, signal?: AbortSignal) => request<Run>(`/api/runs/${id}`, { signal }),
   deleteRun: (id: string) => request<void>(`/api/runs/${id}`, { method: 'DELETE' }),

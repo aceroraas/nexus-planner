@@ -303,6 +303,8 @@ CREATE TABLE IF NOT EXISTS secrets (
 		{"steps", "jev_mode", "TEXT NOT NULL DEFAULT ''"},
 		{"run_steps", "jev_mode", "TEXT NOT NULL DEFAULT ''"},
 		{"run_steps", "jev_decision", "TEXT NOT NULL DEFAULT ''"},
+		{"run_steps", "jev_routing", "TEXT NOT NULL DEFAULT ''"},
+		{"run_steps", "jev_permissions", "TEXT NOT NULL DEFAULT '[]'"},
 	} {
 		if err := s.ensureColumn(ctx, col.table, col.name, col.def); err != nil {
 			return err
@@ -932,7 +934,7 @@ func (s *Store) GetRun(ctx context.Context, id string) (Run, error) {
 }
 
 func (s *Store) ListRunSteps(ctx context.Context, runID string) ([]RunStep, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,run_id,step_id,position,stage,title,prompt,directory,model,effort,jev_mode,skills,secrets,approval,model_used,status,session_id,output,error,input_tokens,output_tokens,cost_usd,prior_input_tokens,prior_output_tokens,prior_cost_usd,prior_session_ids,started_at,finished_at,jev_decision FROM run_steps WHERE run_id=? ORDER BY position`, runID)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,run_id,step_id,position,stage,title,prompt,directory,model,effort,jev_mode,skills,secrets,approval,model_used,status,session_id,output,error,input_tokens,output_tokens,cost_usd,prior_input_tokens,prior_output_tokens,prior_cost_usd,prior_session_ids,started_at,finished_at,jev_decision,jev_routing,jev_permissions FROM run_steps WHERE run_id=? ORDER BY position`, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -941,10 +943,22 @@ func (s *Store) ListRunSteps(ctx context.Context, runID string) ([]RunStep, erro
 	for rows.Next() {
 		var rs RunStep
 		var started, finished sql.NullString
-		var skills, secrets, priorSessions, jevDecision string
+		var skills, secrets, priorSessions, jevDecision, jevRouting, jevPermissions string
 		var approval int
-		if err := rows.Scan(&rs.ID, &rs.RunID, &rs.StepID, &rs.Position, &rs.Stage, &rs.Title, &rs.Prompt, &rs.Directory, &rs.Model, &rs.Effort, &rs.JevMode, &skills, &secrets, &approval, &rs.ModelUsed, &rs.Status, &rs.SessionID, &rs.Output, &rs.Error, &rs.InputTokens, &rs.OutputTokens, &rs.CostUSD, &rs.PriorInputTokens, &rs.PriorOutputTokens, &rs.PriorCostUSD, &priorSessions, &started, &finished, &jevDecision); err != nil {
+		if err := rows.Scan(&rs.ID, &rs.RunID, &rs.StepID, &rs.Position, &rs.Stage, &rs.Title, &rs.Prompt, &rs.Directory, &rs.Model, &rs.Effort, &rs.JevMode, &skills, &secrets, &approval, &rs.ModelUsed, &rs.Status, &rs.SessionID, &rs.Output, &rs.Error, &rs.InputTokens, &rs.OutputTokens, &rs.CostUSD, &rs.PriorInputTokens, &rs.PriorOutputTokens, &rs.PriorCostUSD, &priorSessions, &started, &finished, &jevDecision, &jevRouting, &jevPermissions); err != nil {
 			return nil, err
+		}
+		if raw := strings.TrimSpace(jevRouting); raw != "" {
+			var r JevRouting
+			if err := json.Unmarshal([]byte(raw), &r); err != nil {
+				return nil, fmt.Errorf("decode jev_routing: %w", err)
+			}
+			rs.JevRouting = &r
+		}
+		if raw := strings.TrimSpace(jevPermissions); raw != "" && raw != "[]" {
+			if err := json.Unmarshal([]byte(raw), &rs.JevPermissions); err != nil {
+				return nil, fmt.Errorf("decode jev_permissions: %w", err)
+			}
 		}
 		rs.PriorSessionIDs = decodeSkills(priorSessions)
 		rs.Skills = decodeSkills(skills)
@@ -1077,7 +1091,7 @@ func (s *Store) RetryRunFrom(ctx context.Context, runID, stepID string) (Run, in
 		if step.SessionID != "" {
 			priorSessions = append(priorSessions, step.SessionID)
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE run_steps SET status=?, session_id='', output='', error='', model_used='', input_tokens=0, output_tokens=0, cost_usd=0, jev_decision='',
+		if _, err := tx.ExecContext(ctx, `UPDATE run_steps SET status=?, session_id='', output='', error='', model_used='', input_tokens=0, output_tokens=0, cost_usd=0, jev_decision='', jev_routing='', jev_permissions='[]',
 			prior_input_tokens=prior_input_tokens+?, prior_output_tokens=prior_output_tokens+?, prior_cost_usd=prior_cost_usd+?, prior_session_ids=?, started_at=NULL, finished_at=NULL WHERE id=?`,
 			StepPending, step.InputTokens, step.OutputTokens, step.CostUSD, encodeSkills(priorSessions), step.ID); err != nil {
 			return Run{}, 0, nil, err
@@ -1121,10 +1135,26 @@ func (s *Store) UpdateRunStep(ctx context.Context, rs RunStep) error {
 		}
 		decision = string(raw)
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE run_steps SET status=?,session_id=?,output=?,error=?,model_used=?,input_tokens=?,output_tokens=?,cost_usd=?,prior_input_tokens=?,prior_output_tokens=?,prior_cost_usd=?,prior_session_ids=?,started_at=?,finished_at=?,jev_decision=? WHERE id=?`,
+	routing := ""
+	if rs.JevRouting != nil {
+		raw, err := json.Marshal(rs.JevRouting)
+		if err != nil {
+			return err
+		}
+		routing = string(raw)
+	}
+	permissions := "[]"
+	if len(rs.JevPermissions) > 0 {
+		raw, err := json.Marshal(rs.JevPermissions)
+		if err != nil {
+			return err
+		}
+		permissions = string(raw)
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE run_steps SET status=?,session_id=?,output=?,error=?,model_used=?,input_tokens=?,output_tokens=?,cost_usd=?,prior_input_tokens=?,prior_output_tokens=?,prior_cost_usd=?,prior_session_ids=?,started_at=?,finished_at=?,jev_decision=?,jev_routing=?,jev_permissions=? WHERE id=?`,
 		rs.Status, rs.SessionID, rs.Output, rs.Error, rs.ModelUsed, rs.InputTokens, rs.OutputTokens, rs.CostUSD,
 		rs.PriorInputTokens, rs.PriorOutputTokens, rs.PriorCostUSD, encodeSkills(rs.PriorSessionIDs),
-		started, finished, decision, rs.ID)
+		started, finished, decision, routing, permissions, rs.ID)
 	return err
 }
 

@@ -27,9 +27,11 @@ type Vault interface {
 // Options configures Service. Tests inject a local Client; the daemon uses the
 // defaults (OpenRouter endpoint + pinned model + 2s timeout).
 type Options struct {
-	Client    *Client
-	Threshold float64
-	Logger    *slog.Logger
+	Client           *Client
+	Threshold        float64
+	Logger           *slog.Logger
+	BreakerThreshold int
+	BreakerCooldown  time.Duration
 }
 
 // Service owns the global Jev configuration and its cached capability status.
@@ -41,7 +43,13 @@ type Service struct {
 	threshold float64
 	logger    *slog.Logger
 
-	opMu sync.Mutex // serializa activar/probar/quitar (no Status)
+	opMu sync.Mutex // serializa activar/probar/quitar/llamadas a Jev (no Status)
+
+	breakerMu        sync.Mutex
+	breakerFailures  int
+	breakerOpenUntil time.Time
+	breakerThreshold int
+	breakerCooldown  time.Duration
 
 	mu     sync.Mutex
 	loaded bool
@@ -62,6 +70,8 @@ type StatusView struct {
 	LatencyMS     int        `json:"latency_ms"`
 	LastCheckAt   *time.Time `json:"last_check_at,omitempty"`
 	UpdatedAt     *time.Time `json:"updated_at,omitempty"`
+	BreakerOpen   bool       `json:"breaker_open,omitempty"`
+	BreakerUntil  *time.Time `json:"breaker_until,omitempty"`
 }
 
 func NewService(store ConfigStore, v Vault, opts Options) *Service {
@@ -77,7 +87,18 @@ func NewService(store ConfigStore, v Vault, opts Options) *Service {
 	if threshold <= 0 || threshold > 1 {
 		threshold = DefaultThreshold
 	}
-	return &Service{store: store, vault: v, client: client, threshold: threshold, logger: logger}
+	breakerThreshold := opts.BreakerThreshold
+	if breakerThreshold <= 0 {
+		breakerThreshold = DefaultBreakerThreshold
+	}
+	breakerCooldown := opts.BreakerCooldown
+	if breakerCooldown <= 0 {
+		breakerCooldown = DefaultBreakerCooldown
+	}
+	return &Service{
+		store: store, vault: v, client: client, threshold: threshold, logger: logger,
+		breakerThreshold: breakerThreshold, breakerCooldown: breakerCooldown,
+	}
 }
 
 // Client exposes the configured Jev client for later runner integrations.
@@ -175,7 +196,12 @@ func (s *Service) Status(ctx context.Context) (StatusView, error) {
 	if err != nil {
 		return StatusView{}, err
 	}
-	return viewFromConfig(cfg), nil
+	view := viewFromConfig(cfg)
+	if open, until := s.breakerState(); open {
+		view.BreakerOpen = true
+		view.BreakerUntil = &until
+	}
+	return view, nil
 }
 
 // Activate tests a candidate OpenRouter key first. Only a positive test is
@@ -223,6 +249,7 @@ func (s *Service) Activate(ctx context.Context, provider, apiKey string) (Status
 	s.cfg = &cfg
 	s.loaded = true
 	s.mu.Unlock()
+	s.breakerSuccess()
 	s.logger.Info("jev.activated", "provider", provider, "model", check.Model, "latency_ms", cfg.LatencyMS)
 	return viewFromConfig(&cfg), nil
 }
@@ -256,11 +283,13 @@ func (s *Service) Test(ctx context.Context) (StatusView, error) {
 		cfg.Status = string(status)
 		cfg.Error = providerDetailString(testErr)
 		cfg.LatencyMS = elapsed
+		s.breakerFailure()
 		s.logger.Warn("jev.test_failed", "provider", cfg.Provider, "status", status, "err", testErr)
 	} else {
 		cfg.Status = string(StatusOK)
 		cfg.Error = ""
 		cfg.LatencyMS = int(check.Latency.Milliseconds())
+		s.breakerSuccess()
 		s.logger.Info("jev.test_ok", "provider", cfg.Provider, "model", check.Model, "latency_ms", cfg.LatencyMS)
 	}
 	if err := s.store.SaveJevConfig(ctx, *cfg); err != nil {
