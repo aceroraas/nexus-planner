@@ -439,6 +439,18 @@ paso o plan gana) y **Revisar con Jev** en el plan: historial, costo total,
 promedio real por run completado, costo Jev (paso+ruteo+permisos), señales y
 sugerencia `keep`/`adjust`/`human` sin editar el plan.
 
+**Hecho (Entrega 6):** tarjeta de calibración en la pantalla Jev con criterio
+escrito de activación manual, tipos y cotas FP 95%; cada decisión del run
+muestra resultado real (`correcto`/`incorrecto`/`inconcluso`) y daño de
+permisos. La web además permite elegir proyecto y exportar JSONL.
+
+**Hecho (Entrega 7):** etiqueta determinística (`destructivo`/`manual`/
+`allowlisted`) y su motivo en los permisos pendientes del asistente, visible sin
+key; el asistente aplica el mismo flujo de allowlist/Jev en modo sombra/on.
+
+**Hecho (Entrega 8):** tarjeta de análisis tipado en el run (causa, ajuste,
+reintento, paso débil, si reemplazó al análisis LLM, costo y resultado real).
+
 **Prioridad:** completo (seguimiento de resultados con runs reales).
 
 ---

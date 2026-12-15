@@ -1,14 +1,17 @@
 # Decisiones con Jev (Jev Ready) — plan de entregas
 
-Fecha: 2026-12-14
-Estado: Entregas 1, 2 y 3 mergeadas en `development` (PR #29, #30 y #31).
-Entregas 4 y 5 implementadas juntas en `feat/decisiones-con-jev-entrega-4-5`
-(sale de `development`, PR pendiente de revisión) con `VERSION` `0.5.0`.
+Fecha: 2026-12-15
+Estado: Entregas 1–5 mergeadas en `development` (PR #29–#32); `VERSION` quedó
+en `0.4.0` tras PR #33. Entregas 6, 7 y 8 implementadas en
+`feat/decisiones-con-jev-entrega-6-8` (sale de `development`, PR pendiente de
+revisión). El guard de CI ahora exige bump de `VERSION` solo al promover
+`development` a `main`, no en PR internas a `development`.
 
 Flujo acordado: features nuevas salen de `main`, las entregas continuas salen
 de `development`. Las PR se revisan contra `development`; cuando todo
-`development` está en verde y aprobado pasa a `main`. Si una PR toca código de
-la suite, sube `VERSION` según el guard del CI.
+`development` está en verde y aprobado pasa a `main`. El bump de `VERSION` se
+hace una sola vez en la PR de promoción a `main`; las PR internas a
+`development` no lo exigen.
 
 ## Intención
 
@@ -38,10 +41,12 @@ latencia extra.
   run; error/timeout = fallback al comportamiento actual, registrado.
 - **Estado mínimo:** solo el resumen necesario para juzgar; sin valores ni
   nombres de secretos agregados desde el vault, sin rutas locales innecesarias,
-  sin repo completo. A OpenRouter viajan textos acotados y sin redacción:
-  título/objetivo/salida truncada/error/tokens/costo; para permisos,
-  acción/comando/recursos/mensaje; para ruteo, plan/etapa/objetivo; para
-  revisión de plan, resumen de historial. No hay que poner secretos en
+  sin repo completo. A OpenRouter viajan textos acotados; los estados de
+  E1–E5 (paso, permisos, ruteo, revisión de plan) no redactan texto libre:
+  título/objetivo/salida truncada/error/tokens/costo; acción/comando/recursos/
+  mensaje; plan/etapa/objetivo; resumen de historial. El análisis tipado de E8
+  **sí** redacta secretos, credenciales, tokens y rutas de usuario antes de
+  enviar y trunca salida/error por paso. No hay que poner secretos en
   instrucciones, salidas, comandos ni permisos.
 - **Nunca:** auto-aprobar acciones destructivas, quitar gates humanos existentes
   o reemplazar el modelo que ejecuta los nodos. Jev juzga, no trabaja.
@@ -120,7 +125,7 @@ latencia extra.
 - Nota de implementación: `VERSION` sube a `0.4.0` por el guard de CI del flujo
   `development`.
 
-### Entrega 4 — Fallos y permisos (implementada en `feat/decisiones-con-jev-entrega-4-5`)
+### Entrega 4 — Fallos y permisos (mergeada con Entrega 5 en `feat/decisiones-con-jev-entrega-4-5`)
 
 - [x] Circuit breaker de Jev: tras 3 fallos consecutivos del proveedor, corta
       llamadas automáticas durante 30 s y hace una sonda al enfriar; estado
@@ -145,7 +150,7 @@ latencia extra.
 - Aceptación: fallos transitorios no matan el run; destructivos siempre esperan
   humano.
 
-### Entrega 5 — Ruteo de modelo y optimización de planes (implementada en `feat/decisiones-con-jev-entrega-4-5`)
+### Entrega 5 — Ruteo de modelo y optimización de planes (mergeada con Entrega 4 en `feat/decisiones-con-jev-entrega-4-5`)
 
 - [x] Ruteo de modelo por nodo: pregunta `model_route` (económico/fuerte) con
       umbral 0.90 antes del paso; `shadow` registra sin aplicar, `on` aplica con
@@ -164,6 +169,78 @@ latencia extra.
 - Aceptación: propuestas de ajuste y ahorro medibles sin cambiar la historia
   inmutable de runs pasados.
 
+### Entrega 6 — Coherencia de datos y calibración (implementada en `feat/decisiones-con-jev-entrega-6-8`)
+
+- [x] Resultado real (`outcome` = `correct`/`incorrect`/`inconclusive`) junto a
+      cada decisión de paso, fallo, ruteo, permiso y análisis, con
+      `outcome_source` (`run_result`, `human`, `post_hoc`), `labeled_at`,
+      `outcome_note` y `damaging`. Nunca se deriva del verbo de Jev: sale del
+      resultado del run o de una etiqueta humana/post-hoc.
+- [x] Permisos: auto-aprobado + run fallido = falso positivo dañino
+      (`damaging=true`); permite post-hoc marcar daño tras revisión. El estado
+      "permitido" no se confunde con "correcto".
+- [x] Calibración determinística por tipo (`step`/`failure`/`route`/`permission`/
+      `analysis`) y por rango de probabilidad (`<0.50`, `0.50-0.70`,
+      `0.70-0.80`, `0.80-0.90`, `0.90-0.95`, `0.95-1.00`) con totales,
+      etiquetados, aciertos, falsos positivos, dañinos, destructivos
+      auto-aprobados, costo, cota superior FP 95% (Wilson) y cerca del umbral.
+- [x] Criterio escrito en la vista: permisos ≥ 100 etiquetados con 0 dañinos y
+      0 destructivos auto-aprobados; pasos/fallos/ruteo ≥ 50 etiquetados cada
+      uno y ≥ 25 cerca del umbral por tipo; la promoción a `on` siempre es
+      manual por proyecto (ningún umbral enciende nada solo). Canary: proyecto
+      en `shadow` y `on` solo en un plan o paso concreto.
+- [x] API: `GET /api/jev/calibration?project_id=`,
+      `GET /api/jev/calibration/export?project_id=` (JSONL sin secretos) y
+      `POST /api/jev/decisions/{decisionID}/outcome` (etiqueta humana/post-hoc).
+      Web y desktop muestran calibración y exportan JSONL.
+- [x] Exportación JSONL con proyección segura: sin prompts, salidas, comandos,
+      recursos ni mensajes.
+- [x] Tests: etiquetado automático y post-hoc, permiso dañino tras run fallido,
+      buckets, Wilson, criterio, export sin secretos, API y UI/desktop.
+
+### Entrega 7 — Allowlist del sistema y permisos del asistente (implementada en `feat/decisiones-con-jev-entrega-6-8`)
+
+- [x] Clasificador determinístico `permissions.Classify` reutilizable sin key:
+      etiqueta `destructive`/`manual`/`allowlisted`, orden estable y motivo;
+      solo etiqueta/ordena, nunca aprueba sola. Endpoint
+      `POST /api/permissions/classify` y etiqueta visible en permisos
+      pendientes de run y asistente (web/desktop).
+- [x] Permisos del asistente global al mismo flujo: allowlist primero, con
+      proyecto resoluble para paths/symlinks (sin proyecto todo va a humano),
+      destructivo siempre humano sin preguntar a Jev, modo `shadow` audita sin
+      aplicar, y en `on` solo `low` ≥ 0.90 responde `once`.
+- [x] Auditoría propia del asistente (`assistant_permission_audits`) incluida
+      en la calibración/export por proyecto y etiquetado post-hoc.
+- [x] Sin key: sin llamadas, sin errores, sin respuestas automáticas y sin
+      rastro; el clasificador determinístico sigue funcionando solo para
+      etiquetar/ordenar.
+- [x] Tests: clasificador, destructivo sin Jev en todos los modos, fuera de
+      allowlist en `on`, sombra sin aplicar, auto-aprobado `once`, sin key sin
+      rastro, espera con polling del asistente y API ordenada.
+
+### Entrega 8 — Análisis tipado de runs (implementada en `feat/decisiones-con-jev-entrega-6-8`)
+
+- [x] Una sola llamada de Jev al cierre del run con cuatro preguntas cerradas
+      tipadas: causa (`success`/`fixable_failure`/`permanent_failure`/
+      `costly_success`/`unclear`), ajuste del plan (`keep`/`adjust`/`human`),
+      reintento (`retry`/`skip`) y paso débil (`none`/`step_N`/`other`).
+- [x] `JevAnalysis` persistido en el run (`jev_analysis`) y visible en web y
+      desktop con probabilidades, umbral, costo, fallback y resultado real.
+- [x] Estado acotado y **redactado**: trunca salida/error por paso, oculta
+      tokens/API keys/passwords/Bearer/URLs con credenciales y rutas de usuario,
+      sin ruta local del proyecto ni repo completo.
+- [x] En `shadow` guarda el resultado tipado y el análisis LLM actual sigue
+      ejecutándose automáticamente para comparar lado a lado
+      (`compared_with_llm=true`).
+- [x] En `on` reemplaza al análisis LLM solo si todas las respuestas superan el
+      umbral 0.90, el run es simple (≤ 4 pasos, todos cerrados, salida total
+      acotada); si no, debajo del umbral o fallback, cae al análisis LLM actual.
+- [x] Medición de ahorro/calidad vía calibración tipo `analysis` (costo, hits y
+      FP); sin apagar el análisis LLM global.
+- [x] Tests: una sola llamada, cuatro preguntas, redacción, respuesta inválida,
+      umbral, run simple/complejo, fallback, reemplazo sin opencode, comparación
+      sombra y sin key sin rastro.
+
 ## Reglas de seguridad (todas las entregas)
 
 1. Probabilidad de la opción elegida supera 0.90 para actuar; si no, decide el
@@ -173,9 +250,15 @@ latencia extra.
 4. Fallo seguro: timeout 2 s, sin reintentos de la llamada a Jev; fallback
    inmediato y registrado.
 5. Estado mínimo acotado, documentado y sin valores ni nombres de secretos.
-   Título, objetivo y salida truncada viajan sin redacción a OpenRouter.
+   Los estados de E1–E5 truncan texto libre sin redactarlo; el análisis tipado
+   de E8 redacta secretos y rutas de usuario antes de enviar.
 6. Sin key: sin errores, sin toggles rotos, sin latencia ni rastro.
 7. Desktop siempre por API HTTP, sin lógica duplicada en MyGo.
+8. Promoción a `on`: manual por proyecto, con criterio de calibración revisado;
+   nunca automática por cruzar un número. Permisos destructivos siempre humano.
+9. Export JSONL de calibración sin prompts, salidas, comandos, recursos ni
+   mensajes: solo identificadores, respuestas, probabilidades, costos y
+   etiquetas de resultado.
 
 ## Verificación por entrega
 

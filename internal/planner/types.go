@@ -18,6 +18,19 @@ const (
 	JevModeOn     = "on"
 )
 
+// Ground-truth outcomes attached to a Jev decision after the fact. They never
+// come from Jev's own proposed action: they come from the run result or from a
+// human/post-hoc label.
+const (
+	JevOutcomeCorrect      = "correct"
+	JevOutcomeIncorrect    = "incorrect"
+	JevOutcomeInconclusive = "inconclusive"
+
+	JevOutcomeSourceRunResult = "run_result"
+	JevOutcomeSourceHuman     = "human"
+	JevOutcomeSourcePostHoc   = "post_hoc"
+)
+
 // MaxProjectDescription is the compact brief budget for a project. The runner
 // sends this text with every step, so it must stay short enough to be useful
 // without repeating a full repository survey on every step.
@@ -123,16 +136,17 @@ type Step struct {
 }
 
 type Run struct {
-	ID         string     `json:"id"`
-	PlanID     string     `json:"plan_id"`
-	Title      string     `json:"title"`
-	TaskID     *string    `json:"task_id,omitempty"`
-	Status     string     `json:"status"`
-	Trigger    string     `json:"trigger"`
-	Error      string     `json:"error,omitempty"`
-	StartedAt  time.Time  `json:"started_at"`
-	FinishedAt *time.Time `json:"finished_at,omitempty"`
-	Steps      []RunStep  `json:"steps"`
+	ID          string       `json:"id"`
+	PlanID      string       `json:"plan_id"`
+	Title       string       `json:"title"`
+	TaskID      *string      `json:"task_id,omitempty"`
+	Status      string       `json:"status"`
+	Trigger     string       `json:"trigger"`
+	Error       string       `json:"error,omitempty"`
+	StartedAt   time.Time    `json:"started_at"`
+	FinishedAt  *time.Time   `json:"finished_at,omitempty"`
+	Steps       []RunStep    `json:"steps"`
+	JevAnalysis *JevAnalysis `json:"jev_analysis,omitempty"`
 }
 
 type RunStep struct {
@@ -174,6 +188,7 @@ type RunStep struct {
 // Applied is false: Jev's proposed action is recorded without changing the
 // run. Fallback decisions record why Jev could not be used.
 type JevDecision struct {
+	ID             string             `json:"id,omitempty"`
 	Mode           string             `json:"mode,omitempty"`
 	Question       string             `json:"question"`
 	Options        map[string]string  `json:"options,omitempty"`
@@ -198,10 +213,17 @@ type JevDecision struct {
 	FailureClass        string  `json:"failure_class,omitempty"`
 	FailureProbability  float64 `json:"failure_probability,omitempty"`
 	FailureThresholdMet bool    `json:"failure_threshold_met,omitempty"`
+	// Ground-truth outcome (E6). Never derived from Jev's own action alone.
+	Outcome       string     `json:"outcome,omitempty"`
+	OutcomeSource string     `json:"outcome_source,omitempty"`
+	LabeledAt     *time.Time `json:"labeled_at,omitempty"`
+	OutcomeNote   string     `json:"outcome_note,omitempty"`
+	Damaging      bool       `json:"damaging,omitempty"`
 }
 
 // JevRouting is the audited model-routing suggestion made before a step.
 type JevRouting struct {
+	ID             string             `json:"id,omitempty"`
 	Mode           string             `json:"mode,omitempty"`
 	Question       string             `json:"question"`
 	Options        map[string]string  `json:"options,omitempty"`
@@ -223,13 +245,21 @@ type JevRouting struct {
 	CostUSD        float64            `json:"cost_usd,omitempty"`
 	LatencyMS      int                `json:"latency_ms,omitempty"`
 	CreatedAt      time.Time          `json:"created_at"`
+	// Ground-truth outcome (E6).
+	Outcome       string     `json:"outcome,omitempty"`
+	OutcomeSource string     `json:"outcome_source,omitempty"`
+	LabeledAt     *time.Time `json:"labeled_at,omitempty"`
+	OutcomeNote   string     `json:"outcome_note,omitempty"`
+	Damaging      bool       `json:"damaging,omitempty"`
 }
 
 // JevPermissionDecision audits a tool-level permission pre-classification.
 // AutoApproved can only be true for low risk above threshold and never for a
 // destructively-classified request.
 type JevPermissionDecision struct {
+	ID             string             `json:"id,omitempty"`
 	RequestID      string             `json:"request_id"`
+	SessionID      string             `json:"session_id,omitempty"`
 	Mode           string             `json:"mode,omitempty"`
 	Question       string             `json:"question"`
 	Options        map[string]string  `json:"options,omitempty"`
@@ -253,6 +283,56 @@ type JevPermissionDecision struct {
 	CostUSD        float64            `json:"cost_usd,omitempty"`
 	LatencyMS      int                `json:"latency_ms,omitempty"`
 	CreatedAt      time.Time          `json:"created_at"`
+	// Ground-truth outcome (E6): allowed is not the same as correct.
+	Outcome       string     `json:"outcome,omitempty"`
+	OutcomeSource string     `json:"outcome_source,omitempty"`
+	LabeledAt     *time.Time `json:"labeled_at,omitempty"`
+	OutcomeNote   string     `json:"outcome_note,omitempty"`
+	Damaging      bool       `json:"damaging,omitempty"`
+}
+
+// JevAnalysis is the typed, closed-question post-run review (E8). It is stored
+// once on the run and can replace the free-form LLM analysis only when Jev is
+// in mode on, above threshold, for a simple run.
+type JevAnalysis struct {
+	ID                      string                       `json:"id,omitempty"`
+	Mode                    string                       `json:"mode,omitempty"`
+	Cause                   string                       `json:"cause,omitempty"`
+	CauseProbability        float64                      `json:"cause_probability,omitempty"`
+	CauseProbabilities      map[string]float64           `json:"cause_probabilities,omitempty"`
+	PlanAdjustment          string                       `json:"plan_adjustment,omitempty"`
+	PlanAdjustProbability   float64                      `json:"plan_adjustment_probability,omitempty"`
+	PlanAdjustProbabilities map[string]float64           `json:"plan_adjustment_probabilities,omitempty"`
+	RetryRecommendation     string                       `json:"retry_recommendation,omitempty"`
+	RetryProbability        float64                      `json:"retry_probability,omitempty"`
+	RetryProbabilities      map[string]float64           `json:"retry_probabilities,omitempty"`
+	WeakStep                string                       `json:"weak_step,omitempty"`
+	WeakStepProbability     float64                      `json:"weak_step_probability,omitempty"`
+	WeakStepProbabilities   map[string]float64           `json:"weak_step_probabilities,omitempty"`
+	WeakStepIndex           int                          `json:"weak_step_index,omitempty"`
+	WeakStepTitle           string                       `json:"weak_step_title,omitempty"`
+	Options                 map[string]map[string]string `json:"options,omitempty"`
+	Threshold               float64                      `json:"threshold"`
+	ThresholdMet            bool                         `json:"threshold_met"`
+	SimpleRun               bool                         `json:"simple_run,omitempty"`
+	ReplacedLLM             bool                         `json:"replaced_llm,omitempty"`
+	ComparedWithLLM         bool                         `json:"compared_with_llm,omitempty"`
+	SkippedReason           string                       `json:"skipped_reason,omitempty"`
+	Fallback                bool                         `json:"fallback"`
+	FallbackReason          string                       `json:"fallback_reason,omitempty"`
+	Model                   string                       `json:"model,omitempty"`
+	ModelUsed               string                       `json:"model_used,omitempty"`
+	InputTokens             int                          `json:"input_tokens,omitempty"`
+	OutputTokens            int                          `json:"output_tokens,omitempty"`
+	CostUSD                 float64                      `json:"cost_usd,omitempty"`
+	LatencyMS               int                          `json:"latency_ms,omitempty"`
+	CreatedAt               time.Time                    `json:"created_at"`
+	// Ground-truth outcome (E6).
+	Outcome       string     `json:"outcome,omitempty"`
+	OutcomeSource string     `json:"outcome_source,omitempty"`
+	LabeledAt     *time.Time `json:"labeled_at,omitempty"`
+	OutcomeNote   string     `json:"outcome_note,omitempty"`
+	Damaging      bool       `json:"damaging,omitempty"`
 }
 
 type Channel struct {

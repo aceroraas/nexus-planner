@@ -23,6 +23,29 @@ type featureJudge struct {
 	permDecision  jev.PermissionDecision
 	permErr       error
 	permCalls     int
+
+	analysisDecision *jev.RunAnalysisDecision
+	analysisErr      error
+	analysisCalls    int
+}
+
+func (f *featureJudge) AnalyzeRun(_ context.Context, _ jev.RunAnalysisInput) (jev.RunAnalysisDecision, error) {
+	f.auxMu.Lock()
+	defer f.auxMu.Unlock()
+	f.analysisCalls++
+	if f.analysisErr != nil {
+		return jev.RunAnalysisDecision{}, f.analysisErr
+	}
+	if f.analysisDecision == nil {
+		return jev.RunAnalysisDecision{}, jev.ErrNotConfigured
+	}
+	return *f.analysisDecision, nil
+}
+
+func (f *featureJudge) analysisCallCount() int {
+	f.auxMu.Lock()
+	defer f.auxMu.Unlock()
+	return f.analysisCalls
 }
 
 func (f *featureJudge) JudgeRoute(_ context.Context, _ jev.RouteInput) (jev.RouteDecision, error) {
@@ -359,10 +382,7 @@ func TestPermissionDestructiveNeverAutoApprovedInAnyMode(t *testing.T) {
 			if oc.replyCount() != 0 {
 				t.Fatalf("respondió opencode con %v", oc.replies)
 			}
-			wantCalls := 1 // on: allowlist corta antes de Jev; shadow: clasifica para auditar; off: no llama
-			if mode == planner.JevModeOn || mode == planner.JevModeOff {
-				wantCalls = 0
-			}
+			wantCalls := 0 // destructivo se detecta determinísticamente antes de Jev en cualquier modo
 			if judge.permCallCount() != wantCalls {
 				t.Fatalf("calls=%d, quiero %d", judge.permCallCount(), wantCalls)
 			}

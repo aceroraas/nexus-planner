@@ -55,7 +55,7 @@ export function AssistantPermissions({ active }: { active: boolean }) {
       <div className="panel-head tight">
         <div>
           <h2><ShieldWarning size={16} /> Permiso del asistente</h2>
-          <p>opencode espera tu decisión para seguir. <strong>Permitir siempre</strong> queda guardado para el asistente global.</p>
+          <p>opencode espera tu decisión para seguir. La etiqueta determinística (allowlist / destructivo) funciona sin key y nunca aprueba sola. <strong>Permitir siempre</strong> queda guardado para el asistente global.</p>
         </div>
       </div>
       <div className="permission-list">
@@ -63,7 +63,13 @@ export function AssistantPermissions({ active }: { active: boolean }) {
           <div key={request.id} className="permission-card">
             <div>
               <strong>{request.action}</strong>
+              {request.classification && (
+                <span className={`mini-badge ${request.classification.destructive ? 'jev-inactive' : request.classification.allowlisted ? 'jev-active' : ''}`}>
+                  {request.classification.label === 'destructive' ? 'destructivo · humano' : request.classification.allowlisted ? 'allowlisted' : 'manual · humano'}
+                </span>
+              )}
               <small>{request.resources.join(', ') || request.message || 'sin detalle'}</small>
+              {request.classification?.reason && <small>{request.classification.reason}</small>}
             </div>
             <div className="permission-actions">
               <button className="btn btn-accent" disabled={replying === request.id} onClick={() => void reply(request, 'once')}>Permitir una vez</button>

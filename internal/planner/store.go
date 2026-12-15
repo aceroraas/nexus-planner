@@ -237,6 +237,14 @@ CREATE TABLE IF NOT EXISTS jev_config (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS assistant_permission_audits (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL DEFAULT '',
+  session_id TEXT NOT NULL DEFAULT '',
+  record TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_assistant_permission_audits ON assistant_permission_audits(project_id, created_at);
 CREATE TABLE IF NOT EXISTS global_assistant_messages (
   id TEXT PRIMARY KEY,
   role TEXT NOT NULL,
@@ -305,6 +313,7 @@ CREATE TABLE IF NOT EXISTS secrets (
 		{"run_steps", "jev_decision", "TEXT NOT NULL DEFAULT ''"},
 		{"run_steps", "jev_routing", "TEXT NOT NULL DEFAULT ''"},
 		{"run_steps", "jev_permissions", "TEXT NOT NULL DEFAULT '[]'"},
+		{"runs", "jev_analysis", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := s.ensureColumn(ctx, col.table, col.name, col.def); err != nil {
 			return err
@@ -916,8 +925,9 @@ func (s *Store) GetRun(ctx context.Context, id string) (Run, error) {
 	var task sql.NullString
 	var finished sql.NullString
 	var started string
-	err := s.db.QueryRowContext(ctx, `SELECT id,plan_id,title,task_id,status,trigger,error,started_at,finished_at FROM runs WHERE id=?`, id).
-		Scan(&r.ID, &r.PlanID, &r.Title, &task, &r.Status, &r.Trigger, &r.Error, &started, &finished)
+	var jevAnalysis string
+	err := s.db.QueryRowContext(ctx, `SELECT id,plan_id,title,task_id,status,trigger,error,started_at,finished_at,jev_analysis FROM runs WHERE id=?`, id).
+		Scan(&r.ID, &r.PlanID, &r.Title, &task, &r.Status, &r.Trigger, &r.Error, &started, &finished, &jevAnalysis)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrNotFound
 	}
@@ -928,6 +938,13 @@ func (s *Store) GetRun(ctx context.Context, id string) (Run, error) {
 	r.FinishedAt = parseStampPtr(finished)
 	if task.Valid && task.String != "" {
 		r.TaskID = &task.String
+	}
+	if raw := strings.TrimSpace(jevAnalysis); raw != "" {
+		var a JevAnalysis
+		if err := json.Unmarshal([]byte(raw), &a); err != nil {
+			return r, fmt.Errorf("decode jev_analysis: %w", err)
+		}
+		r.JevAnalysis = &a
 	}
 	r.Steps, err = s.ListRunSteps(ctx, r.ID)
 	return r, err
@@ -1081,7 +1098,7 @@ func (s *Store) RetryRunFrom(ctx context.Context, runID, stepID string) (Run, in
 			title = task.Title
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE runs SET title=?, status=?, error='', started_at=?, finished_at=NULL WHERE id=?`,
+	if _, err := tx.ExecContext(ctx, `UPDATE runs SET title=?, status=?, error='', started_at=?, finished_at=NULL, jev_analysis='' WHERE id=?`,
 		title, RunQueued, stamp(now()), runID); err != nil {
 		return Run{}, 0, nil, err
 	}
@@ -1121,6 +1138,7 @@ func (s *Store) UpdateRunStep(ctx context.Context, rs RunStep) error {
 	if rs.FinishedAt != nil {
 		finished = stamp(*rs.FinishedAt)
 	}
+	ensureRunStepJevIDs(&rs)
 	decision := ""
 	if len(rs.JevDecisions) > 0 {
 		raw, err := json.Marshal(rs.JevDecisions)
