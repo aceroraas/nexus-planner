@@ -460,9 +460,17 @@ type Session struct {
 }
 
 type Tokens struct {
-	Input     int `json:"input"`
-	Output    int `json:"output"`
-	Reasoning int `json:"reasoning"`
+	Input     int         `json:"input"`
+	Output    int         `json:"output"`
+	Reasoning int         `json:"reasoning"`
+	Cache     TokensCache `json:"cache"`
+}
+
+// TokensCache mirrors opencode 2.5's per-session token cache accounting
+// (tokens.cache.read / tokens.cache.write).
+type TokensCache struct {
+	Read  int `json:"read"`
+	Write int `json:"write"`
 }
 
 type createSession struct {

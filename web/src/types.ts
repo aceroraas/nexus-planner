@@ -83,6 +83,16 @@ export type JevDecision = {
   failure_class?: string
   failure_probability?: number
   failure_threshold_met?: boolean
+  failure_outcome?: string
+  failure_outcome_source?: string
+  failure_labeled_at?: string | null
+  failure_damaging?: boolean
+  attempt?: number
+  cache_read_tokens?: number
+  cache_write_tokens?: number
+  retry_outcome?: string
+  human_decision?: string
+  wait_ms?: number
   outcome?: string
   outcome_source?: string
   labeled_at?: string | null
@@ -113,6 +123,9 @@ export type JevRouting = {
   cost_usd?: number
   latency_ms?: number
   created_at: string
+  attempt?: number
+  cache_read_tokens?: number
+  cache_write_tokens?: number
   outcome?: string
   outcome_source?: string
   labeled_at?: string | null
@@ -147,6 +160,12 @@ export type JevPermissionDecision = {
   cost_usd?: number
   latency_ms?: number
   created_at: string
+  attempt?: number
+  cache_read_tokens?: number
+  cache_write_tokens?: number
+  human_decision?: string
+  resolved_at?: string | null
+  wait_ms?: number
   outcome?: string
   outcome_source?: string
   labeled_at?: string | null
@@ -183,6 +202,8 @@ export type JevAnalysis = {
   model_used?: string
   input_tokens?: number
   output_tokens?: number
+  cache_read_tokens?: number
+  cache_write_tokens?: number
   cost_usd?: number
   latency_ms?: number
   created_at: string
@@ -201,10 +222,16 @@ export type CalibrationBucket = {
   labeled: number
   hits: number
   false_positives: number
+  false_negatives: number
+  human_gate_hits: number
   damaging_false_positives: number
+  destructive_auto_approved: number
   inconclusive: number
   unlabeled: number
+  fallbacks: number
   cost_usd: number
+  avg_latency_ms: number
+  latency_samples?: number
   fp_upper_95: number
 }
 
@@ -214,15 +241,40 @@ export type CalibrationType = {
   labeled: number
   hits: number
   false_positives: number
+  false_negatives: number
+  human_gate_hits: number
   damaging_false_positives: number
   destructive_auto_approved: number
   inconclusive: number
   unlabeled: number
+  fallbacks: number
+  fallbacks_by_reason: Record<string, number>
   cost_usd: number
+  avg_latency_ms: number
   fp_upper_95: number
   near_threshold: number
   near_threshold_labeled: number
   buckets: CalibrationBucket[]
+}
+
+export type CalibrationFallback = { type?: string; reason: string; count: number }
+
+export type CalibrationBaseline = {
+  runs_total: number
+  runs_completed: number
+  runs_failed: number
+  runs_canceled: number
+  steps_total: number
+  steps_completed: number
+  steps_failed: number
+  input_tokens: number
+  cache_read_tokens: number
+  cache_write_tokens: number
+  output_tokens: number
+  reasoning_tokens: number
+  cost_usd: number
+  avg_step_duration_ms: number
+  step_success_rate: number
 }
 
 export type ActivationCriterion = {
@@ -230,8 +282,10 @@ export type ActivationCriterion = {
   min_other_type_decisions: number
   min_near_threshold_decisions: number
   near_threshold_low: number
+  max_permission_false_positives: number
   max_damaging_false_positives: number
   max_destructive_auto_approved: number
+  max_judgment_false_positive_rate: number
   requires_manual_activation: boolean
   ready: boolean
   reasons: string[]
@@ -240,11 +294,57 @@ export type ActivationCriterion = {
 export type CalibrationReport = {
   generated_at: string
   project_id?: string
+  telemetry_enabled: boolean
+  explicit?: 'on' | 'off' | ''
+  derived_from_jev?: boolean
+  window_start?: string | null
+  retention_days: number
+  last_purge_at?: string | null
+  threshold?: number
   records: number
   types: CalibrationType[]
+  fallbacks_by_reason: CalibrationFallback[]
+  baseline?: CalibrationBaseline
   criterion: ActivationCriterion
   ready_for_on: boolean
   notes: string[]
+}
+
+export type JevPlanReview = {
+  id?: string
+  plan_id?: string
+  project_id?: string
+  mode?: string
+  question: string
+  options?: Record<string, string>
+  choice?: string
+  probability?: number
+  threshold: number
+  threshold_met: boolean
+  fallback: boolean
+  fallback_reason?: string
+  skipped_reason?: string
+  cost_usd?: number
+  latency_ms?: number
+  created_at?: string
+  outcome?: string
+  outcome_source?: string
+  labeled_at?: string | null
+  outcome_note?: string
+  damaging?: boolean
+}
+
+export type TelemetryState = {
+  enabled: boolean
+  explicit?: 'on' | 'off' | ''
+  derived_from_jev: boolean
+  window_start?: string | null
+  retention_days: number
+  max_learning_rows?: number
+  last_purge_at?: string | null
+  simple_records: number
+  learned_outcomes: number
+  security_records: number
 }
 
 export type PlanStepHistory = {
@@ -350,11 +450,20 @@ export type RunStep = {
   error?: string
   input_tokens: number
   output_tokens: number
+  cache_read_tokens?: number
+  cache_write_tokens?: number
+  reasoning_tokens?: number
   cost_usd: number
   prior_input_tokens?: number
   prior_output_tokens?: number
+  prior_cache_read_tokens?: number
+  prior_cache_write_tokens?: number
+  prior_reasoning_tokens?: number
   prior_cost_usd?: number
   prior_session_ids?: string[]
+  attempt?: number
+  human_wait_ms?: number
+  permission_wait_ms?: number
   started_at?: string | null
   finished_at?: string | null
   jev_decision?: JevDecision

@@ -429,6 +429,46 @@ En **Decisiones con Jev** (barra lateral):
   acotada); si no o ante fallback, cae al análisis LLM actual. El análisis LLM
   global no se apaga y el ahorro/calidad se mide en la calibración tipo
   `analysis`.
+- **Telemetría y calibración ampliada (E6, 2026-12-15)**: interruptor global
+  **Recolectar telemetría para mejoras** (`GET/PUT /api/telemetry`) visible en
+  web y desktop. Sin preferencia explícita queda encendida si hay key Jev y
+  apagada sin key; una preferencia guardada manda siempre y quitar la key solo
+  detiene las llamadas a Jev, no la recolección autorizada. Apagada no se
+  guarda nada nuevo para calibración/harness/tokens ni se exporta ni se llama a
+  Jev para juicio/ruteo/revisión/diagnóstico, pero se conserva la auditoría
+  mínima de seguridad de permisos (allowlist, destructivo, riesgo,
+  probabilidad, auto-aprobado), sin outcome/costo/tokens de mejora.
+  - **Capas**: lo aprendido (`jev_learning_outcomes`, agregados y baseline)
+    sobrevive al borrado de runs/planes y a limpiar telemetría; solo se borra
+    manualmente con **Vaciar aprendizaje** (confirmación), que también borra la
+    auditoría de seguridad. **Borrar telemetría guardada** borra solo registros
+    simples (intentos de paso, eventos de espera/aprobación, revisiones de
+    plan), sin tocar lo aprendido. Retención de simples: 365 días (configurable
+    por API entre 1 y 3650); al purgar se compactan detalles viejos contra
+    agregados ya mantenidos y se poda el detalle aprendido por encima de
+    50.000 filas sin perder agregados.
+  - **Métricas**: por paso/intento se guardan tokens entrada/salida, caché
+    leída/escrita de opencode 2.5.1, razonamiento, costo, duración, espera
+    humana y espera de permiso; Jev guarda caché si su payload lo trae (el
+    payload real actual no lo envía). Outcomes enlazados al resultado real,
+    reintento (`worked`/`failed`), decisiones humanas y aprobaciones.
+  - **Calibración**: `GET /api/jev/calibration` (solo lectura, funciona sin key
+    sobre agregados guardados) con buckets `<0.70`, `0.70-0.85`, `0.85-0.90`,
+    `0.90-0.95`, `0.95-0.99`, `0.99+`; total, aciertos, falsos positivos,
+    falsos negativos (propuesta correcta no aplicada en shadow/bajo umbral/
+    fallback/humano), aciertos del gate humano, dañinos, destructivos
+    auto-aprobados, fallbacks por motivo, costo, latencia media, cota Wilson
+    95% y línea base de éxitos. `GET /api/jev/calibration/export` exporta JSONL
+    seguro (pregunta, opciones, elección, herramienta, probabilidad, outcome,
+    costo; nunca comandos crudos, recursos ni salidas) y se deshabilita con
+    telemetría apagada. Criterio de activación manual: permisos ≥100
+    etiquetados con 0 FP/0 dañinos/0 destructivos auto; pasos/fallos/ruteo ≥50
+    y ≥25 cerca del umbral por tipo; tope de FP de juicio/ruteo/análisis ≤1%.
+    Reglas humanas: `low` aprobado = falso negativo de activación; `low`
+    rechazado = acierto del gate; `high` aprobado = falso positivo de riesgo.
+  - **Revisión de plan**: `POST /api/plans/{id}/review` persiste la decisión
+    (`GET /api/plans/{id}/reviews`); con telemetría apagada no llama a Jev y
+    responde “Telemetría apagada” con el historial determinístico.
 
 ## Seguridad
 

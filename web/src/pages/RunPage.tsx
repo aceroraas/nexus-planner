@@ -9,6 +9,7 @@ import {
   Sparkle,
   Coins,
   Cpu,
+  Database,
   Hash,
   ShieldWarning,
   Stop,
@@ -642,6 +643,12 @@ function StepDetail({
         <span><Hash size={14} /> {step.input_tokens} in / {step.output_tokens} out</span>
         <span><Coins size={14} /> ${step.cost_usd.toFixed(4)}</span>
         {step.started_at && <span><Clock size={14} /> {duration(step.started_at, step.finished_at)}</span>}
+        {(step.cache_read_tokens ?? 0) > 0 || (step.cache_write_tokens ?? 0) > 0 ? (
+          <span><Database size={14} /> caché {step.cache_read_tokens ?? 0} leída / {step.cache_write_tokens ?? 0} escrita</span>
+        ) : null}
+        {(step.reasoning_tokens ?? 0) > 0 && <span><Brain size={14} /> razonamiento {step.reasoning_tokens}</span>}
+        {(step.human_wait_ms ?? 0) > 0 && <span><Clock size={14} /> espera humana {step.human_wait_ms} ms</span>}
+        {(step.permission_wait_ms ?? 0) > 0 && <span><ShieldWarning size={14} /> espera permiso {step.permission_wait_ms} ms</span>}
       </div>
     </section>
   )
@@ -705,6 +712,7 @@ function JevPermissionsBox({ permissions }: { permissions: JevPermissionDecision
               <code>{p.action}</code>{(p.resources?.length ?? 0) > 0 ? ` · ${p.resources?.join(' ')}` : ''}
             </span>
             {p.risk && <span className="jev-decision-meta">riesgo {p.risk} {p.probability !== undefined ? `(${percent}%)` : ''}</span>}
+            {p.human_decision && <span className="jev-decision-meta">· humano: {p.human_decision}{p.wait_ms ? ` (${p.wait_ms} ms)` : ''}</span>}
             {p.outcome && <span className="jev-decision-meta">· resultado real: {outcomeLabel(p.outcome)}{p.damaging ? ' (dañino)' : ''}</span>}
             {p.skipped_reason && <span className="jev-decision-meta">· {p.skipped_reason}</span>}
           </div>
@@ -773,7 +781,11 @@ function JevDecisionBox({ decision, attempt, total }: { decision: JevDecision; a
         </div>
       )}
       <div className="jev-decision-meta">
+        {decision.attempt && decision.attempt > 1 ? <span>intento {decision.attempt}</span> : null}
+        {decision.retry_outcome && <span>reintento: {decision.retry_outcome === 'worked' ? 'funcionó' : 'falló'}</span>}
+        {decision.human_decision && <span>humano: {decision.human_decision}{decision.wait_ms ? ` (${decision.wait_ms} ms)` : ''}</span>}
         {decision.outcome && <span>resultado real: {outcomeLabel(decision.outcome)}</span>}
+        {decision.cache_read_tokens || decision.cache_write_tokens ? <span>caché Jev {decision.cache_read_tokens ?? 0}/{decision.cache_write_tokens ?? 0}</span> : null}
         {decision.model_used && <span>modelo {decision.model_used}</span>}
         {decision.latency_ms !== undefined && <span>latencia {decision.latency_ms} ms</span>}
         {decision.cost_usd !== undefined && <span>costo US$ {decision.cost_usd.toFixed(6)}</span>}
@@ -964,7 +976,13 @@ function sameRun(a: Run, b: Run): boolean {
       step.error === other.error &&
       step.input_tokens === other.input_tokens &&
       step.output_tokens === other.output_tokens &&
+      step.cache_read_tokens === other.cache_read_tokens &&
+      step.cache_write_tokens === other.cache_write_tokens &&
+      step.reasoning_tokens === other.reasoning_tokens &&
       step.cost_usd === other.cost_usd &&
+      step.human_wait_ms === other.human_wait_ms &&
+      step.permission_wait_ms === other.permission_wait_ms &&
+      step.attempt === other.attempt &&
       step.finished_at === other.finished_at &&
       step.session_id === other.session_id &&
       JSON.stringify(step.jev_decisions ?? step.jev_decision ?? null) === JSON.stringify(other.jev_decisions ?? other.jev_decision ?? null) &&

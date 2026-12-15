@@ -11,15 +11,15 @@ import (
 )
 
 func TestCalibrationBucketsWilsonAndActivationCriterion(t *testing.T) {
-	records := make([]planner.JevAuditRecord, 0, 200)
+	records := make([]planner.JevAuditRecord, 0, 260)
 	for i := 0; i < 100; i++ {
 		records = append(records, planner.JevAuditRecord{
 			DecisionID: fmt.Sprintf("perm-%d", i), Type: "permission", Choice: "low", Probability: 0.95,
-			Threshold: 0.90, ThresholdMet: true, AutoApproved: true, Allowlisted: true,
+			Threshold: 0.90, ThresholdMet: true, Applied: true, AutoApproved: true, Allowlisted: true,
 			Outcome: planner.JevOutcomeCorrect, OutcomeSource: planner.JevOutcomeSourceRunResult, CostUSD: 0.001,
 		})
 	}
-	for i := 0; i < 50; i++ {
+	for i := 0; i < 100; i++ {
 		records = append(records,
 			planner.JevAuditRecord{
 				DecisionID: fmt.Sprintf("step-%d", i), Type: "step", Choice: "continue", Probability: 0.93,
@@ -34,62 +34,73 @@ func TestCalibrationBucketsWilsonAndActivationCriterion(t *testing.T) {
 			},
 		)
 	}
-	// One below-threshold bucket entry and one unlabeled fallback to exercise buckets.
+	// A shadow proposal that would have been correct is a false negative, and
+	// a fallback is measured by reason instead of being discarded.
 	records = append(records, planner.JevAuditRecord{
-		DecisionID: "step-low", Type: "step", Choice: "continue", Probability: 0.40,
-		Outcome: planner.JevOutcomeIncorrect, OutcomeSource: planner.JevOutcomeSourcePostHoc,
+		DecisionID: "step-shadow", Type: "step", Choice: "continue", Probability: 0.96,
+		Threshold: 0.90, ThresholdMet: true, Applied: false,
+		Outcome: planner.JevOutcomeCorrect, OutcomeSource: planner.JevOutcomeSourceRunResult,
+	}, planner.JevAuditRecord{
+		DecisionID: "step-fallback", Type: "step", Fallback: true, FallbackReason: "No se pudo conectar con Jev",
+		Probability: 0, CostUSD: 0.00001,
 	})
 	report := Calibrate("p1", records)
 	if !report.ReadyForOn || !report.Criterion.Ready || len(report.Criterion.Reasons) != 0 {
 		t.Fatalf("criterio listo debería estar ready: %+v", report.Criterion)
 	}
-	if !report.Criterion.RequiresManualActivation || report.Criterion.MinPermissionDecisions != 100 || report.Criterion.MinNearThresholdDecisions != 25 {
+	if report.Criterion.NearThresholdLow != 0.85 || report.Criterion.MinNearThresholdDecisions != 25 ||
+		report.Criterion.MaxPermissionFalsePositives != 0 || report.Criterion.MaxJudgmentFalsePositiveRate != 0.01 {
 		t.Fatalf("criterio = %+v", report.Criterion)
 	}
 	byType := map[string]CalibrationType{}
 	for _, typ := range report.Types {
 		byType[typ.Type] = typ
+		if len(typ.Buckets) != 6 {
+			t.Fatalf("%s buckets = %+v", typ.Type, typ.Buckets)
+		}
 	}
 	perm := byType["permission"]
 	if perm.Labeled != 100 || perm.Hits != 100 || perm.FalsePositives != 0 || math.Abs(perm.CostUSD-0.1) > 1e-9 {
 		t.Fatalf("permisos = %+v", perm)
 	}
 	if perm.FPUpper95 <= 0 || perm.FPUpper95 >= 0.1 {
-		t.Fatalf("Wilson 0/100 = %f, esperaba cota chica pero > 0", perm.FPUpper95)
+		t.Fatalf("Wilson 0/100 = %f", perm.FPUpper95)
 	}
 	if WilsonUpper95(0, 0) != 1 {
 		t.Fatalf("Wilson sin muestra = %f", WilsonUpper95(0, 0))
 	}
-	if byType["failure"].Labeled != 50 || byType["route"].Labeled != 50 || byType["step"].Labeled != 51 {
-		t.Fatalf("tipos step/failure/route = %+v", report.Types)
-	}
 	step := byType["step"]
-	if step.Total != 51 || step.FalsePositives != 1 || len(step.Buckets) != 6 {
+	if step.Total != 102 || step.Hits != 100 || step.FalseNegatives != 1 || step.Fallbacks != 1 ||
+		step.Labeled != 101 || step.Buckets[0].Total != 1 || step.Buckets[3].Hits != 100 ||
+		step.Buckets[4].FalseNegatives != 1 {
 		t.Fatalf("step = %+v", step)
 	}
-	if step.Buckets[0].FalsePositives != 1 || step.Buckets[0].FPUpper95 <= 0 {
-		t.Fatalf("bucket bajo = %+v", step.Buckets[0])
+	if step.FallbacksByReason["No se pudo conectar con Jev"] != 1 {
+		t.Fatalf("fallbacks = %+v", step.FallbacksByReason)
+	}
+	if len(report.FallbacksByReason) != 1 || report.FallbacksByReason[0].Count != 1 {
+		t.Fatalf("fallbacks report = %+v", report.FallbacksByReason)
+	}
+	failure := byType["failure"]
+	if failure.Labeled != 100 || failure.Hits != 100 {
+		t.Fatalf("failure = %+v", failure)
+	}
+	if got := step.AvgLatencyMS; got != 0 {
+		t.Fatalf("latencia sin datos = %v", got)
 	}
 
-	// A damaging permission false positive, a destructive auto-approval and
-	// missing samples must block readiness with explicit reasons.
-	records = append(records,
-		planner.JevAuditRecord{
-			DecisionID: "perm-fp", Type: "permission", Choice: "low", Probability: 0.95,
-			AutoApproved: true, Allowlisted: true, Outcome: planner.JevOutcomeIncorrect,
-			OutcomeSource: planner.JevOutcomeSourcePostHoc, Damaging: true,
-		},
-		planner.JevAuditRecord{
-			DecisionID: "perm-destructive", Type: "permission", Choice: "high", Probability: 0.99,
-			AutoApproved: true, Destructive: true,
-		},
-	)
+	// Damaging permission FP blocks readiness with explicit reasons.
+	records = append(records, planner.JevAuditRecord{
+		DecisionID: "perm-fp", Type: "permission", Choice: "low", Probability: 0.95,
+		Applied: true, AutoApproved: true, Allowlisted: true, Outcome: planner.JevOutcomeIncorrect,
+		OutcomeSource: planner.JevOutcomeSourcePostHoc, Damaging: true,
+	})
 	report = Calibrate("p1", records)
 	if report.ReadyForOn {
-		t.Fatal("con falsos positivos dañinos no debe estar listo")
+		t.Fatal("con falsos positivos no debe estar listo")
 	}
 	joined := strings.Join(report.Criterion.Reasons, " | ")
-	if !strings.Contains(joined, "dañinos") || !strings.Contains(joined, "destructivos") {
+	if !strings.Contains(joined, "falsos positivos") {
 		t.Fatalf("reasons = %v", report.Criterion.Reasons)
 	}
 	small := Calibrate("p1", []planner.JevAuditRecord{
@@ -98,16 +109,21 @@ func TestCalibrationBucketsWilsonAndActivationCriterion(t *testing.T) {
 	if small.ReadyForOn || len(small.Criterion.Reasons) < 4 {
 		t.Fatalf("muestra chica no debe estar lista: %+v", small.Criterion)
 	}
+	// Legacy/Jev audit output path still emits safe JSONL.
+	raw, err := EncodeCalibrationJSONL(records[:1])
+	if err != nil || !strings.Contains(string(raw), `"decision_id":"perm-0"`) {
+		t.Fatalf("jsonl legacy = %s, %v", raw, err)
+	}
 }
 
 func TestCalibrationJSONLExportHasNoRawText(t *testing.T) {
-	records := []planner.JevAuditRecord{{
-		DecisionID: "d1", Type: "permission", ProjectID: "p1", RunID: "r1", Mode: "shadow",
-		Question: PermissionQuestion, Choice: "low", Risk: "low", Probability: 0.94,
-		Allowlisted: true, AutoApproved: false, Outcome: planner.JevOutcomeCorrect,
-		OutcomeSource: planner.JevOutcomeSourceRunResult, CostUSD: 0.0001,
+	rows := []planner.LearningDecision{{
+		DecisionID: "d1", Type: "permission", ProjectID: "p1", Mode: "shadow",
+		Question: PermissionQuestion, Options: PermissionCriteria(), Choice: "low", Risk: "low",
+		Action: "shell", Probability: 0.94, Allowlisted: true, AutoApproved: false,
+		Outcome: planner.JevOutcomeCorrect, OutcomeSource: planner.JevOutcomeSourceRunResult, CostUSD: 0.0001,
 	}}
-	raw, err := EncodeCalibrationJSONL(records)
+	raw, err := EncodeLearningJSONL(rows)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,12 +135,12 @@ func TestCalibrationJSONLExportHasNoRawText(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[0]), &decoded); err != nil {
 		t.Fatal(err)
 	}
-	for _, forbidden := range []string{"resources", "action", "message", "output", "prompt"} {
+	for _, forbidden := range []string{"resources", "message", "output", "prompt", "command"} {
 		if _, ok := decoded[forbidden]; ok {
 			t.Fatalf("el export contiene campo crudo %q: %s", forbidden, lines[0])
 		}
 	}
-	if decoded["decision_id"] != "d1" || decoded["outcome"] != "correct" {
+	if decoded["decision_id"] != "d1" || decoded["outcome"] != "correct" || decoded["action"] != "shell" {
 		t.Fatalf("decoded = %v", decoded)
 	}
 }

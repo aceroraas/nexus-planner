@@ -25,6 +25,8 @@ import (
 	"nexus/internal/opencode"
 	"nexus/internal/permissions"
 	"nexus/internal/planner"
+
+	"github.com/google/uuid"
 )
 
 // JevPermissions is the optional Decisiones con Jev capability for assistant
@@ -1809,7 +1811,11 @@ func (s *Service) ReplyGlobalPermission(ctx context.Context, requestID, decision
 		if decision == "always" {
 			_ = s.store.SetToolPolicy(ctx, "", item.Action, "allow")
 		}
-		return s.client.ReplyPermission(ctx, item.SessionID, item.ID, decision, message)
+		if err := s.client.ReplyPermission(ctx, item.SessionID, item.ID, decision, message); err != nil {
+			return err
+		}
+		_ = s.store.ResolvePermissionDecision(ctx, "", "", item.SessionID, item.ID, decision, s.store.TelemetryEnabled(ctx))
+		return nil
 	}
 	return fmt.Errorf("permiso no encontrado para el asistente global")
 }
@@ -1911,9 +1917,46 @@ func (s *Service) processGlobalPermissions(ctx context.Context, sessionID, proje
 	}
 }
 
+func uuidString() string { return uuid.NewString() }
+
 func (s *Service) saveAssistantPermissionAudit(ctx context.Context, projectID string, record planner.JevPermissionDecision) {
+	telemetryOn := s.store.TelemetryEnabled(ctx)
+	if record.ID == "" {
+		record.ID = uuidString()
+	}
+	if !telemetryOn {
+		record.InputTokens, record.OutputTokens = 0, 0
+		record.CacheReadTokens, record.CacheWriteTokens = 0, 0
+		record.CostUSD = 0
+		record.LatencyMS = 0
+		record.Outcome, record.OutcomeSource, record.OutcomeNote = "", "", ""
+		record.LabeledAt = nil
+		record.Damaging = false
+		record.WaitMS, record.ResolvedAt = 0, nil
+	}
 	if err := s.store.SaveAssistantPermissionAudit(ctx, projectID, record); err != nil {
 		s.logger.Warn("assistant.jev_permission_save", "request", record.RequestID, "err", err)
+	}
+	if err := s.store.SaveSecurityPermissionAudit(ctx, record, "", "", projectID); err != nil {
+		s.logger.Warn("assistant.jev_permission_security", "request", record.RequestID, "err", err)
+	}
+	if telemetryOn && (record.Probability > 0 || record.Fallback) {
+		row := planner.LearningDecision{
+			DecisionID: record.ID, Type: "permission", ProjectID: projectID,
+			Mode: record.Mode, Question: record.Question, Options: record.Options,
+			Choice: record.Risk, Risk: record.Risk, Action: record.Action,
+			Probability: record.Probability, Threshold: record.Threshold, ThresholdMet: record.ThresholdMet,
+			Applied: record.AutoApproved, Allowlisted: record.Allowlisted, Destructive: record.Destructive,
+			AutoApproved: record.AutoApproved, Fallback: record.Fallback, FallbackReason: record.FallbackReason,
+			SkippedReason: record.SkippedReason, CostUSD: record.CostUSD, LatencyMS: record.LatencyMS,
+			CacheReadTokens: record.CacheReadTokens, CacheWriteTokens: record.CacheWriteTokens,
+			Outcome: record.Outcome, OutcomeSource: record.OutcomeSource, OutcomeNote: record.OutcomeNote,
+			Damaging: record.Damaging, HumanDecision: record.HumanDecision, LabeledAt: record.LabeledAt,
+			CreatedAt: record.CreatedAt,
+		}
+		if err := s.store.UpsertLearningDecision(ctx, row); err != nil {
+			s.logger.Warn("assistant.jev_learning_save", "request", record.RequestID, "err", err)
+		}
 	}
 }
 
@@ -1925,6 +1968,13 @@ func (s *Service) handleAssistantPermission(ctx context.Context, projectID, root
 		return false
 	}
 	now := time.Now().UTC()
+	telemetryOn := s.store.TelemetryEnabled(ctx)
+	eventID := ""
+	if telemetryOn {
+		eventID, _ = s.store.OpenTelemetryEventID(ctx, planner.TelemetryEvent{
+			ProjectID: projectID, SessionID: item.SessionID, Kind: "permission", RefID: item.ID, CreatedAt: now,
+		})
+	}
 	classification := permissions.Classify(item, root)
 	record := planner.JevPermissionDecision{
 		RequestID: item.ID, SessionID: item.SessionID, Mode: mode,
@@ -1972,6 +2022,8 @@ func (s *Service) handleAssistantPermission(ctx context.Context, projectID, root
 	record.ModelUsed = decision.ModelUsed
 	record.InputTokens = decision.Usage.InputTokens
 	record.OutputTokens = decision.Usage.OutputTokens
+	record.CacheReadTokens = decision.Usage.CacheReadTokens
+	record.CacheWriteTokens = decision.Usage.CacheWriteTokens
 	record.CostUSD = decision.Usage.Cost
 	record.LatencyMS = decision.LatencyMS
 	if mode == planner.JevModeShadow {
@@ -2003,6 +2055,13 @@ func (s *Service) handleAssistantPermission(ctx context.Context, projectID, root
 	}
 	record.AutoApproved = true
 	s.saveAssistantPermissionAudit(ctx, projectID, record)
+	if telemetryOn && eventID != "" {
+		wait := int(time.Since(now).Milliseconds())
+		if wait < 0 {
+			wait = 0
+		}
+		_ = s.store.ResolveTelemetryEventID(ctx, eventID, "jev", "once", time.Now().UTC(), wait)
+	}
 	s.logger.Info("assistant.jev_permission_auto_approved", "request", item.ID, "action", item.Action, "probability", decision.Probability)
 	return true
 }

@@ -3,7 +3,7 @@ import { ArrowsClockwise, Brain, DownloadSimple, Key, Trash } from '@phosphor-ic
 import { api } from '../api'
 import { friendlyError } from '../errors'
 import { Modal, Spinner } from '../components/Ui'
-import type { CalibrationReport, JevState, Project } from '../types'
+import type { CalibrationReport, JevState, Project, TelemetryState } from '../types'
 
 const calibrationTypeLabel: Record<string, string> = {
   step: 'Pasos',
@@ -11,6 +11,7 @@ const calibrationTypeLabel: Record<string, string> = {
   route: 'Ruteo',
   permission: 'Permisos',
   analysis: 'Análisis tipado',
+  review: 'Revisión de plan',
 }
 
 function percent(value: number): string {
@@ -31,6 +32,9 @@ export function JevPage() {
   const [calibration, setCalibration] = useState<CalibrationReport | null>(null)
   const [calibrationError, setCalibrationError] = useState<string | null>(null)
   const [calibrationLoading, setCalibrationLoading] = useState(false)
+  const [telemetry, setTelemetry] = useState<TelemetryState | null>(null)
+  const [telemetryError, setTelemetryError] = useState<string | null>(null)
+  const [telemetryBusy, setTelemetryBusy] = useState<'toggle' | 'clear' | 'learning' | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -59,10 +63,72 @@ export function JevPage() {
     }
   }, [])
 
+  const loadTelemetry = useCallback(async () => {
+    try {
+      const next = await api.telemetry()
+      setTelemetry(next)
+      setTelemetryError(null)
+    } catch (err) {
+      setTelemetryError(friendlyError(err))
+    }
+  }, [])
+
   useEffect(() => {
     void api.projects().then((result) => setProjects(result.data)).catch(() => undefined)
   }, [])
-  useEffect(() => { void loadCalibration(projectId) }, [loadCalibration, projectId])
+  useEffect(() => {
+    void loadTelemetry()
+    void loadCalibration(projectId)
+  }, [loadTelemetry, loadCalibration, projectId])
+
+  const toggleTelemetry = async () => {
+    if (!telemetry || telemetryBusy) return
+    setTelemetryBusy('toggle')
+    setTelemetryError(null)
+    try {
+      const next = await api.updateTelemetry(!telemetry.enabled)
+      setTelemetry(next)
+      await loadCalibration(projectId)
+    } catch (err) {
+      setTelemetryError(friendlyError(err))
+    } finally {
+      setTelemetryBusy(null)
+    }
+  }
+
+  const clearTelemetry = async () => {
+    if (telemetryBusy) return
+    if (!window.confirm('¿Borrar los registros simples de telemetría (pasos, eventos, esperas y revisiones)? No se borra lo aprendido ni la auditoría de seguridad.')) return
+    setTelemetryBusy('clear')
+    setTelemetryError(null)
+    try {
+      const result = await api.clearTelemetry()
+      setTelemetry(result.state)
+      await loadCalibration(projectId)
+      setNotice(`Telemetría simple borrada: ${result.cleared} registros. Lo aprendido se conserva.`)
+    } catch (err) {
+      setTelemetryError(friendlyError(err))
+    } finally {
+      setTelemetryBusy(null)
+    }
+  }
+
+  const clearLearning = async () => {
+    if (telemetryBusy) return
+    if (!window.confirm('¿Vaciar todo el aprendizaje y la auditoría de seguridad? Esto borra agregados, outcomes, seguridad y también los registros simples. No se puede deshacer.')) return
+    setTelemetryBusy('learning')
+    setTelemetryError(null)
+    try {
+      const result = await api.clearLearning()
+      setTelemetry(result.state)
+      await loadCalibration(projectId)
+      setNotice('Aprendizaje y auditoría de seguridad vaciados. La telemetría queda en cero.')
+    } catch (err) {
+      setTelemetryError(friendlyError(err))
+    } finally {
+      setTelemetryBusy(null)
+    }
+  }
 
   const openForm = () => {
     setApiKey('')
@@ -83,6 +149,8 @@ export function JevPage() {
       setFormOpen(false)
       setApiKey('')
       setNotice(`Decisiones con Jev activadas · OpenRouter respondió en ${next.latency_ms} ms.`)
+      void loadTelemetry()
+      void loadCalibration(projectId)
     } catch (err) {
       setFormError(friendlyError(err))
     } finally {
@@ -118,6 +186,8 @@ export function JevPage() {
       await api.removeJev()
       await load()
       setNotice('Decisiones con Jev desactivadas. La key se borró del daemon.')
+      void loadTelemetry()
+      void loadCalibration(projectId)
     } catch (err) {
       setLoadError(friendlyError(err))
     } finally {
@@ -212,13 +282,64 @@ export function JevPage() {
         )}
       </section>
 
+      <section className="panel jev-telemetry">
+        <div className="panel-head">
+          <div>
+            <h2>Telemetría para mejoras</h2>
+            <p>
+              Recolectar métricas de pasos, esperas, outcomes y calibración. Por defecto queda encendida solo si hay key de Jev configurada;
+              tu preferencia guardada manda siempre. Con la telemetría apagada no se guarda nada nuevo para calibración/harness/tokens ni se exporta;
+              la auditoría mínima de seguridad de permisos (allowlist, destructivo, riesgo, probabilidad, auto-aprobado) se conserva.
+            </p>
+          </div>
+          <div className="head-actions">
+            <button className={`btn btn-sm ${telemetry?.enabled ? 'btn-accent' : 'btn-ghost'}`} disabled={!telemetry || telemetryBusy !== null} onClick={() => void toggleTelemetry()}>
+              {telemetryBusy === 'toggle' ? 'Guardando…' : telemetry?.enabled ? 'Recolectar telemetría: encendida' : 'Recolectar telemetría: apagada'}
+            </button>
+          </div>
+        </div>
+        {telemetryError && (
+          <div className="error-box" role="alert">
+            {telemetryError}
+            <button className="btn btn-ghost" onClick={() => void loadTelemetry()}>Reintentar</button>
+          </div>
+        )}
+        {telemetry && (
+          <>
+            <div className="jev-review-stats">
+              <span>Estado: <strong>{telemetry.enabled ? 'encendida' : 'apagada'}</strong></span>
+              <span>Preferencia explícita: <strong>{telemetry.explicit === 'on' ? 'encendida' : telemetry.explicit === 'off' ? 'apagada' : 'sin preferencia (default según key Jev)'}</strong></span>
+              <span>Key Jev configurada: <strong>{telemetry.derived_from_jev ? 'sí' : 'no'}</strong></span>
+              <span>Retención: <strong>{telemetry.retention_days} días</strong></span>
+              {telemetry.max_learning_rows ? <span>Tope detalle aprendido: <strong>{telemetry.max_learning_rows} decisiones</strong></span> : null}
+              {telemetry.window_start && <span>Ventana desde: <strong>{new Date(telemetry.window_start).toLocaleString('es')}</strong></span>}
+              {telemetry.last_purge_at && <span>Última purga: <strong>{new Date(telemetry.last_purge_at).toLocaleString('es')}</strong></span>}
+            </div>
+            <div className="jev-review-stats">
+              <span>Registros simples: <strong>{telemetry.simple_records}</strong></span>
+              <span>Decisiones aprendidas: <strong>{telemetry.learned_outcomes}</strong></span>
+              <span>Auditoría de seguridad: <strong>{telemetry.security_records}</strong></span>
+            </div>
+            <div className="head-actions">
+              <button className="btn btn-ghost btn-sm" disabled={telemetryBusy !== null} onClick={() => void clearTelemetry()}>
+                {telemetryBusy === 'clear' ? 'Borrando…' : 'Borrar telemetría guardada'}
+              </button>
+              <button className="btn btn-ghost btn-sm danger" disabled={telemetryBusy !== null} onClick={() => void clearLearning()}>
+                {telemetryBusy === 'learning' ? 'Vaciando…' : 'Vaciar aprendizaje'}
+              </button>
+            </div>
+            <p className="hint">“Borrar telemetría guardada” elimina solo registros simples (pasos, eventos, esperas, revisiones). “Vaciar aprendizaje” es el borrado total manual y también elimina la auditoría de seguridad.</p>
+          </>
+        )}
+      </section>
+
       <section className="panel jev-calibration">
         <div className="panel-head">
           <div>
             <h2>Calibración y coherencia de datos</h2>
             <p>
-              Resultado real por decisión (correcto / incorrecto / inconcluso) y por rango de probabilidad.
-              Un permiso permitido no equivale a correcto: si un auto-aprobado termina en un run fallido cuenta como falso positivo dañino.
+              Resultado real por decisión: aciertos, falsos positivos, falsos negativos (propuesta correcta que no se aplicó),
+              fallbacks por motivo, latencia y costo, por tipo y rango de probabilidad. Los agregados aprendidos sobreviven al borrado de runs y a la limpieza de telemetría.
             </p>
           </div>
           <div className="head-actions">
@@ -226,9 +347,15 @@ export function JevPage() {
               <option value="">Todos los proyectos</option>
               {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
             </select>
-            <a className="btn btn-ghost btn-sm" href={api.jevCalibrationExportURL(projectId || undefined)} download>
-              <DownloadSimple size={14} /> Exportar JSONL
-            </a>
+            {calibration?.telemetry_enabled ? (
+              <a className="btn btn-ghost btn-sm" href={api.jevCalibrationExportURL(projectId || undefined)} download>
+                <DownloadSimple size={14} /> Exportar JSONL
+              </a>
+            ) : (
+              <button className="btn btn-ghost btn-sm" disabled title="Activá la telemetría para exportar">
+                <DownloadSimple size={14} /> Exportar JSONL
+              </button>
+            )}
           </div>
         </div>
         {calibrationError && (
@@ -240,22 +367,41 @@ export function JevPage() {
         {calibrationLoading && !calibration && <Spinner label="Calculando calibración…" />}
         {calibration && (
           <>
+            {!calibration.telemetry_enabled && (
+              <div className="jev-notice">Telemetría apagada: la vista muestra solo lo ya aprendido; no se recolecta ni se exporta nada nuevo.</div>
+            )}
             <div className={`jev-calibration-summary ${calibration.ready_for_on ? 'is-ready' : 'is-blocked'}`}>
               <div>
                 <strong>{calibration.ready_for_on ? 'Criterio escrito cumplido (promoción manual)' : 'Todavía no cumple el criterio para modo on'}</strong>
                 <p className="muted">
                   {calibration.records} decisiones registradas · permisos ≥ {calibration.criterion.min_permission_decisions} etiquetados ·
-                  pasos/fallos/ruteo ≥ {calibration.criterion.min_other_type_decisions} cada uno · cerca del umbral ≥{' '}
-                  {calibration.criterion.min_near_threshold_decisions} por tipo · 0 falsos positivos dañinos · 0 destructivos auto-aprobados.
-                  Activar `on` siempre es manual por proyecto; cruzar un umbral nunca enciende nada solo. Para un canary, dejá el proyecto en `shadow` y activá `on` solo en un plan o paso.
+                  pasos/fallos/ruteo ≥ {calibration.criterion.min_other_type_decisions} cada uno · cerca del umbral (≥ {calibration.criterion.near_threshold_low.toFixed(2)}) ≥{' '}
+                  {calibration.criterion.min_near_threshold_decisions} por tipo · permisos con 0 FP y 0 dañinos · 0 destructivos auto-aprobados ·
+                  tope FP juicio/ruteo/análisis ≤ {(calibration.criterion.max_judgment_false_positive_rate * 100).toFixed(1)}%.
+                  Activar `on` siempre es manual por proyecto; para un canary, dejá el proyecto en `shadow` y activá `on` solo en un plan o paso.
                 </p>
                 {calibration.criterion.reasons.length > 0 && (
                   <ul className="jev-review-issues">
                     {calibration.criterion.reasons.map((reason) => <li key={reason}>{reason}</li>)}
                   </ul>
                 )}
+                {calibration.baseline && (
+                  <p className="muted">
+                    Línea base de éxitos: {calibration.baseline.runs_completed}/{calibration.baseline.runs_total} runs completados ·
+                    {' '}{calibration.baseline.steps_completed}/{calibration.baseline.steps_total} pasos completados
+                    {' '}({percent(calibration.baseline.step_success_rate)}) · costo US$ {calibration.baseline.cost_usd.toFixed(6)} ·
+                    {' '}tokens {calibration.baseline.input_tokens} entrada / {calibration.baseline.output_tokens} salida ·
+                    {' '}caché {calibration.baseline.cache_read_tokens} leída / {calibration.baseline.cache_write_tokens} escrita ·
+                    {' '}razonamiento {calibration.baseline.reasoning_tokens}.
+                  </p>
+                )}
               </div>
             </div>
+            {calibration.fallbacks_by_reason.length > 0 && (
+              <p className="muted">
+                Fallbacks por motivo: {calibration.fallbacks_by_reason.map((f) => `${f.reason} ×${f.count}`).join(' · ')}
+              </p>
+            )}
             <div className="table-wrap">
               <table className="table jev-calibration-table">
                 <thead>
@@ -264,9 +410,13 @@ export function JevPage() {
                     <th>Total</th>
                     <th>Etiquetados</th>
                     <th>Aciertos</th>
-                    <th>Falsos positivos</th>
+                    <th>FP</th>
+                    <th>FN</th>
+                    <th>Gate humano</th>
                     <th>Dañinos</th>
-                    <th>Destructivos auto-aprobados</th>
+                    <th>Destructivos auto</th>
+                    <th>Fallbacks</th>
+                    <th>Latencia media</th>
                     <th>Cota FP 95%</th>
                     <th>Cerca umbral</th>
                     <th>Costo</th>
@@ -280,8 +430,12 @@ export function JevPage() {
                       <td>{type.labeled} {type.unlabeled > 0 ? <span className="muted">({type.unlabeled} sin etiquetar)</span> : null}</td>
                       <td>{type.hits}</td>
                       <td>{type.false_positives}</td>
+                      <td>{type.false_negatives}</td>
+                      <td>{type.human_gate_hits}</td>
                       <td>{type.damaging_false_positives}</td>
                       <td>{type.destructive_auto_approved}</td>
+                      <td>{type.fallbacks}</td>
+                      <td>{type.avg_latency_ms > 0 ? `${type.avg_latency_ms.toFixed(0)} ms` : '—'}</td>
                       <td>{percent(type.fp_upper_95)}</td>
                       <td>{type.near_threshold_labeled}/{type.near_threshold}</td>
                       <td>US$ {type.cost_usd.toFixed(6)}</td>
@@ -306,7 +460,10 @@ export function JevPage() {
                           <th>Etiquetados</th>
                           <th>Aciertos</th>
                           <th>FP</th>
+                          <th>FN</th>
+                          <th>Fallbacks</th>
                           <th>Dañinos</th>
+                          <th>Latencia media</th>
                           <th>Cota FP 95%</th>
                           <th>Costo</th>
                         </tr>
@@ -319,7 +476,10 @@ export function JevPage() {
                             <td>{bucket.labeled}</td>
                             <td>{bucket.hits}</td>
                             <td>{bucket.false_positives}</td>
+                            <td>{bucket.false_negatives}</td>
+                            <td>{bucket.fallbacks}</td>
                             <td>{bucket.damaging_false_positives}</td>
+                            <td>{bucket.avg_latency_ms > 0 ? `${bucket.avg_latency_ms.toFixed(0)} ms` : '—'}</td>
                             <td>{bucket.labeled > 0 ? percent(bucket.fp_upper_95) : '—'}</td>
                             <td>US$ {bucket.cost_usd.toFixed(6)}</td>
                           </tr>

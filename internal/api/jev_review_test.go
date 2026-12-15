@@ -44,6 +44,9 @@ func TestPlanReviewEndpointDeterministicAndWithJev(t *testing.T) {
 		http.NotFound(w, r)
 	})
 	ctx := t.Context()
+	if _, err := store.SetTelemetryPreference(ctx, true); err != nil {
+		t.Fatal(err)
+	}
 	rec := doJevRequest(srv, http.MethodPost, "/api/projects", `{"name":"Demo","path":`+jsonString(t, t.TempDir())+`}`)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("project = %d %s", rec.Code, rec.Body.String())
@@ -119,6 +122,14 @@ func TestPlanReviewEndpointDeterministicAndWithJev(t *testing.T) {
 	}
 	if reviewCalls.Load() != 1 {
 		t.Fatalf("review calls = %d", reviewCalls.Load())
+	}
+	reviews, err := store.ListPlanReviews(ctx, plan.ID, 10)
+	if err != nil || len(reviews) != 1 || reviews[0].Choice != "adjust" || reviews[0].ID == "" || reviews[0].ProjectID != project.ID {
+		t.Fatalf("revisiones persistidas = %+v, %v", reviews, err)
+	}
+	rec = doJevRequest(srv, http.MethodGet, "/api/plans/"+plan.ID+"/reviews", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"choice":"adjust"`) {
+		t.Fatalf("GET reviews = %d %s", rec.Code, rec.Body.String())
 	}
 	// Plan inexistente.
 	rec = doJevRequest(srv, http.MethodPost, "/api/plans/no-existe/review", "")

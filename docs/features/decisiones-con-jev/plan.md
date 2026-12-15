@@ -1,11 +1,14 @@
 # Decisiones con Jev (Jev Ready) — plan de entregas
 
 Fecha: 2026-12-15
-Estado: Entregas 1–5 mergeadas en `development` (PR #29–#32); `VERSION` quedó
-en `0.4.0` tras PR #33. Entregas 6, 7 y 8 implementadas en
-`feat/decisiones-con-jev-entrega-6-8` (sale de `development`, PR pendiente de
-revisión). El guard de CI ahora exige bump de `VERSION` solo al promover
-`development` a `main`, no en PR internas a `development`.
+Estado: Entregas 1–5 mergeadas en `development` (PR #29–#32); PR #34
+(E1–E8 base, calibración/outcomes/allowlist/análisis tipado) mergeado en
+`development` (`f0d351a`); `VERSION` en `0.4.0`. Nueva **E6 de telemetría**
+(interruptor global, capas separadas, retención 365 días, calibración
+ampliada, export seguro y UI/desktop) implementada en
+`feat/decisiones-con-jev-e6-telemetria`, PR pendiente de revisión; E7 de
+harness/tokens queda fuera hasta revisar E6. El guard de CI exige bump de
+`VERSION` solo al promover `development` a `main`.
 
 Flujo acordado: features nuevas salen de `main`, las entregas continuas salen
 de `development`. Las PR se revisan contra `development`; cuando todo
@@ -240,6 +243,88 @@ latencia extra.
 - [x] Tests: una sola llamada, cuatro preguntas, redacción, respuesta inválida,
       umbral, run simple/complejo, fallback, reemplazo sin opencode, comparación
       sombra y sin key sin rastro.
+
+### Entrega 6 (telemetría, 2026-12-15) — capas, interruptor, retención y calibración ampliada
+
+- [x] **Interruptor global**: `GET/PUT /api/telemetry` y
+      `DELETE /api/telemetry` + `DELETE /api/telemetry/learning`. Default
+      derivado sin preferencia explícita: encendido con key Jev, apagado sin
+      key. La preferencia explícita (`on`/`off`) se guarda y manda siempre;
+      quitar la key no apaga una recolección autorizada. Al encender desde
+      apagado se inicia una ventana nueva (`telemetry_window_start`).
+- [x] **Apagado**: no se recolectan pasos/esperas/outcomes/agregados ni se
+      llama a Jev para juicio de paso, ruteo, revisión o análisis diagnóstico y
+      no se exporta; sí se conserva la auditoría mínima de seguridad de
+      permisos (allowlisted, destructivo, riesgo, probabilidad, auto-aprobado),
+      sin outcome/costo/tokens de mejora. Sin key o en `off` Nexus sigue como
+      hoy.
+- [x] **Capas separadas**:
+      - Aprendido: `jev_learning_outcomes` (identidad estable por decisión) +
+        `jev_calibration_aggregates`/`jev_calibration_fallbacks` +
+        baseline. Sobrevive al borrado de runs/planes y a limpiar telemetría;
+        se actualiza al etiquetar. Solo se borra manualmente con **Vaciar
+        aprendizaje** (`DELETE /api/telemetry/learning` con confirmación).
+      - Registros simples: `telemetry_step_attempts`, `telemetry_events`,
+        `telemetry_plan_reviews`. Se purgan a 365 días y con **Borrar
+        telemetría guardada** (`DELETE /api/telemetry`).
+      - Auditoría de seguridad: `security_permission_audits` (capa propia;
+        sobrevive a limpiar telemetría, se borra con Vaciar aprendizaje).
+- [x] **Retención**: registros simples 365 días (configurable por API
+      `PUT /api/telemetry {"retention_days":N}`, 1–3650); al purgar se
+      compactan los detalles viejos de aprendizaje contra los agregados ya
+      mantenidos, sin quedar vacío ni duplicar si se etiqueta tarde
+      (`jev_learning_compacted`); además se poda el detalle aprendido por
+      encima de 50.000 filas manteniendo los agregados. `Store.PurgeOldTelemetry`
+      se ejecuta al arrancar y cada 24 h; ventana/última purga visibles en
+      estado.
+- [x] **Captura real por paso/intento**: `opencode.Tokens` amplía
+      `cache.read`/`cache.write` y `reasoning` (verificado payload opencode
+      2.5.1); `Usage` de Jev guarda `cache_read_tokens`/`cache_write_tokens`
+      si el proveedor los envía (payload real actual no los trae). `RunStep`
+      persiste tokens/caché/reasoning, intento, espera humana y espera de
+      permiso; `telemetry_step_attempts` guarda cada intento para reintentos.
+      Escritura solo al cerrar paso/intento/run, nunca en el loop del modelo.
+- [x] **Outcomes y falsos negativos**: outcome (`correct`/`incorrect`/
+      `inconclusive`/`human_gate_hit`), fuente, labeled_at, dañino y resultado
+      de reintento (`worked`/`failed`). En shadow/bajo umbral/fallback/humano
+      una propuesta correcta no aplicada cuenta como falso negativo. Permisos:
+      Jev `low` + humano aprueba = falso negativo de activación; `low` +
+      humano rechaza = acierto del gate humano; `high` + humano aprueba =
+      falso positivo de riesgo. Aplica a paso, fallo, ruteo, permiso y
+      análisis; revisión de plan persistida como tipo `review`.
+- [x] **Calibración ampliada**: `GET /api/jev/calibration` lee agregados
+      (funciona sin key/telemetría apagada sobre datos guardados) con buckets
+      `<0.70`, `0.70-0.85`, `0.85-0.90`, `0.90-0.95`, `0.95-0.99`, `0.99+`;
+      total, etiquetados, aciertos, FP, FN, aciertos de gate humano, dañinos,
+      destructivos auto-aprobados, fallbacks (también por motivo), costo,
+      latencia media y cota Wilson 95%; línea base de éxitos (runs/pasos,
+      tokens/caché/razonamiento, costo). Criterio escrito: permisos ≥100
+      etiquetados con 0 FP/0 dañinos/0 destructivos auto, pasos/fallos/ruteo
+      ≥50 y ≥25 cerca del umbral por tipo, tope FP juicio/ruteo/análisis ≤1%;
+      activación manual.
+- [x] **Export JSONL seguro**: `GET /api/jev/calibration/export` (deshabilitado
+      con telemetría apagada) entrega pregunta, opciones, elección, acción
+      (nombre de herramienta), probabilidad, umbral, resultado real, costo y
+      metadatos; nunca comandos crudos, recursos, prompts ni salidas.
+- [x] **Decisiones humanas y revisión de plan**: `POST /api/plans/{id}/review`
+      persiste `JevPlanReview` cuando hay key y telemetría; con telemetría
+      apagada devuelve historial y “Telemetría apagada” sin llamar a Jev.
+      `GET /api/plans/{id}/reviews` lista el historial. Respuestas humanas de
+      permisos (web/Telegram/asistente) actualizan la auditoría de seguridad,
+      el outcome aprendido y el evento de espera.
+- [x] **UI web y desktop**: panel “Telemetría para mejoras” con estado,
+      preferencia/default, ventana, contadores, toggle, **Borrar telemetría
+      guardada** y **Vaciar aprendizaje** con confirmación; calibración con
+      FN/fallbacks/latencia/línea base; run muestra caché, razonamiento,
+      esperas, intento, reintento y decisiones humanas.
+- [x] **Tests**: `-race` de capas/interruptor/default explícito, seguridad
+      mínima con telemetría apagada, retención/compactación/borrados,
+      identidad estable sin duplicar agregados, falsos negativos y reglas
+      humanas, captura de caché/reasoning e intentos, plan reviews, export
+      seguro y API; builds web/desktop. Sin bump de `VERSION` (PR interno).
+- Fuera de alcance (E7): telemetría fina de herramientas/iteraciones/patrones
+  de stack traces, bundle JSON/Markdown para análisis y diagnóstico Jev de
+  cuello de botella; queda pendiente hasta revisar E6.
 
 ## Reglas de seguridad (todas las entregas)
 

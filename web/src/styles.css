@@ -661,6 +661,7 @@ code { font-family: var(--mono); font-size: 0.86em; }
 .jev-permissions { border-color: rgba(198, 243, 107, 0.22); background: rgba(198, 243, 107, 0.04); }
 .jev-permission-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
 .jev-permission-row code { font-family: var(--mono); font-size: 10px; color: var(--accent-2); }
+.jev-telemetry .head-actions { flex-wrap: wrap; gap: 6px; }
 .jev-calibration-summary { border: 1px solid var(--line-soft); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; background: var(--bg-soft); }
 .jev-calibration-summary.is-ready { border-color: rgba(104, 211, 145, 0.28); }
 .jev-calibration-summary.is-blocked { border-color: rgba(255, 200, 87, 0.28); }

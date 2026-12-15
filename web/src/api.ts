@@ -1,4 +1,4 @@
-import type { AssistantJob, AssistantMessage, AutomationInfo, CalibrationReport, Channel, JevState, MCPConfig, MCPInfo, PermissionClassification, PlanReview, TriggerInfo, TelegramChannel, ModelInfo, OpenCodeProject, OpencodeStatus, OpencodeUpdate, PageContext, Plan, Project, ProjectBrief, ProjectTelegram, PermissionRequest, Attachment, PromptFile, Run, SecretMeta, SessionMessage, SkillInfo, Step, Task, VersionInfo } from './types'
+import type { AssistantJob, AssistantMessage, AutomationInfo, CalibrationReport, Channel, JevState, TelemetryState, JevPlanReview, MCPConfig, MCPInfo, PermissionClassification, PlanReview, TriggerInfo, TelegramChannel, ModelInfo, OpenCodeProject, OpencodeStatus, OpencodeUpdate, PageContext, Plan, Project, ProjectBrief, ProjectTelegram, PermissionRequest, Attachment, PromptFile, Run, SecretMeta, SessionMessage, SkillInfo, Step, Task, VersionInfo } from './types'
 import { ApiError } from './errors'
 
 type ErrorBody = { error?: string; detail?: string }
@@ -143,6 +143,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(input),
     }),
+  telemetry: () => request<TelemetryState>('/api/telemetry'),
+  updateTelemetry: (enabled: boolean) => request<TelemetryState>('/api/telemetry', { method: 'PUT', body: JSON.stringify({ enabled }) }),
+  clearTelemetry: () => request<{ cleared: number; state: TelemetryState }>('/api/telemetry', { method: 'DELETE' }),
+  clearLearning: () => request<{ ok: boolean; state: TelemetryState }>('/api/telemetry/learning', { method: 'DELETE', body: JSON.stringify({ confirm: true }) }),
+  planReviews: (planId: string) => request<{ data: JevPlanReview[] }>(`/api/plans/${planId}/reviews`),
   channels: (projectId: string) => request<{ data: Channel[] }>(`/api/projects/${projectId}/channels`),
   createChannel: (projectId: string, input: { token: string; chat_id: string; enabled: boolean }) =>
     request<Channel>(`/api/projects/${projectId}/channels`, { method: 'POST', body: JSON.stringify(input) }),

@@ -64,6 +64,8 @@ type JevAuditRecord struct {
 	LabeledAt     *time.Time `json:"labeled_at,omitempty"`
 	OutcomeNote   string     `json:"outcome_note,omitempty"`
 	Damaging      bool       `json:"damaging,omitempty"`
+	HumanDecision string     `json:"human_decision,omitempty"`
+	RetryOutcome  string     `json:"retry_outcome,omitempty"`
 }
 
 func ensureRunStepJevIDs(rs *RunStep) {
@@ -179,36 +181,104 @@ func (s *Store) ApplyRunOutcomes(ctx context.Context, runID, runStatus string) e
 	if err != nil {
 		return err
 	}
+	attempts, _ := s.StepAttempts(ctx, runID)
+	attemptByStep := map[string]map[int]TelemetryStepAttempt{}
+	for _, a := range attempts {
+		if attemptByStep[a.StepID] == nil {
+			attemptByStep[a.StepID] = map[int]TelemetryStepAttempt{}
+		}
+		attemptByStep[a.StepID][a.Attempt] = a
+	}
 	nowTime := now()
+	// Merge human replies recorded in the security layer while the run was
+	// waiting. The runner's in-memory step snapshot may overwrite concurrent
+	// API updates, so the security audit is the source of truth at close.
+	secHuman := map[string]JevPermissionDecision{}
+	secResolved := map[string]*time.Time{}
+	srows, serr := s.db.QueryContext(ctx, `SELECT record,resolved_at FROM security_permission_audits WHERE run_id=?`, runID)
+	if serr == nil {
+		for srows.Next() {
+			var raw string
+			var resolved sql.NullString
+			if err := srows.Scan(&raw, &resolved); err != nil {
+				continue
+			}
+			var rec JevPermissionDecision
+			if json.Unmarshal([]byte(raw), &rec) == nil && rec.RequestID != "" && rec.HumanDecision != "" {
+				secHuman[rec.RequestID] = rec
+				if parsed := parseStampPtr(resolved); parsed != nil {
+					secResolved[rec.RequestID] = parsed
+				}
+			}
+		}
+		if err := srows.Err(); err == nil {
+			// rows consumed
+		}
+		srows.Close()
+	}
 	for i := range run.Steps {
 		rs := &run.Steps[i]
 		before, _ := json.Marshal(*rs)
 		ensureRunStepJevIDs(rs)
 		for j := range rs.JevDecisions {
 			d := &rs.JevDecisions[j]
-			if d.Fallback || d.Choice == "" || d.Outcome != "" {
+			if d.Fallback || d.Choice == "" {
 				continue
 			}
-			outcome := JevOutcomeInconclusive
-			switch {
-			case rs.Status == StepCompleted:
-				if d.Applied || d.Choice == "continue" {
-					outcome = JevOutcomeCorrect
-				} else {
-					outcome = JevOutcomeIncorrect
+			if d.Outcome == "" {
+				outcome := JevOutcomeInconclusive
+				switch {
+				case rs.Status == StepCompleted:
+					if d.Applied || d.Choice == "continue" {
+						outcome = JevOutcomeCorrect
+					} else {
+						outcome = JevOutcomeIncorrect
+					}
+				case rs.Status == StepFailed:
+					if d.Applied {
+						outcome = JevOutcomeIncorrect
+					} else if d.Choice == "continue" {
+						outcome = JevOutcomeIncorrect
+					} else {
+						outcome = JevOutcomeCorrect
+					}
 				}
-			case rs.Status == StepFailed:
-				if d.Applied {
-					outcome = JevOutcomeIncorrect
-				} else if d.Choice == "continue" {
-					outcome = JevOutcomeIncorrect
-				} else {
-					outcome = JevOutcomeCorrect
+				d.Outcome = outcome
+				d.OutcomeSource = JevOutcomeSourceRunResult
+				d.LabeledAt = cloneTimePtr(nowTime)
+			}
+			if (d.Choice == "retry" || d.Choice == "escalate") && d.Applied && d.RetryOutcome == "" {
+				if next, ok := attemptByStep[rs.ID][d.Attempt+1]; ok {
+					if next.Status == StepCompleted {
+						d.RetryOutcome = "worked"
+					} else {
+						d.RetryOutcome = "failed"
+					}
+				} else if rs.Status == StepCompleted {
+					d.RetryOutcome = "worked"
+				} else if rs.Status == StepFailed {
+					d.RetryOutcome = "failed"
 				}
 			}
-			d.Outcome = outcome
-			d.OutcomeSource = JevOutcomeSourceRunResult
-			d.LabeledAt = cloneTimePtr(nowTime)
+			if d.FailureClass != "" && d.FailureOutcome == "" && d.FailureProbability > 0 {
+				failureOutcome := JevOutcomeInconclusive
+				if d.FailureClass == "transient" {
+					if rs.Status == StepCompleted {
+						failureOutcome = JevOutcomeCorrect
+					} else if rs.Status == StepFailed {
+						failureOutcome = JevOutcomeIncorrect
+					}
+				} else if d.FailureClass == "permanent" {
+					if rs.Status == StepFailed {
+						failureOutcome = JevOutcomeCorrect
+					} else if rs.Status == StepCompleted {
+						failureOutcome = JevOutcomeIncorrect
+					}
+				}
+				d.FailureOutcome = failureOutcome
+				d.FailureOutcomeSource = JevOutcomeSourceRunResult
+				d.FailureLabeledAt = cloneTimePtr(nowTime)
+			}
 		}
 		if r := rs.JevRouting; r != nil && !r.Fallback && r.Choice != "" && r.Outcome == "" {
 			r.Outcome = JevOutcomeInconclusive
@@ -223,6 +293,23 @@ func (s *Store) ApplyRunOutcomes(ctx context.Context, runID, runStatus string) e
 		}
 		for k := range rs.JevPermissions {
 			p := &rs.JevPermissions[k]
+			if p.HumanDecision == "" {
+				if sec, ok := secHuman[p.RequestID]; ok {
+					p.HumanDecision = sec.HumanDecision
+					p.ResolvedAt = secResolved[p.RequestID]
+					if sec.WaitMS > 0 {
+						p.WaitMS = sec.WaitMS
+					}
+				}
+			}
+			if p.Outcome == "" && p.HumanDecision != "" && p.Risk != "" {
+				outcome, note := humanPermissionOutcome(p.Risk, p.HumanDecision)
+				p.Outcome = outcome
+				p.OutcomeSource = JevOutcomeSourceHuman
+				p.LabeledAt = cloneTimePtr(nowTime)
+				p.OutcomeNote = note
+				continue
+			}
 			if p.Fallback || p.ID == "" || p.Outcome != "" || !p.AutoApproved {
 				continue
 			}
@@ -234,8 +321,6 @@ func (s *Store) ApplyRunOutcomes(ctx context.Context, runID, runStatus string) e
 					p.Outcome = JevOutcomeIncorrect
 				}
 			case RunFailed:
-				// Conservador: un permiso auto-aprobado seguido de un run
-				// fallido cuenta como falso positivo dañino hasta revisión humana.
 				p.Outcome = JevOutcomeIncorrect
 				p.Damaging = true
 				p.OutcomeNote = "run fallido después del auto-aprobado"
@@ -280,11 +365,15 @@ func (s *Store) ApplyRunOutcomes(ctx context.Context, runID, runStatus string) e
 }
 
 // LabelJevDecision writes a human/post-hoc outcome beside one decision. It
-// searches runs and assistant permission audits, returning the decision type.
+// searches runs, persisted plan reviews and assistant permission audits, and
+// updates the learned layer. It refuses new links while telemetry is off.
 func (s *Store) LabelJevDecision(ctx context.Context, decisionID, outcome, source, note string, damaging bool) (string, error) {
 	decisionID = strings.TrimSpace(decisionID)
 	if decisionID == "" {
 		return "", fmt.Errorf("decision_id requerido")
+	}
+	if !s.TelemetryEnabled(ctx) {
+		return "", ErrTelemetryDisabled
 	}
 	nowTime := now()
 	scopes, err := s.runScopes(ctx, "")
@@ -308,6 +397,12 @@ func (s *Store) LabelJevDecision(ctx context.Context, decisionID, outcome, sourc
 					d.LabeledAt = cloneTimePtr(nowTime)
 					d.OutcomeNote = note
 					d.Damaging = damaging
+					if d.FailureClass != "" && d.FailureProbability > 0 {
+						d.FailureOutcome = outcome
+						d.FailureOutcomeSource = source
+						d.FailureLabeledAt = cloneTimePtr(nowTime)
+						d.FailureDamaging = damaging
+					}
 					changed = true
 					kind = "step"
 				}
@@ -337,6 +432,9 @@ func (s *Store) LabelJevDecision(ctx context.Context, decisionID, outcome, sourc
 				if err := s.UpdateRunStep(ctx, *rs); err != nil {
 					return "", err
 				}
+				if err := s.RecordRunLearning(ctx, sc.ProjectID, sc.PlanID, run); err != nil {
+					return "", err
+				}
 				return kind, nil
 			}
 		}
@@ -349,10 +447,121 @@ func (s *Store) LabelJevDecision(ctx context.Context, decisionID, outcome, sourc
 			if err := s.SaveRunAnalysis(ctx, run.ID, a); err != nil {
 				return "", err
 			}
+			if err := s.RecordRunLearning(ctx, sc.ProjectID, sc.PlanID, run); err != nil {
+				return "", err
+			}
 			return "analysis", nil
 		}
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,project_id,session_id,record FROM assistant_permission_audits`)
+	// Persisted plan reviews.
+	rows, err := s.db.QueryContext(ctx, `SELECT id,plan_id,project_id,record FROM telemetry_plan_reviews`)
+	if err != nil {
+		return "", err
+	}
+	var reviewRow JevPlanReview
+	foundReview := false
+	for rows.Next() {
+		var id, planID, projectID, raw string
+		if err := rows.Scan(&id, &planID, &projectID, &raw); err != nil {
+			rows.Close()
+			return "", err
+		}
+		var r JevPlanReview
+		if err := json.Unmarshal([]byte(raw), &r); err != nil {
+			continue
+		}
+		if r.ID == decisionID {
+			reviewRow = r
+			reviewRow.PlanID, reviewRow.ProjectID = planID, projectID
+			foundReview = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return "", err
+	}
+	rows.Close()
+	if foundReview {
+		reviewRow.Outcome = outcome
+		reviewRow.OutcomeSource = source
+		reviewRow.LabeledAt = cloneTimePtr(nowTime)
+		reviewRow.OutcomeNote = note
+		reviewRow.Damaging = damaging
+		raw, _ := json.Marshal(reviewRow)
+		if _, err := s.db.ExecContext(ctx, `UPDATE telemetry_plan_reviews SET record=? WHERE id=?`, string(raw), reviewRow.ID); err != nil {
+			return "", err
+		}
+		if err := s.UpsertLearningDecision(ctx, LearningDecision{
+			DecisionID: reviewRow.ID, Type: "review", ProjectID: reviewRow.ProjectID, PlanID: reviewRow.PlanID,
+			Mode: reviewRow.Mode, Question: reviewRow.Question, Options: reviewRow.Options, Choice: reviewRow.Choice,
+			Probability: reviewRow.Probability, Threshold: reviewRow.Threshold, ThresholdMet: reviewRow.ThresholdMet,
+			Fallback: reviewRow.Fallback, FallbackReason: reviewRow.FallbackReason, SkippedReason: reviewRow.SkippedReason,
+			CostUSD: reviewRow.CostUSD, LatencyMS: reviewRow.LatencyMS,
+			CacheReadTokens: reviewRow.CacheReadTokens, CacheWriteTokens: reviewRow.CacheWriteTokens,
+			Outcome: outcome, OutcomeSource: source, OutcomeNote: note, Damaging: damaging,
+			LabeledAt: reviewRow.LabeledAt, CreatedAt: reviewRow.CreatedAt,
+		}); err != nil {
+			return "", err
+		}
+		return "review", nil
+	}
+	// Security permission audit (assistant and run).
+	rows, err = s.db.QueryContext(ctx, `SELECT id,project_id,run_id,step_id,session_id,request_id,record FROM security_permission_audits`)
+	if err != nil {
+		return "", err
+	}
+	var secID, secPID, secRun, secStep, secRaw string
+	foundSec := false
+	for rows.Next() {
+		var id, pid, runID, stepID, raw string
+		var sessionID, reqID string
+		if err := rows.Scan(&id, &pid, &runID, &stepID, &sessionID, &reqID, &raw); err != nil {
+			rows.Close()
+			return "", err
+		}
+		var rec JevPermissionDecision
+		if err := json.Unmarshal([]byte(raw), &rec); err != nil {
+			continue
+		}
+		if rec.ID == decisionID {
+			secID, secPID, secRun, secStep, secRaw = id, pid, runID, stepID, raw
+			_ = sessionID
+			_ = reqID
+			foundSec = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return "", err
+	}
+	rows.Close()
+	if foundSec {
+		var rec JevPermissionDecision
+		_ = json.Unmarshal([]byte(secRaw), &rec)
+		rec.Outcome = outcome
+		rec.OutcomeSource = source
+		rec.LabeledAt = cloneTimePtr(nowTime)
+		rec.OutcomeNote = note
+		rec.Damaging = damaging
+		updated, _ := json.Marshal(rec)
+		if _, err := s.db.ExecContext(ctx, `UPDATE security_permission_audits SET record=?, updated_at=? WHERE id=?`, string(updated), stamp(nowTime), secID); err != nil {
+			return "", err
+		}
+		if err := s.UpsertLearningDecision(ctx, LearningDecision{
+			DecisionID: rec.ID, Type: "permission", ProjectID: secPID, RunID: secRun, StepID: secStep, PlanID: "",
+			Mode: rec.Mode, Question: rec.Question, Options: rec.Options, Choice: rec.Risk, Risk: rec.Risk,
+			Action: rec.Action, Probability: rec.Probability, Threshold: rec.Threshold, ThresholdMet: rec.ThresholdMet,
+			Applied: rec.AutoApproved, Allowlisted: rec.Allowlisted, Destructive: rec.Destructive, AutoApproved: rec.AutoApproved,
+			Fallback: rec.Fallback, FallbackReason: rec.FallbackReason, SkippedReason: rec.SkippedReason,
+			CostUSD: rec.CostUSD, LatencyMS: rec.LatencyMS, Outcome: outcome, OutcomeSource: source,
+			OutcomeNote: note, Damaging: damaging, HumanDecision: rec.HumanDecision, LabeledAt: rec.LabeledAt, CreatedAt: rec.CreatedAt,
+		}); err != nil {
+			return "", err
+		}
+		return "permission", nil
+	}
+	// Legacy assistant audit table (kept for databases from before E6).
+	rows, err = s.db.QueryContext(ctx, `SELECT id,project_id,session_id,record FROM assistant_permission_audits`)
 	if err != nil {
 		return "", err
 	}

@@ -260,6 +260,51 @@ superan 0.90 y el run es simple (≤ 4 pasos cerrados, salida acotada); si no,
 debajo del umbral o fallback, cae al LLM actual. El análisis LLM global no se
 apaga y el ahorro/calidad se mide en la calibración tipo `analysis`.
 
+**Telemetría para mejoras (E6, 2026-12-15):** en **Decisiones con Jev** está el
+interruptor global **Recolectar telemetría para mejoras**. Sin preferencia
+explícita queda encendido si hay key de Jev y apagado si no; la preferencia
+guardada (`on`/`off`) manda siempre y quitar la key solo cesa las llamadas a
+Jev, no la recolección autorizada. Al encender desde apagado se abre una ventana
+nueva. Apagado no se guarda nada nuevo para calibración/harness/tokens, no se
+exporta y no se llama a Jev para juicio de paso/ruteo/revisión/diagnóstico; se
+conserva solo la auditoría mínima de seguridad de permisos (allowlist,
+destructivo, riesgo, probabilidad, auto-aprobado), sin outcome/costo/tokens de
+mejora. Sin key o en `off` todo funciona como antes.
+
+Hay tres capas: **aprendido** (`jev_learning_outcomes`, agregados de
+calibración y línea base; sobrevive al borrado de runs/planes y a limpiar
+telemetría; solo se borra con **Vaciar aprendizaje** confirmado, que también
+borra la auditoría de seguridad), **registros simples** (intentos de paso,
+eventos de aprobación/espera y revisiones de plan; se borran con **Borrar
+telemetría guardada** y se purgan a 365 días configurables por API, compactando
+lo viejo contra los agregados ya mantenidos y podando el detalle aprendido por
+encima de 50.000 filas) y **auditoría de seguridad** de permisos
+(`security_permission_audits`).
+
+Por paso/intento se guardan tokens de entrada/salida, caché leída/escrita de
+opencode (`tokens.cache.read`/`write`), razonamiento, costo, duración, espera
+humana y espera de permiso; los usages de Jev guardan caché solo si el payload
+del proveedor lo trae (hoy OpenRouter no lo envía). Cada decisión auditada se
+enlaza a su resultado real (completado/fallido, aprobado/rechazado humano,
+reintento funcionó o no); en shadow/bajo umbral/fallback/humano una propuesta
+correcta que no se aplicó es falso negativo. Permisos: `low` aprobado por
+humano = falso negativo de activación; `low` rechazado = acierto del gate;
+`high` aprobado por humano = falso positivo de riesgo.
+
+`GET /api/jev/calibration` (solo lectura, sin key, sobre datos guardados)
+muestra por tipo y rango de probabilidad (`<0.70`, `0.70-0.85`, `0.85-0.90`,
+`0.90-0.95`, `0.95-0.99`, `0.99+`) total, aciertos, FP, FN, gate humano,
+dañinos, destructivos auto-aprobados, fallbacks por motivo, costo, latencia
+media, cota FP 95% (Wilson) y línea base de éxitos. El criterio de activación
+manual es: permisos ≥100 etiquetados con 0 FP/0 dañinos/0 destructivos
+auto-aprobados; pasos/fallos/ruteo ≥50 etiquetados y ≥25 cerca del umbral por
+tipo; tope FP de juicio/ruteo/análisis ≤1%. `GET
+/api/jev/calibration/export` entrega JSONL seguro (pregunta, opciones, elección,
+herramienta, probabilidad, resultado real, costo; nunca comandos crudos,
+recursos ni salidas) y se deshabilita con telemetría apagada. Revisar plan
+(`POST /api/plans/{id}/review`) persiste la revisión (`GET
+/api/plans/{id}/reviews`); con telemetría apagada no llama a Jev.
+
 ## 4. Servicio persistente con systemd
 
 El instalador de suite ya crea y activa el servicio. Esta sección es para

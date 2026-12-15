@@ -58,30 +58,36 @@ func AnalysisRetryCriteria() map[string]string {
 }
 
 type RunAnalysisStep struct {
-	Position     int
-	Title        string
-	Status       string
-	Model        string
-	Error        string
-	Output       string
-	InputTokens  int
-	OutputTokens int
-	CostUSD      float64
+	Position         int
+	Title            string
+	Status           string
+	Model            string
+	Error            string
+	Output           string
+	InputTokens      int
+	OutputTokens     int
+	CacheReadTokens  int
+	CacheWriteTokens int
+	ReasoningTokens  int
+	CostUSD          float64
 }
 
 type RunAnalysisInput struct {
-	RunID             string
-	RunTitle          string
-	RunStatus         string
-	RunError          string
-	PlanName          string
-	PlanDescription   string
-	ProjectName       string
-	Direct            bool
-	Steps             []RunAnalysisStep
-	TotalInputTokens  int
-	TotalOutputTokens int
-	TotalCostUSD      float64
+	RunID                 string
+	RunTitle              string
+	RunStatus             string
+	RunError              string
+	PlanName              string
+	PlanDescription       string
+	ProjectName           string
+	Direct                bool
+	Steps                 []RunAnalysisStep
+	TotalInputTokens      int
+	TotalOutputTokens     int
+	TotalCacheReadTokens  int
+	TotalCacheWriteTokens int
+	TotalReasoningTokens  int
+	TotalCostUSD          float64
 }
 
 type RunAnalysisDecision struct {
@@ -179,7 +185,14 @@ func buildAnalysisState(in RunAnalysisInput, weakCriteria map[string]string) str
 	if errText := strings.TrimSpace(in.RunError); errText != "" {
 		fmt.Fprintf(&b, "Error del run: %s\n", truncateRunes(redactAnalysisText(errText), 500))
 	}
-	fmt.Fprintf(&b, "Costo total (USD): %.6f · tokens: %d entrada / %d salida\n", in.TotalCostUSD, in.TotalInputTokens, in.TotalOutputTokens)
+	fmt.Fprintf(&b, "Costo total (USD): %.6f · tokens: %d entrada / %d salida", in.TotalCostUSD, in.TotalInputTokens, in.TotalOutputTokens)
+	if in.TotalCacheReadTokens > 0 || in.TotalCacheWriteTokens > 0 {
+		fmt.Fprintf(&b, " / caché %d lectura, %d escritura", in.TotalCacheReadTokens, in.TotalCacheWriteTokens)
+	}
+	if in.TotalReasoningTokens > 0 {
+		fmt.Fprintf(&b, " / razonamiento %d", in.TotalReasoningTokens)
+	}
+	b.WriteString("\n")
 	b.WriteString("Pasos:\n")
 	for i, st := range in.Steps {
 		if i >= AnalysisMaxStepOptions {
@@ -190,10 +203,17 @@ func buildAnalysisState(in RunAnalysisInput, weakCriteria map[string]string) str
 		if title == "" {
 			title = fmt.Sprintf("Paso %d", i+1)
 		}
-		fmt.Fprintf(&b, "- #%d [%s] %s · modelo %s · tokens %d→%d · costo US$ %.6f",
+		fmt.Fprintf(&b, "- #%d [%s] %s · modelo %s · tokens %d→%d",
 			i+1, defaultOr(strings.TrimSpace(st.Status), "sin estado"), title,
 			truncateRunes(defaultOr(strings.TrimSpace(st.Model), "heredado"), 120),
-			st.InputTokens, st.OutputTokens, st.CostUSD)
+			st.InputTokens, st.OutputTokens)
+		if st.CacheReadTokens > 0 || st.CacheWriteTokens > 0 {
+			fmt.Fprintf(&b, " (caché %d/%d)", st.CacheReadTokens, st.CacheWriteTokens)
+		}
+		if st.ReasoningTokens > 0 {
+			fmt.Fprintf(&b, " (razonamiento %d)", st.ReasoningTokens)
+		}
+		fmt.Fprintf(&b, " · costo US$ %.6f", st.CostUSD)
 		if errText := strings.TrimSpace(st.Error); errText != "" {
 			fmt.Fprintf(&b, "\n  Error: %s", truncateRunes(redactAnalysisText(errText), 400))
 		}

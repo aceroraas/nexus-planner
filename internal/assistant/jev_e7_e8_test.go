@@ -73,6 +73,9 @@ func TestAssistantPermissionFlowAllowlistDestructiveShadowOnAndNoKey(t *testing.
 		t.Fatal(err)
 	}
 	defer store.Close()
+	if _, err := store.SetTelemetryPreference(ctx, true); err != nil {
+		t.Fatal(err)
+	}
 	project, _ := store.CreateProject(ctx, planner.Project{Name: "Demo", Path: root, JevMode: planner.JevModeOn})
 	fake := &fakeAssistantJev{configured: true, decision: assistantLowDecision(0.96)}
 	svc := New(store, opencode.NewClient(server.URL, ""), nil, nil)
@@ -297,5 +300,106 @@ func TestAnalyzeRunShadowComparesWithLLM(t *testing.T) {
 	got, _ := store.GetRun(ctx, run.ID)
 	if got.JevAnalysis == nil || !got.JevAnalysis.ComparedWithLLM || got.JevAnalysis.ReplacedLLM {
 		t.Fatalf("comparación sombra = %+v", got.JevAnalysis)
+	}
+}
+
+func TestAssistantPermissionTelemetryOffKeepsMinimalSecurity(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/reply") {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	store, _ := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	defer store.Close()
+	if _, err := store.SetTelemetryPreference(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	project, _ := store.CreateProject(ctx, planner.Project{Name: "Demo", Path: root, JevMode: planner.JevModeOn})
+	fake := &fakeAssistantJev{configured: true, decision: assistantLowDecision(0.97)}
+	svc := New(store, opencode.NewClient(server.URL, ""), nil, nil)
+	svc.SetJev(fake)
+	item := opencode.PermissionRequest{ID: "req-sec", SessionID: "ses-global", Action: "bash", Resources: []string{"go test ./..."}}
+	if !svc.handleAssistantPermission(ctx, project.ID, root, planner.JevModeOn, item) {
+		t.Fatal("la seguridad de permisos en on sigue auto-aprobando allowlisted low")
+	}
+	if fake.callCount() != 1 {
+		t.Fatalf("clasificación de seguridad debe consultar a Jev: %d", fake.callCount())
+	}
+	sec, err := store.SecurityPermissionAudits(ctx, project.ID)
+	if err != nil || len(sec) != 1 || !sec[0].AutoApproved || sec[0].Probability != 0.97 ||
+		sec[0].CostUSD != 0 || sec[0].InputTokens != 0 || sec[0].Outcome != "" {
+		t.Fatalf("security audit = %+v, %v", sec, err)
+	}
+	if rows, _ := store.ListLearningDecisions(ctx, project.ID); len(rows) != 0 {
+		t.Fatalf("telemetría apagada no debe aprender: %+v", rows)
+	}
+	if events, _ := store.TelemetryEvents(ctx, project.ID, ""); len(events) != 0 {
+		t.Fatalf("telemetría apagada no debe guardar eventos: %+v", events)
+	}
+}
+
+func TestAssistantHumanPermissionReplyLinksSecurityOutcomeAndEvent(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	replied := ""
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/permission/request" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []opencode.PermissionRequest{
+				{ID: "req-human", SessionID: "ses-global", Action: "bash", Resources: []string{"go test ./..."}},
+			}})
+		case strings.HasSuffix(r.URL.Path, "/permission/req-human/reply") && r.Method == http.MethodPost:
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			replied = body["decision"]
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	store, _ := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	defer store.Close()
+	if _, err := store.SetTelemetryPreference(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetGlobalAssistantSession(ctx, "ses-global"); err != nil {
+		t.Fatal(err)
+	}
+	project, _ := store.CreateProject(ctx, planner.Project{Name: "Demo", Path: root, JevMode: planner.JevModeShadow})
+	fake := &fakeAssistantJev{configured: true, decision: assistantLowDecision(0.96)}
+	svc := New(store, opencode.NewClient(server.URL, ""), nil, nil)
+	svc.SetJev(fake)
+	item := opencode.PermissionRequest{ID: "req-human", SessionID: "ses-global", Action: "bash", Resources: []string{"go test ./..."}}
+	// Shadow does not apply; it leaves a security audit + learned unlabeled row + pending event.
+	if svc.handleAssistantPermission(ctx, project.ID, root, planner.JevModeShadow, item) {
+		t.Fatal("shadow no debe autoaprobar")
+	}
+	rows, _ := store.ListLearningDecisions(ctx, project.ID)
+	if len(rows) != 1 || rows[0].Outcome != "" || rows[0].AutoApproved {
+		t.Fatalf("learning inicial = %+v", rows)
+	}
+	if err := svc.ReplyGlobalPermission(ctx, "req-human", "reject", ""); err != nil {
+		t.Fatal(err)
+	}
+	if replied != "reject" {
+		t.Fatalf("reply = %q", replied)
+	}
+	rows, _ = store.ListLearningDecisions(ctx, project.ID)
+	if len(rows) != 1 || rows[0].Outcome != planner.JevOutcomeHumanGateHit || rows[0].HumanDecision != "reject" || rows[0].OutcomeSource != planner.JevOutcomeSourceHuman {
+		t.Fatalf("learning tras rechazo = %+v", rows)
+	}
+	sec, _ := store.SecurityPermissionAudits(ctx, project.ID)
+	if len(sec) != 1 || sec[0].HumanDecision != "reject" || sec[0].ResolvedAt == nil {
+		t.Fatalf("security tras rechazo = %+v", sec)
+	}
+	events, _ := store.TelemetryEvents(ctx, project.ID, "")
+	if len(events) != 1 || events[0].Decision != "reject" || events[0].ResolvedAt == nil || events[0].Actor != "human" {
+		t.Fatalf("events = %+v", events)
 	}
 }
