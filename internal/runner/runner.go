@@ -77,8 +77,8 @@ type Runner struct {
 func (r *Runner) SetJev(j JevJudge) { r.jev = j }
 
 // SetStrongModel configures the escalation target used when Jev chooses
-// "escalate" in mode on. Empty means no explicit strong model: the runner
-// falls back to plan/default model only when it differs from the active one.
+// "escalate" in mode on. Empty disables escalation (audited as skipped)
+// instead of guessing a possibly weaker plan/default model.
 func (r *Runner) SetStrongModel(model string) { r.strongModel = strings.TrimSpace(model) }
 
 func New(store *planner.Store, oc OpenCode, defaultModel string, stepTimeout time.Duration, logger *slog.Logger) *Runner {
@@ -296,17 +296,19 @@ outer:
 				failure = "cancelado"
 				break outer
 			}
+			// Un rechazo humano del gate previo al paso es terminal: Jev no
+			// juzga, no registra y no puede anular la decisión de la persona.
+			if errors.Is(attemptErr, errStepRejected) {
+				r.failStep(rs, errStepRejected)
+				failure = rs.Title + ": rechazado"
+				break outer
+			}
 			attemptFailure := ""
 			if attemptErr != nil {
-				if errors.Is(attemptErr, errStepRejected) {
-					r.failStep(rs, errStepRejected)
-					attemptFailure = rs.Title + ": rechazado"
-				} else {
-					if rs.Status != planner.StepFailed || rs.Error != attemptErr.Error() {
-						r.failStep(rs, attemptErr)
-					}
-					attemptFailure = rs.Title + ": " + attemptErr.Error()
+				if rs.Status != planner.StepFailed || rs.Error != attemptErr.Error() {
+					r.failStep(rs, attemptErr)
 				}
+				attemptFailure = rs.Title + ": " + attemptErr.Error()
 			}
 
 			outcome := r.judgeStep(ctx, rs)
@@ -341,7 +343,7 @@ outer:
 						dec.SkippedReason = retryCapReason(rs.ID, retriesRun, stepReruns)
 					}
 				case dec.Choice == jev.StepActionEscalate:
-					target := r.escalationTarget(plan, activeModel)
+					target := r.escalationTarget(activeModel)
 					if !escalatedSteps[rs.ID] && r.canRerun(rs.ID, stepReruns, retriesRun) && target != "" {
 						dec.Applied = true
 						escalatedSteps[rs.ID] = true
@@ -598,13 +600,14 @@ func resetStepForRerun(rs *planner.RunStep) {
 	rs.FinishedAt = nil
 }
 
-func (r *Runner) escalationTarget(plan planner.Plan, current string) string {
+// escalationTarget only uses the explicitly configured strong model. Falling
+// back to the plan/default model can silently downgrade a step that was
+// already running on its own stronger model.
+func (r *Runner) escalationTarget(current string) string {
+	strong := strings.TrimSpace(r.strongModel)
 	current = strings.TrimSpace(current)
-	for _, candidate := range []string{r.strongModel, plan.Model, r.defaultModel} {
-		candidate = strings.TrimSpace(candidate)
-		if candidate != "" && candidate != current {
-			return candidate
-		}
+	if strong != "" && strong != current {
+		return strong
 	}
 	return ""
 }

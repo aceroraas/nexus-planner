@@ -35,8 +35,11 @@ latencia extra.
   de la función).
 - **Fallo seguro:** timeout 2 s, sin reintentos de la llamada a Jev dentro del
   run; error/timeout = fallback al comportamiento actual, registrado.
-- **Estado mínimo:** solo el resumen necesario para juzgar; sin secretos, sin
-  rutas locales innecesarias, sin repo completo.
+- **Estado mínimo:** solo el resumen necesario para juzgar; sin valores ni
+  nombres de secretos, sin rutas locales innecesarias, sin repo completo. A
+  OpenRouter viaja un texto acotado con título, objetivo, resumen de salida
+  truncado, error, tokens y costo; ese texto no se redacta, así que no hay que
+  poner secretos en instrucciones ni en salidas.
 - **Nunca:** auto-aprobar acciones destructivas, quitar gates humanos existentes
   o reemplazar el modelo que ejecuta los nodos. Jev juzga, no trabaja.
 - **Desktop:** paridad por API HTTP en cada entrega, sin duplicar lógica.
@@ -75,8 +78,9 @@ latencia extra.
       objetivo del paso (continuar / reintentar / escalar / pedir humano) y
       registra el juicio en el run sin actuar sobre el resultado.
 - [x] Estado mínimo acotado: título y objetivo del paso, resumen de salida
-      acotado, error si lo hubo, tokens y costo; sin secretos ni rutas
-      innecesarias.
+      acotado, error si lo hubo, tokens y costo; sin valores ni nombres de
+      secretos ni rutas innecesarias. El texto truncado que viaja a OpenRouter
+      no se redacta (ver regla de privacidad).
 - [x] Auditoría por run/paso: pregunta, opciones, probabilidad, acción que habría
       tomado, modelo usado, costo del juicio y fallback/motivo.
 - [x] UI del run (web y desktop): decisión visible con probabilidad y acción
@@ -96,10 +100,12 @@ latencia extra.
       umbral 0.90 sobre `probabilities[choice]`.
 - [x] Tope duro de reintentos por nodo (2) y por run (5), independientes de Jev;
       al tocar el tope sigue el comportamiento actual con motivo auditado.
-- [x] Escalar a modelo fuerte con `NEXUS_JEV_STRONG_MODEL` (o plan/default si
-      difiere del activo), una vez por paso y respetando los topes.
+- [x] Escalar a modelo fuerte con `NEXUS_JEV_STRONG_MODEL`, una vez por paso y
+      respetando los topes; si falta, no adivina ni cae a un modelo más débil y
+      lo audita como no aplicado.
 - [x] Pedir humano pausa en `waiting_approval`, reusa el canal de aprobación
-      existente (UI + Telegram) y al aprobar continúa / al rechazar falla.
+      existente (UI + Telegram) y al aprobar continúa / al rechazar falla. Un
+      rechazo humano del gate previo es terminal: no se juzga ni registra Jev.
 - [x] Fallback total ante error/timeout/umbral bajo, auditado; sin key no hay
       rastro.
 - [x] Historial completo de decisiones por paso (`jev_decisions`) con acción
@@ -113,6 +119,9 @@ latencia extra.
 
 ### Entrega 4 — Fallos y permisos
 
+- [ ] Circuit breaker de Jev: tras fallos consecutivos del proveedor, cortar
+      llamadas durante una ventana de enfriamiento para no pagar 2 s por nodo
+      ni encolar runs paralelos (detalle anotado desde la revisión de E3).
 - [ ] Clasificación de fallo transitorio/permanente antes de matar el run; solo
       lo transitorio se reintenta, con tope.
 - [ ] Pre-clasificación de riesgo de permisos: riesgo bajo pasa, dudoso llega al
@@ -137,7 +146,8 @@ latencia extra.
 3. Auditoría de cada decisión en el run, visible en web y desktop.
 4. Fallo seguro: timeout 2 s, sin reintentos de la llamada a Jev; fallback
    inmediato y registrado.
-5. Estado mínimo acotado, documentado y sin secretos.
+5. Estado mínimo acotado, documentado y sin valores ni nombres de secretos.
+   Título, objetivo y salida truncada viajan sin redacción a OpenRouter.
 6. Sin key: sin errores, sin toggles rotos, sin latencia ni rastro.
 7. Desktop siempre por API HTTP, sin lógica duplicada en MyGo.
 

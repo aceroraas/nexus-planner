@@ -295,6 +295,64 @@ func TestRunnerOnEscalateWithoutStrongModelSkipsWithReason(t *testing.T) {
 	}
 }
 
+func TestRunnerPreStepApprovalRejectionIsNotOverriddenByJev(t *testing.T) {
+	for _, mode := range []string{planner.JevModeOn, planner.JevModeShadow} {
+		t.Run("modo "+mode, func(t *testing.T) {
+			ctx, store, run := e3Fixture(t, mode, "", []planner.Step{{
+				Title: "Uno", Prompt: "uno", Approval: true,
+			}})
+			judge := &scriptedJudge{decisions: []jev.Decision{e3Decision(jev.StepActionContinue, 0.99)}}
+			oc := &scriptedOC{}
+			r := New(store, oc, "", time.Minute, nil)
+			r.SetJev(judge)
+			notified := make(chan struct{}, 1)
+			r.SetNotifier(func(context.Context, string, string, string, string) { notified <- struct{}{} })
+			r.Start(ctx, run.ID)
+			select {
+			case <-notified:
+			case <-time.After(3 * time.Second):
+				t.Fatal("no se notificó el gate de aprobación")
+			}
+			if !r.Approve(run.ID, run.Steps[0].ID, false) {
+				t.Fatal("no había aprobación pendiente")
+			}
+			got := waitRunStatus(t, ctx, store, run.ID, planner.RunFailed)
+			if got.Steps[0].Status != planner.StepFailed || !strings.Contains(got.Steps[0].Error, "paso rechazado") {
+				t.Fatalf("paso rechazado = %+v", got.Steps[0])
+			}
+			if judge.callCount() != 0 {
+				t.Fatalf("un rechazo humano no debe juzgarse con Jev (calls=%d)", judge.callCount())
+			}
+			if len(got.Steps[0].JevDecisions) != 0 || got.Steps[0].JevDecision != nil {
+				t.Fatalf("un rechazo humano no debe registrar decisión de Jev: %+v", got.Steps[0])
+			}
+			if len(oc.modelCalls()) != 0 {
+				t.Fatalf("un paso rechazado no debe ejecutar opencode: %v", oc.modelCalls())
+			}
+		})
+	}
+}
+
+func TestRunnerOnEscalateDoesNotDowngradeStrongerStepModel(t *testing.T) {
+	ctx, store, run := e3Fixture(t, planner.JevModeOn, "weak/plan-model", []planner.Step{{
+		Title: "Uno", Prompt: "uno", Model: "strong/step-model",
+	}})
+	judge := &scriptedJudge{decisions: []jev.Decision{e3Decision(jev.StepActionEscalate, 0.97)}}
+	oc := &scriptedOC{}
+	r := New(store, oc, "", time.Minute, nil)
+	r.SetJev(judge)
+	r.Start(ctx, run.ID)
+	got := waitRunStatus(t, ctx, store, run.ID, planner.RunCompleted)
+	models := oc.modelCalls()
+	if len(models) != 1 || models[0] != "strong/step-model" {
+		t.Fatalf("no debe caer al modelo débil del plan: %v", models)
+	}
+	d := got.Steps[0].JevDecision
+	if d == nil || d.Applied || !strings.Contains(d.SkippedReason, "NEXUS_JEV_STRONG_MODEL") {
+		t.Fatalf("decisión = %+v", d)
+	}
+}
+
 func TestRunnerOnHumanGatesWaitsForApprovalAndNotifies(t *testing.T) {
 	for _, approved := range []bool{true, false} {
 		t.Run(fmt.Sprintf("aprobado=%v", approved), func(t *testing.T) {

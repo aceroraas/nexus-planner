@@ -262,7 +262,7 @@ make test       # Go -race + build de la UI
 | `NEXUS_OPENCODE_BIN` | `opencode` | Binario de opencode a lanzar |
 | `NEXUS_LOG_LEVEL` | `info` | `debug`, `info`, `warn` o `error` |
 | `NEXUS_DEFAULT_MODEL` | — | Modelo por defecto de los pasos |
-| `NEXUS_JEV_STRONG_MODEL` | — | Modelo fuerte al que escala Jev en modo `on` (si falta, usa plan/default solo si es distinto) |
+| `NEXUS_JEV_STRONG_MODEL` | — | Modelo fuerte al que escala Jev en modo `on`; si falta, escalar queda auditado como no aplicado |
 | `NEXUS_STEP_TIMEOUT` | `1800` | Timeout por paso, en segundos |
 | `NEXUS_AUTH_USER` | `nexus` | Usuario de Basic Auth |
 | `NEXUS_AUTH_PASSWORD` | — | Password de Basic Auth; vacío desactiva auth |
@@ -310,6 +310,10 @@ En **Decisiones con Jev** (barra lateral):
   comportamiento sin Jev.
 - La detección se cachea: se prueba al guardar la key y al arrancar el daemon;
   no en cada run.
+- **Privacidad**: a OpenRouter viaja un estado mínimo acotado (título, objetivo,
+  resumen de salida truncado, error, tokens y costo). No incluye valores ni
+  nombres de secretos ni rutas del proyecto, pero el texto de objetivo/salida
+  no se redacta: no pongas secretos en instrucciones ni salidas.
 - **Modo por capas**: proyecto (`off` / `shadow` / `on`), plan y paso heredan y
   pueden sobrescribir con el mismo patrón que modelo/effort. El primer modo
   activado es `shadow`.
@@ -329,8 +333,9 @@ En **Decisiones con Jev** (barra lateral):
     `MaxJevRetriesPerRun`); al tocar el tope sigue el comportamiento actual y lo
     audita con el motivo.
   - **escalar**: reintenta el paso con el modelo fuerte configurado en
-    `NEXUS_JEV_STRONG_MODEL` (o plan/default si difiere del actual), una vez por
-    paso y respetando los topes.
+    `NEXUS_JEV_STRONG_MODEL`, una vez por paso y respetando los topes. Si no
+    está configurado, no adivina ni cae a un modelo más débil: queda auditado
+    como no aplicado.
   - **pedir humano**: pausa el run en `waiting_approval`, notifica por el canal
     de aprobación existente (Telegram/web) y espera; aprobar continúa, rechazar
     detiene el run.
