@@ -8,6 +8,7 @@ import (
 )
 
 type JevRouting struct {
+	ID             string             `json:"id,omitempty"`
 	Mode           string             `json:"mode,omitempty"`
 	Question       string             `json:"question"`
 	Options        map[string]string  `json:"options,omitempty"`
@@ -29,10 +30,17 @@ type JevRouting struct {
 	CostUSD        float64            `json:"cost_usd,omitempty"`
 	LatencyMS      int                `json:"latency_ms,omitempty"`
 	CreatedAt      time.Time          `json:"created_at"`
+	Outcome        string             `json:"outcome,omitempty"`
+	OutcomeSource  string             `json:"outcome_source,omitempty"`
+	LabeledAt      *time.Time         `json:"labeled_at,omitempty"`
+	OutcomeNote    string             `json:"outcome_note,omitempty"`
+	Damaging       bool               `json:"damaging,omitempty"`
 }
 
 type JevPermissionDecision struct {
+	ID             string             `json:"id,omitempty"`
 	RequestID      string             `json:"request_id"`
+	SessionID      string             `json:"session_id,omitempty"`
 	Mode           string             `json:"mode,omitempty"`
 	Question       string             `json:"question"`
 	Options        map[string]string  `json:"options,omitempty"`
@@ -56,6 +64,11 @@ type JevPermissionDecision struct {
 	CostUSD        float64            `json:"cost_usd,omitempty"`
 	LatencyMS      int                `json:"latency_ms,omitempty"`
 	CreatedAt      time.Time          `json:"created_at"`
+	Outcome        string             `json:"outcome,omitempty"`
+	OutcomeSource  string             `json:"outcome_source,omitempty"`
+	LabeledAt      *time.Time         `json:"labeled_at,omitempty"`
+	OutcomeNote    string             `json:"outcome_note,omitempty"`
+	Damaging       bool               `json:"damaging,omitempty"`
 }
 
 type PlanStepHistory struct {

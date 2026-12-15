@@ -40,6 +40,11 @@ type JevPermissionJudge interface {
 	JudgePermission(ctx context.Context, input jev.PermissionInput) (jev.PermissionDecision, error)
 }
 
+// JevAnalyzer is implemented by the Jev service in Entrega 8.
+type JevAnalyzer interface {
+	AnalyzeRun(ctx context.Context, input jev.RunAnalysisInput) (jev.RunAnalysisDecision, error)
+}
+
 type permissionReplier interface {
 	ReplyPermission(ctx context.Context, sessionID, requestID, decision, message string) error
 }
@@ -446,6 +451,7 @@ outer:
 			status = planner.RunCanceled
 		}
 	}
+	r.finalizeRun(context.Background(), plan, project, runID, status)
 	_ = r.store.FinishRun(context.Background(), runID, status, failure)
 	if status == planner.RunFailed {
 		for i := range run.Steps {
@@ -461,6 +467,119 @@ outer:
 	if r.onFinished != nil && status != planner.RunCanceled {
 		go r.onFinished(context.Background(), plan.ProjectID, runID, run.Title, status, failure)
 	}
+}
+
+func (r *Runner) finalizeRun(ctx context.Context, plan planner.Plan, project planner.Project, runID, status string) {
+	if r.jev == nil {
+		return
+	}
+	if err := r.store.ApplyRunOutcomes(ctx, runID, status); err != nil {
+		r.logger.Warn("run.jev_outcomes", "run", runID, "err", err)
+	}
+	if status == planner.RunCanceled || status == planner.RunQueued || status == planner.RunRunning {
+		return
+	}
+	mode := strings.TrimSpace(plan.JevMode)
+	if mode == "" {
+		mode = strings.TrimSpace(project.JevMode)
+	}
+	if mode != planner.JevModeShadow && mode != planner.JevModeOn {
+		return
+	}
+	analyzer, ok := r.jev.(JevAnalyzer)
+	if !ok {
+		return
+	}
+	run, err := r.store.GetRun(ctx, runID)
+	if err != nil {
+		r.logger.Warn("run.jev_analysis_load", "run", runID, "err", err)
+		return
+	}
+	decision, err := analyzer.AnalyzeRun(ctx, buildRunAnalysisInput(run, plan, project))
+	now := time.Now().UTC()
+	var record planner.JevAnalysis
+	if err != nil {
+		if errors.Is(err, jev.ErrNotConfigured) {
+			return
+		}
+		record = planner.JevAnalysis{
+			Mode: mode, Threshold: r.jev.Threshold(), Fallback: true,
+			FallbackReason: err.Error(), Model: jev.ModelOpenRouterJev, CreatedAt: now,
+		}
+	} else {
+		simple := simpleRunForAnalysis(run)
+		record = planner.JevAnalysis{
+			Mode: mode, Cause: decision.Cause, CauseProbability: decision.CauseProbability,
+			CauseProbabilities: decision.CauseProbabilities,
+			PlanAdjustment:     decision.PlanAdjustment, PlanAdjustProbability: decision.PlanAdjustmentProbability,
+			PlanAdjustProbabilities: decision.PlanAdjustmentProbabilities,
+			RetryRecommendation:     decision.RetryRecommendation, RetryProbability: decision.RetryProbability,
+			RetryProbabilities: decision.RetryProbabilities,
+			WeakStep:           decision.WeakStep, WeakStepProbability: decision.WeakStepProbability,
+			WeakStepProbabilities: decision.WeakStepProbabilities,
+			WeakStepIndex:         decision.WeakStepIndex, WeakStepTitle: decision.WeakStepTitle,
+			Options: decision.Options, Threshold: decision.Threshold, ThresholdMet: decision.ThresholdMet,
+			SimpleRun: simple, Model: decision.Model, ModelUsed: decision.ModelUsed,
+			InputTokens: decision.Usage.InputTokens, OutputTokens: decision.Usage.OutputTokens,
+			CostUSD: decision.Usage.Cost, LatencyMS: decision.LatencyMS, CreatedAt: now,
+		}
+		switch {
+		case mode == planner.JevModeShadow:
+			record.SkippedReason = "modo sombra: resultado tipado guardado para comparar contra el análisis LLM"
+		case !decision.ThresholdMet:
+			record.SkippedReason = fmt.Sprintf("probabilidad debajo del umbral %.2f: fallback al análisis LLM", decision.Threshold)
+		case !simple:
+			record.SkippedReason = "run no simple: fallback al análisis LLM"
+		default:
+			record.ReplacedLLM = true
+		}
+	}
+	if err := r.store.SaveRunAnalysis(ctx, runID, &record); err != nil {
+		r.logger.Warn("run.jev_analysis_save", "run", runID, "err", err)
+		return
+	}
+	if err := r.store.ApplyRunOutcomes(ctx, runID, status); err != nil {
+		r.logger.Warn("run.jev_outcomes", "run", runID, "err", err)
+	}
+}
+
+func simpleRunForAnalysis(run planner.Run) bool {
+	if len(run.Steps) == 0 || len(run.Steps) > 4 {
+		return false
+	}
+	totalOutput := 0
+	for _, st := range run.Steps {
+		switch st.Status {
+		case planner.StepCompleted, planner.StepFailed, planner.StepSkipped:
+		default:
+			return false
+		}
+		totalOutput += len(st.Output)
+	}
+	return totalOutput <= 12000
+}
+
+func buildRunAnalysisInput(run planner.Run, plan planner.Plan, project planner.Project) jev.RunAnalysisInput {
+	in := jev.RunAnalysisInput{
+		RunID: run.ID, RunTitle: run.Title, RunStatus: run.Status, RunError: run.Error,
+		PlanName: plan.Name, PlanDescription: plan.Description, ProjectName: project.Name,
+		Direct: plan.Hidden || run.Trigger == "direct",
+	}
+	for _, st := range run.Steps {
+		model := strings.TrimSpace(st.ModelUsed)
+		if model == "" {
+			model = st.Model
+		}
+		in.Steps = append(in.Steps, jev.RunAnalysisStep{
+			Position: st.Position, Title: st.Title, Status: st.Status, Model: model,
+			Error: st.Error, Output: st.Output, InputTokens: st.InputTokens,
+			OutputTokens: st.OutputTokens, CostUSD: st.CostUSD,
+		})
+		in.TotalInputTokens += st.InputTokens
+		in.TotalOutputTokens += st.OutputTokens
+		in.TotalCostUSD += st.CostUSD
+	}
+	return in
 }
 
 func (r *Runner) runStepAttempt(ctx context.Context, plan planner.Plan, project planner.Project, run *planner.Run, task *planner.Task, rs *planner.RunStep, index, total int, lastOutput, model, effort string) error {
@@ -879,24 +998,35 @@ func (r *Runner) autoApprovePermission(ctx context.Context, projectRoot, runID s
 	if !ok && mode == planner.JevModeOn {
 		return false
 	}
+	if checker, ok := judge.(interface{ Configured(context.Context) bool }); ok && !checker.Configured(ctx) {
+		return false
+	}
 	now := time.Now().UTC()
-	allowlisted := permissions.CanAutoApprove(item, projectRoot)
-	destructive := permissions.IsDestructive(item)
+	classification := permissions.Classify(item, projectRoot)
+	allowlisted := classification.Allowlisted
+	destructive := classification.Destructive
 	record := planner.JevPermissionDecision{
-		RequestID: item.ID, Mode: mode, Question: jev.PermissionQuestion, Options: jev.PermissionCriteria(),
+		RequestID: item.ID, SessionID: item.SessionID, Mode: mode, Question: jev.PermissionQuestion, Options: jev.PermissionCriteria(),
 		Action: item.Action, Resources: append([]string(nil), item.Resources...),
 		Threshold: r.jev.Threshold(), Allowlisted: allowlisted, Destructive: destructive, CreatedAt: now,
 	}
-	// Mode on: anything outside the deterministic allowlist or flagged
-	// destructive is always human and never sent to Jev for a verdict.
-	if mode == planner.JevModeOn && (destructive || !allowlisted) {
-		if destructive {
-			record.Risk = jev.PermissionRiskHigh
-			record.SkippedReason = "acción destructiva o sensible: siempre requiere humano"
-			r.logger.Warn("jev.permission_destructive_human", "run", runID, "step", rs.ID, "action", item.Action)
-		} else {
-			record.SkippedReason = "fuera de allowlist segura: siempre requiere humano"
+	// A destructively-classified request is always human and never sent to Jev
+	// for a verdict (§ allowlist first), in every mode. Shadow still audits the
+	// deterministic classification without applying anything.
+	if destructive {
+		record.Risk = jev.PermissionRiskHigh
+		record.SkippedReason = classification.Reason
+		if mode == planner.JevModeShadow {
+			record.SkippedReason = "modo sombra: " + classification.Reason
 		}
+		r.logger.Warn("jev.permission_destructive_human", "run", runID, "step", rs.ID, "action", item.Action)
+		r.appendPermissionDecision(rs, record)
+		return false
+	}
+	// Mode on: anything outside the deterministic allowlist is always human
+	// and never sent to Jev for a verdict.
+	if mode == planner.JevModeOn && !allowlisted {
+		record.SkippedReason = "fuera de allowlist segura: siempre requiere humano"
 		r.appendPermissionDecision(rs, record)
 		return false
 	}

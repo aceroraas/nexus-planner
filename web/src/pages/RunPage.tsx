@@ -18,7 +18,7 @@ import {
 } from '@phosphor-icons/react'
 import { api } from '../api'
 import { friendlyError, isAbortError, isNotFound } from '../errors'
-import type { AssistantMessage, JevDecision, JevPermissionDecision, JevRouting, PermissionRequest, Plan, Run, RunStep, SessionMessage, SessionPart } from '../types'
+import type { AssistantMessage, JevAnalysis, JevDecision, JevPermissionDecision, JevRouting, PermissionRequest, Plan, Run, RunStep, SessionMessage, SessionPart } from '../types'
 import { Track } from '../components/Track'
 import { ErrorBox, Spinner, StatusPill } from '../components/Ui'
 import { ChatMessage, messagesEqual } from '../components/Chat'
@@ -399,7 +399,13 @@ export function RunPage() {
               <div key={request.id} className="permission-card">
                 <div>
                   <strong>{request.action}</strong>
+                  {request.classification && (
+                    <span className={`mini-badge ${request.classification.destructive ? 'jev-inactive' : request.classification.allowlisted ? 'jev-active' : ''}`}>
+                      {request.classification.label === 'destructive' ? 'destructivo · humano' : request.classification.allowlisted ? 'allowlisted' : 'manual · humano'}
+                    </span>
+                  )}
                   <small>{request.resources.join(', ') || request.message || 'sin detalle'}</small>
+                  {request.classification?.reason && <small>{request.classification.reason}</small>}
                 </div>
                 <div className="permission-actions">
                   <button className="btn btn-accent" onClick={() => void replyPermission(request, 'once')}>Permitir una vez</button>
@@ -481,6 +487,7 @@ export function RunPage() {
             </div>
           )}
         </div>
+        {run.jev_analysis && <JevAnalysisBox analysis={run.jev_analysis} />}
         {runMessages.length === 0 ? (
           <p className="muted transcript-empty">
             {(run.status === 'completed' || run.status === 'failed')
@@ -670,6 +677,7 @@ function JevRoutingBox({ routing }: { routing: JevRouting }) {
       )}
       {routing.skipped_reason && <p className="jev-decision-meta">Motivo: {routing.skipped_reason}.</p>}
       <div className="jev-decision-meta">
+        {routing.outcome && <span>resultado real: {outcomeLabel(routing.outcome)}</span>}
         {routing.model_used && <span>modelo {routing.model_used}</span>}
         {routing.latency_ms !== undefined && <span>latencia {routing.latency_ms} ms</span>}
         {routing.cost_usd !== undefined && <span>costo US$ {routing.cost_usd.toFixed(6)}</span>}
@@ -697,6 +705,7 @@ function JevPermissionsBox({ permissions }: { permissions: JevPermissionDecision
               <code>{p.action}</code>{(p.resources?.length ?? 0) > 0 ? ` · ${p.resources?.join(' ')}` : ''}
             </span>
             {p.risk && <span className="jev-decision-meta">riesgo {p.risk} {p.probability !== undefined ? `(${percent}%)` : ''}</span>}
+            {p.outcome && <span className="jev-decision-meta">· resultado real: {outcomeLabel(p.outcome)}{p.damaging ? ' (dañino)' : ''}</span>}
             {p.skipped_reason && <span className="jev-decision-meta">· {p.skipped_reason}</span>}
           </div>
         )
@@ -764,11 +773,64 @@ function JevDecisionBox({ decision, attempt, total }: { decision: JevDecision; a
         </div>
       )}
       <div className="jev-decision-meta">
+        {decision.outcome && <span>resultado real: {outcomeLabel(decision.outcome)}</span>}
         {decision.model_used && <span>modelo {decision.model_used}</span>}
         {decision.latency_ms !== undefined && <span>latencia {decision.latency_ms} ms</span>}
         {decision.cost_usd !== undefined && <span>costo US$ {decision.cost_usd.toFixed(6)}</span>}
         {decision.input_tokens !== undefined && <span>{decision.input_tokens} tokens</span>}
         {decision.created_at && <span>{formatTime(decision.created_at)}</span>}
+      </div>
+    </div>
+  )
+}
+
+function outcomeLabel(outcome: string): string {
+  if (outcome === 'correct') return 'correcto'
+  if (outcome === 'incorrect') return 'incorrecto'
+  if (outcome === 'inconclusive') return 'inconcluso'
+  return outcome
+}
+
+function JevAnalysisBox({ analysis }: { analysis: JevAnalysis }) {
+  const causeLabels: Record<string, string> = {
+    success: 'terminó bien',
+    fixable_failure: 'fallo corregible',
+    permanent_failure: 'fallo permanente',
+    costly_success: 'éxito costoso',
+    unclear: 'poco claro',
+  }
+  const adjustLabels: Record<string, string> = {
+    keep: 'mantener plan',
+    adjust: 'ajustar plan',
+    human: 'revisión humana',
+  }
+  return (
+    <div className={`jev-decision jev-routing ${analysis.fallback ? 'fallback' : ''}`}>
+      <div className="jev-decision-head">
+        <Brain size={14} aria-hidden="true" />
+        <strong>Análisis tipado de Jev</strong>
+        <span className="mini-badge">modo {jevModeLabel(analysis.mode)}</span>
+        {analysis.replaced_llm && <span className="mini-badge jev-active">reemplazó al análisis LLM</span>}
+        {!analysis.replaced_llm && !analysis.fallback && <span className="mini-badge">comparación con LLM</span>}
+        {analysis.fallback && <span className="mini-badge jev-inactive">fallback</span>}
+      </div>
+      {analysis.fallback ? (
+        <p>{analysis.fallback_reason || 'No se pudo obtener el análisis tipado.'} Se mantiene el análisis LLM.</p>
+      ) : (
+        <p>
+          Causa: <strong>{causeLabels[analysis.cause ?? ''] ?? analysis.cause ?? '—'}</strong>
+          {' · '}ajuste: <strong>{adjustLabels[analysis.plan_adjustment ?? ''] ?? analysis.plan_adjustment ?? '—'}</strong>
+          {' · '}reintento: <strong>{analysis.retry_recommendation === 'retry' ? 'sí' : 'no'}</strong>
+          {' · '}paso débil: <strong>{analysis.weak_step_title || analysis.weak_step || '—'}</strong>.
+        </p>
+      )}
+      {analysis.skipped_reason && <p className="jev-decision-meta">Motivo: {analysis.skipped_reason}.</p>}
+      <div className="jev-decision-meta">
+        {analysis.threshold_met && <span>supera umbral {analysis.threshold?.toFixed(2)}</span>}
+        {analysis.outcome && <span>resultado real: {outcomeLabel(analysis.outcome)}</span>}
+        {analysis.model_used && <span>modelo {analysis.model_used}</span>}
+        {analysis.cost_usd !== undefined && <span>costo US$ {analysis.cost_usd.toFixed(6)}</span>}
+        {analysis.created_at && <span>{formatTime(analysis.created_at)}</span>}
       </div>
     </div>
   )

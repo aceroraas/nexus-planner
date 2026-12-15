@@ -66,6 +66,16 @@ func (d *jevDaemon) handle(w http.ResponseWriter, r *http.Request) {
 		} else {
 			encode(unconfigured)
 		}
+	case "GET /api/jev/calibration":
+		encode(map[string]any{
+			"records": 0, "types": []map[string]any{}, "ready_for_on": false,
+			"criterion": map[string]any{
+				"min_permission_decisions": 100, "min_other_type_decisions": 50,
+				"min_near_threshold_decisions": 25, "requires_manual_activation": true,
+				"ready": false, "reasons": []string{"permisos etiquetados: 0/100"},
+			},
+			"notes": []string{},
+		})
 	case "POST /api/jev/activate":
 		if d.bodies["POST /api/jev/activate"]["api_key"] != "sk-or-buena" {
 			w.WriteHeader(http.StatusUnprocessableEntity)

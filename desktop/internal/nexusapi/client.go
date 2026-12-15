@@ -116,6 +116,7 @@ type Plan struct {
 }
 
 type JevDecision struct {
+	ID                  string             `json:"id,omitempty"`
 	Mode                string             `json:"mode,omitempty"`
 	Question            string             `json:"question"`
 	Options             map[string]string  `json:"options,omitempty"`
@@ -139,6 +140,11 @@ type JevDecision struct {
 	FailureClass        string             `json:"failure_class,omitempty"`
 	FailureProbability  float64            `json:"failure_probability,omitempty"`
 	FailureThresholdMet bool               `json:"failure_threshold_met,omitempty"`
+	Outcome             string             `json:"outcome,omitempty"`
+	OutcomeSource       string             `json:"outcome_source,omitempty"`
+	LabeledAt           *time.Time         `json:"labeled_at,omitempty"`
+	OutcomeNote         string             `json:"outcome_note,omitempty"`
+	Damaging            bool               `json:"damaging,omitempty"`
 }
 
 type RunStep struct {
@@ -173,16 +179,17 @@ type RunStep struct {
 }
 
 type Run struct {
-	ID         string     `json:"id"`
-	PlanID     string     `json:"plan_id"`
-	Title      string     `json:"title"`
-	TaskID     *string    `json:"task_id,omitempty"`
-	Status     string     `json:"status"`
-	Trigger    string     `json:"trigger"`
-	Error      string     `json:"error,omitempty"`
-	StartedAt  time.Time  `json:"started_at"`
-	FinishedAt *time.Time `json:"finished_at,omitempty"`
-	Steps      []RunStep  `json:"steps"`
+	ID          string       `json:"id"`
+	PlanID      string       `json:"plan_id"`
+	Title       string       `json:"title"`
+	TaskID      *string      `json:"task_id,omitempty"`
+	Status      string       `json:"status"`
+	Trigger     string       `json:"trigger"`
+	Error       string       `json:"error,omitempty"`
+	StartedAt   time.Time    `json:"started_at"`
+	FinishedAt  *time.Time   `json:"finished_at,omitempty"`
+	Steps       []RunStep    `json:"steps"`
+	JevAnalysis *JevAnalysis `json:"jev_analysis,omitempty"`
 }
 
 // ProjectBrief mirrors POST /api/projects/analyze: the daemon's deterministic

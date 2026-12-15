@@ -181,13 +181,15 @@ cada paso Jev juzga si cumplió el objetivo y registra en el run la probabilidad
 de la opción elegida, el umbral, la acción que habría tomado y, si falló el
 proveedor, el motivo del fallback. El run no cambia su resultado.
 
-Privacidad: a OpenRouter viajan estados mínimos acotados y **sin redacción**:
-para juicios de paso, título/objetivo/salida truncada/error, tokens y costo; para
-permisos, acción, recursos/comando y mensaje truncados; para ruteo,
-plan/etapa/objetivo; para revisión de plan, el resumen de historial. No se
-agregan valores de secretos desde el vault ni el repo completo, pero el texto
-libre no se redacta: no pongas secretos en instrucciones, salidas, comandos ni
-permisos.
+Privacidad: a OpenRouter viajan estados mínimos acotados. Juicios de paso,
+permisos, ruteo y revisión de plan truncan el texto libre sin redactarlo:
+título/objetivo/salida truncada/error, tokens y costo; acción,
+recursos/comando y mensaje truncados; plan/etapa/objetivo; resumen de
+historial. El análisis tipado del run (E8) sí redacta secretos, tokens,
+passwords, Bearer, URLs con credenciales y rutas de usuario antes de enviar,
+además de truncar salida/error. No se agregan valores de secretos desde el
+vault ni el repo completo; no pongas secretos en instrucciones, salidas,
+comandos ni permisos.
 
 En **activo** (`on`), si la probabilidad alcanza el umbral `0.90`, Jev decide:
 continuar, reintentar el paso (tope de 2 por paso y 5 por run), escalar a
@@ -226,6 +228,37 @@ En sombra solo registra `jev_routing`, en activo aplica si supera 0.90. En el
 plan, **Revisar con Jev** muestra historial de runs, costo total, promedio por
 run completado (solo completados), costo de Jev (paso, ruteo y permisos) y una
 sugerencia `keep`/`adjust`/`human` sin modificar el plan.
+
+**Calibración (E6):** cada decisión guarda `outcome`
+(`correct`/`incorrect`/`inconclusive`), `outcome_source`
+(`run_result`/`human`/`post_hoc`), `labeled_at` y `damaging`. Un permiso
+auto-aprobado seguido de un run fallido cuenta como falso positivo dañino. En
+**Decisiones con Jev** elegís un proyecto (o todos), ves la calibración por tipo
+y rango de probabilidad con aciertos, falsos positivos, dañinos, costo, cota
+superior FP 95% (Wilson) y **Exportar JSONL** sin prompts, salidas, comandos,
+recursos ni mensajes. Criterio escrito para habilitar `on` manualmente por
+proyecto: permisos ≥ 100 etiquetados con 0 dañinos y 0 destructivos
+auto-aprobados; pasos/fallos/ruteo ≥ 50 etiquetados cada uno y ≥ 25 cerca del
+umbral por tipo. Ningún número activa `on` solo; podés etiquetar a mano con
+`POST /api/jev/decisions/{id}/outcome`.
+
+**Allowlist y asistente (E7):** la allowlist es un clasificador determinístico
+usable sin key (`destructive`/`manual`/`allowlisted`, orden y motivo;
+`POST /api/permissions/classify` y etiqueta visible en permisos pendientes). Solo
+etiqueta y ordena, nunca aprueba sola. El asistente global usa el mismo flujo:
+allowlist primero con proyecto resoluble (sin proyecto todo va a humano),
+destructivo siempre humano sin consultar a Jev, `shadow` audita sin aplicar y
+`on` solo responde `once` para riesgo `low` ≥ 0.90. Su auditoría entra en la
+misma calibración/export. Sin key no hay llamadas ni rastro.
+
+**Análisis tipado (E8):** al cerrar el run, una sola llamada de Jev responde
+cuatro preguntas cerradas (causa, ajuste del plan, reintento y paso débil) y el
+resultado queda en `jev_analysis` visible en web y desktop. El estado va
+acotado y redactado. En `shadow` compara contra el análisis LLM actual (que
+sigue ejecutándose); en `on` reemplaza al LLM solo si todas las respuestas
+superan 0.90 y el run es simple (≤ 4 pasos cerrados, salida acotada); si no,
+debajo del umbral o fallback, cae al LLM actual. El análisis LLM global no se
+apaga y el ahorro/calidad se mide en la calibración tipo `analysis`.
 
 ## 4. Servicio persistente con systemd
 
@@ -687,14 +720,17 @@ fallido o pendiente muestra **Reintentar desde este paso**.
 
 ### Análisis de un run
 
-No es automático.
+Sin Jev sigue siendo manual: en el run, **Analizar run** pide el análisis al
+asistente y después podés seguir en el chat del run; **Citar ejecución** o
+**Citar este paso** inserta contexto en el chat.
 
-En el run:
-
-1. **Analizar ejecución**.
-2. El asistente analiza el run.
-3. Podés seguir en el chat del run.
-4. **Citar ejecución** o **Citar este paso** inserta contexto en el chat.
+Con Jev en `shadow` o `on`, al cerrar el run se hace una sola llamada de
+análisis tipado (`jev_analysis`) y el análisis LLM se ejecuta para comparar en
+sombra; en `on`, si todas las respuestas superan 0.90 y el run es simple (≤ 4
+pasos, todos cerrados, salida total acotada), el resultado tipado reemplaza al
+análisis LLM sin gastar tokens de LLM. Si no, cae al análisis LLM actual. El
+estado enviado se acota y se redactan secretos, credenciales, tokens y rutas de
+usuario.
 
 ## 7. Operación
 
@@ -819,9 +855,11 @@ conservar la base.**
 
 ### CI y releases
 
-`.github/workflows/ci.yml` corre el guard de `VERSION`, `go vet`, tests con
-`-race` del núcleo, tests/vet/builds del módulo `desktop`, build de la UI,
-cross-build de Windows y sintaxis de instaladores en cada push o pull request.
+`.github/workflows/ci.yml` corre `go vet`, tests con `-race` del núcleo,
+tests/vet/builds del módulo `desktop`, build de la UI, cross-build de Windows y
+sintaxis de instaladores en cada push o pull request. El guard de `VERSION`
+solo exige bump en PR contra `main` (promoción de `development`); las PR
+internas contra `development` no necesitan subir versión.
 
 `.github/workflows/release.yml` se dispara con un tag:
 

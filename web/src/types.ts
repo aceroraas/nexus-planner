@@ -59,6 +59,7 @@ export type Step = {
 }
 
 export type JevDecision = {
+  id?: string
   mode?: string
   question: string
   options?: Record<string, string>
@@ -82,9 +83,15 @@ export type JevDecision = {
   failure_class?: string
   failure_probability?: number
   failure_threshold_met?: boolean
+  outcome?: string
+  outcome_source?: string
+  labeled_at?: string | null
+  outcome_note?: string
+  damaging?: boolean
 }
 
 export type JevRouting = {
+  id?: string
   mode?: string
   question: string
   options?: Record<string, string>
@@ -106,10 +113,17 @@ export type JevRouting = {
   cost_usd?: number
   latency_ms?: number
   created_at: string
+  outcome?: string
+  outcome_source?: string
+  labeled_at?: string | null
+  outcome_note?: string
+  damaging?: boolean
 }
 
 export type JevPermissionDecision = {
+  id?: string
   request_id: string
+  session_id?: string
   mode?: string
   question: string
   options?: Record<string, string>
@@ -133,6 +147,104 @@ export type JevPermissionDecision = {
   cost_usd?: number
   latency_ms?: number
   created_at: string
+  outcome?: string
+  outcome_source?: string
+  labeled_at?: string | null
+  outcome_note?: string
+  damaging?: boolean
+}
+
+export type JevAnalysis = {
+  id?: string
+  mode?: string
+  cause?: string
+  cause_probability?: number
+  cause_probabilities?: Record<string, number>
+  plan_adjustment?: string
+  plan_adjustment_probability?: number
+  plan_adjustment_probabilities?: Record<string, number>
+  retry_recommendation?: string
+  retry_probability?: number
+  retry_probabilities?: Record<string, number>
+  weak_step?: string
+  weak_step_probability?: number
+  weak_step_probabilities?: Record<string, number>
+  weak_step_index?: number
+  weak_step_title?: string
+  threshold: number
+  threshold_met: boolean
+  simple_run?: boolean
+  replaced_llm?: boolean
+  compared_with_llm?: boolean
+  skipped_reason?: string
+  fallback: boolean
+  fallback_reason?: string
+  model?: string
+  model_used?: string
+  input_tokens?: number
+  output_tokens?: number
+  cost_usd?: number
+  latency_ms?: number
+  created_at: string
+  outcome?: string
+  outcome_source?: string
+  labeled_at?: string | null
+  outcome_note?: string
+  damaging?: boolean
+}
+
+export type CalibrationBucket = {
+  label: string
+  min: number
+  max: number
+  total: number
+  labeled: number
+  hits: number
+  false_positives: number
+  damaging_false_positives: number
+  inconclusive: number
+  unlabeled: number
+  cost_usd: number
+  fp_upper_95: number
+}
+
+export type CalibrationType = {
+  type: string
+  total: number
+  labeled: number
+  hits: number
+  false_positives: number
+  damaging_false_positives: number
+  destructive_auto_approved: number
+  inconclusive: number
+  unlabeled: number
+  cost_usd: number
+  fp_upper_95: number
+  near_threshold: number
+  near_threshold_labeled: number
+  buckets: CalibrationBucket[]
+}
+
+export type ActivationCriterion = {
+  min_permission_decisions: number
+  min_other_type_decisions: number
+  min_near_threshold_decisions: number
+  near_threshold_low: number
+  max_damaging_false_positives: number
+  max_destructive_auto_approved: number
+  requires_manual_activation: boolean
+  ready: boolean
+  reasons: string[]
+}
+
+export type CalibrationReport = {
+  generated_at: string
+  project_id?: string
+  records: number
+  types: CalibrationType[]
+  criterion: ActivationCriterion
+  ready_for_on: boolean
+  notes: string[]
 }
 
 export type PlanStepHistory = {
@@ -262,6 +374,7 @@ export type Run = {
   started_at: string
   finished_at?: string | null
   steps: RunStep[]
+  jev_analysis?: JevAnalysis | null
 }
 
 export type OpencodeStatus = {
@@ -391,6 +504,14 @@ export type OpencodeUpdate = {
   error?: string
 }
 
+export type PermissionClassification = {
+  label: 'destructive' | 'manual' | 'allowlisted' | string
+  order: number
+  allowlisted: boolean
+  destructive: boolean
+  reason: string
+}
+
 export type PermissionRequest = {
   id: string
   sessionID: string
@@ -398,6 +519,7 @@ export type PermissionRequest = {
   resources: string[]
   message?: string
   metadata?: unknown
+  classification?: PermissionClassification
 }
 
 export type MCPInfo = {

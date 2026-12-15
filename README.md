@@ -185,8 +185,10 @@ Hay **una sola suite y una sola versión**. `VERSION` en la raíz manda; el daem
 la inyecta con `-ldflags` y expone `GET /api/version`, y la web/el desktop la
 muestran.
 
-- Cualquier cambio en `cmd/`, `internal/`, `web/src/` o `desktop/` exige subir
-  `VERSION`; CI lo verifica en cada PR.
+- `VERSION` se sube una sola vez cuando `development` se promueve a `main`;
+  el guard de CI compara contra `main` en la PR de promoción. Las PR internas a
+  `development` pueden cambiar `cmd/`, `internal/`, `web/src/` o `desktop/`
+  sin bump.
 - El tag debe coincidir con `VERSION`; `release.yml` lo comprueba y publica la
   suite completa (Linux y Windows), los portables y los manifests firmados.
 - **Actualizar:** Ajustes → Actualizaciones (o volver a ejecutar el instalador
@@ -311,13 +313,15 @@ En **Decisiones con Jev** (barra lateral):
   comportamiento sin Jev.
 - La detección se cachea: se prueba al guardar la key y al arrancar el daemon;
   no en cada run.
-- **Privacidad**: a OpenRouter viajan estados mínimos acotados y **sin
-  redacción**: para juicios de paso, título/objetivo/salida truncada/error,
-  tokens y costo; para permisos, acción, recursos/comando y mensaje truncados;
-  para ruteo, plan/etapa/objetivo; para revisión de plan, el resumen de
-  historial. No se agregan valores de secretos desde el vault ni el repo
-  completo, pero el texto libre no se redacta: no pongas secretos en
-  instrucciones, salidas, comandos ni permisos.
+- **Privacidad**: a OpenRouter viajan estados mínimos acotados. Los juicios de
+  paso, permisos, ruteo y revisión de plan truncan el texto libre sin redactarlo:
+  título/objetivo/salida truncada/error/tokens/costo; acción/recursos/comando y
+  mensaje truncados; plan/etapa/objetivo; resumen de historial. El **análisis
+  tipado del run** (E8) sí redacta secretos, tokens, passwords, credenciales,
+  URLs con usuario y rutas locales de usuario antes de enviar, además de
+  truncar salida/error por paso. No se agregan valores de secretos desde el
+  vault ni el repo completo; no pongas secretos en instrucciones, salidas,
+  comandos ni permisos.
 - **Modo por capas**: proyecto (`off` / `shadow` / `on`), plan y paso heredan y
   pueden sobrescribir con el mismo patrón que modelo/effort. El primer modo
   activado es `shadow`.
@@ -357,7 +361,7 @@ En **Decisiones con Jev** (barra lateral):
   considerar operaciones conocidas seguras: tests/builds (`go test/build/vet`,
   `npm test/run build|lint|typecheck`, `pytest`, `cargo test/build/check`,
   `make test/build/lint/check`), git de lectura
-  (`status/diff/log/show/rev-parse/grep/ls-files`), lectura acotada
+  (`status/diff/log/rev-parse/ls-files`), lectura acotada
   (`ls/cat/head/tail/grep/rg/wc/file/stat/diff/...`) y `edit`/`write` dentro
   del proyecto sin `.git`, `.github`, `.env` ni credenciales. No se permiten
   globs (`*`, `?`, `[]`), recursión/hidden en `grep`/`rg`, flags fuera de
@@ -372,9 +376,9 @@ En **Decisiones con Jev** (barra lateral):
   escritura fuera del proyecto o en `.git`/`.env`/`.ssh`— va directo a humano
   **sin preguntar a Jev**. Recién si pasa la allowlist, en modo `on`, Jev debe
   clasificar riesgo **bajo** ≥ 0.90 para responder `once`; dudoso, alto, debajo
-  de umbral o fallback van a humano. En `shadow` todos los permisos se clasifican
-  y auditan (allowlisted/destructive/riesgo) sin aplicar nada. Cada decisión
-  queda en `jev_permissions`.
+  de umbral o fallback van a humano. En `shadow` los permisos no destructivos se
+  clasifican y auditan sin aplicar; los destructivos se auditan con la etiqueta
+  determinística sin llamar a Jev. Cada decisión queda en `jev_permissions`.
 - **Circuit breaker**: tras 3 fallos consecutivos del proveedor, las llamadas
   automáticas a Jev fallan rápido durante 30 s (sin pagar el timeout por nodo),
   y se reintenta una sonda al enfriar. El chequeo va antes de la cola de
@@ -392,6 +396,39 @@ En **Decisiones con Jev** (barra lateral):
   completados), costo de Jev (decisiones de paso, ruteo y permisos), fallos y
   decisiones por paso— y una sugerencia Jev `keep`/`adjust`/`human` sin editar
   el plan. Sin key devuelve igual el historial y señales, sin errores.
+- **Calibración y resultado real (E6)**: cada decisión guarda al lado
+  `outcome` (`correct`/`incorrect`/`inconclusive`), `outcome_source`
+  (`run_result`/`human`/`post_hoc`), `labeled_at` y `damaging`. El resultado no
+  sale de la acción que propuso Jev sino del run o de una etiqueta humana; un
+  permiso auto-aprobado seguido de un run fallido cuenta como falso positivo
+  dañino. **Decisiones con Jev** muestra calibración por tipo y rango de
+  probabilidad (aciertos, falsos positivos, dañinos, costo, cota superior FP
+  95% de Wilson) y permite **Exportar JSONL** sin prompts, salidas, comandos,
+  recursos ni mensajes. Criterio escrito para habilitar `on` a mano por
+  proyecto: permisos ≥ 100 etiquetados con 0 dañinos y 0 destructivos
+  auto-aprobados; pasos/fallos/ruteo ≥ 50 etiquetados y ≥ 25 cerca del umbral
+  por tipo. Ningún número activa el modo solo. Para un canary, dejá el proyecto
+  en `shadow` y activá `on` solo en un plan o paso. La etiqueta humana/post-hoc
+  se puede enviar por `POST /api/jev/decisions/{id}/outcome`.
+- **Allowlist del sistema y asistente (E7)**: la allowlist se expone como
+  clasificador determinístico sin key (`POST /api/permissions/classify` y
+  etiqueta visible en permisos pendientes): `destructive`, `manual` o
+  `allowlisted`, con orden y motivo; solo etiqueta y ordena, nunca aprueba sola.
+  Los permisos del asistente global usan el mismo flujo: allowlist primero con
+  proyecto resoluble (sin proyecto todo va a humano), destructivo siempre
+  humano sin consultar a Jev, `shadow` audita sin aplicar y `on` solo responde
+  `once` para riesgo `low` ≥ 0.90. La auditoría del asistente entra en la misma
+  calibración/export. Sin key no hay llamadas ni rastro.
+- **Análisis tipado del run (E8)**: al cerrar el run, una sola llamada a Jev
+  responde cuatro preguntas cerradas: causa, ajuste del plan, reintento y paso
+  débil. El resultado queda en `jev_analysis` visible en web y desktop. El
+  estado que viaja está acotado y redactado (tokens, passwords, Bearer, URLs con
+  credenciales, rutas de usuario). En `shadow` se guarda junto al análisis LLM
+  actual para comparar; en `on` reemplaza al análisis LLM solo si todas las
+  respuestas superan 0.90 y el run es simple (≤ 4 pasos, todos cerrados, salida
+  acotada); si no o ante fallback, cae al análisis LLM actual. El análisis LLM
+  global no se apaga y el ahorro/calidad se mide en la calibración tipo
+  `analysis`.
 
 ## Seguridad
 

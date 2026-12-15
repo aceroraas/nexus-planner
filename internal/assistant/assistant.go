@@ -6,6 +6,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -19,10 +20,21 @@ import (
 	"sync/atomic"
 	"time"
 
+	"nexus/internal/jev"
 	"nexus/internal/mcpconfig"
 	"nexus/internal/opencode"
+	"nexus/internal/permissions"
 	"nexus/internal/planner"
 )
+
+// JevPermissions is the optional Decisiones con Jev capability for assistant
+// tool permissions. A nil service or an unconfigured key leaves behavior
+// exactly as before (everything human, no calls, no trace).
+type JevPermissions interface {
+	Configured(context.Context) bool
+	Threshold() float64
+	JudgePermission(context.Context, jev.PermissionInput) (jev.PermissionDecision, error)
+}
 
 type MCPManager interface {
 	ListGlobal() ([]mcpconfig.Config, error)
@@ -85,6 +97,54 @@ type Service struct {
 	job      *GlobalJob
 	notifier Notifier
 	mcp      MCPManager
+	jev      JevPermissions
+
+	permMu          sync.Mutex
+	seenPermissions map[string]bool
+	turnMu          sync.RWMutex
+	turnProjectID   string
+	turnRoot        string
+	turnMode        string
+
+	analysisMu   sync.Mutex
+	analysisBusy map[string]bool
+}
+
+// SetJev wires the optional Jev permission classifier for the global
+// assistant. It is optional and safe to omit (tests and unconfigured daemons).
+func (s *Service) SetJev(j JevPermissions) { s.jev = j }
+
+func (s *Service) setTurnPermissionContext(ctx context.Context, projectID string) {
+	projectID = strings.TrimSpace(projectID)
+	root, mode := "", ""
+	if projectID != "" {
+		if project, err := s.store.GetProject(ctx, projectID); err == nil {
+			root, mode = project.Path, strings.TrimSpace(project.JevMode)
+		}
+	}
+	s.turnMu.Lock()
+	s.turnProjectID, s.turnRoot, s.turnMode = projectID, root, mode
+	s.turnMu.Unlock()
+}
+
+func (s *Service) clearTurnPermissionContext() {
+	s.turnMu.Lock()
+	s.turnProjectID, s.turnRoot, s.turnMode = "", "", ""
+	s.turnMu.Unlock()
+}
+
+func (s *Service) turnPermissionContext() (string, string, string) {
+	s.turnMu.RLock()
+	defer s.turnMu.RUnlock()
+	return s.turnProjectID, s.turnRoot, s.turnMode
+}
+
+// ClassifyGlobalPermission returns the deterministic label/order for a
+// pending assistant permission request. It never approves anything and works
+// without a Jev key; without a resolvable project root, allowlist stays off.
+func (s *Service) ClassifyGlobalPermission(ctx context.Context, item opencode.PermissionRequest) permissions.Classification {
+	_, root, _ := s.turnPermissionContext()
+	return permissions.Classify(item, root)
 }
 
 // planSupportRules keeps the assistant's helping behavior explicit: it must
@@ -1335,9 +1395,22 @@ func slugify(s string) string {
 // AnalyzeRun is the automatic post-run review. It stores one assistant message
 // with what happened and concrete suggestions for the plan.
 func (s *Service) AnalyzeRun(ctx context.Context, runID string) error {
-	if s.client == nil {
-		return opencode.ErrUnavailable
+	s.analysisMu.Lock()
+	if s.analysisBusy == nil {
+		s.analysisBusy = map[string]bool{}
 	}
+	if s.analysisBusy[runID] {
+		s.analysisMu.Unlock()
+		return nil
+	}
+	s.analysisBusy[runID] = true
+	s.analysisMu.Unlock()
+	defer func() {
+		s.analysisMu.Lock()
+		delete(s.analysisBusy, runID)
+		s.analysisMu.Unlock()
+	}()
+
 	run, err := s.store.GetRun(ctx, runID)
 	if err != nil {
 		return err
@@ -1349,6 +1422,17 @@ func (s *Service) AnalyzeRun(ctx context.Context, runID string) error {
 	project, err := s.store.GetProject(ctx, plan.ProjectID)
 	if err != nil {
 		return err
+	}
+	// E8: in mode on, a confident typed analysis for a simple run replaces
+	// the LLM analysis. No opencode call and no LLM token is spent.
+	if run.JevAnalysis != nil && run.JevAnalysis.ReplacedLLM {
+		_, err := s.store.AddRunMessage(ctx, planner.AssistantMessage{
+			Role: "assistant", Content: jevAnalysisMessage(run.JevAnalysis), Actions: "[]",
+		}, runID)
+		return err
+	}
+	if s.client == nil {
+		return opencode.ErrUnavailable
 	}
 	sessionID, err := s.ensureRunSession(ctx, run, project)
 	if err != nil {
@@ -1371,10 +1455,64 @@ func (s *Service) AnalyzeRun(ctx context.Context, runID string) error {
 	if text == "" {
 		text = "El run terminó, pero el analista no devolvió texto."
 	}
-	_, err = s.store.AddRunMessage(ctx, planner.AssistantMessage{
+	if _, err := s.store.AddRunMessage(ctx, planner.AssistantMessage{
 		Role: "assistant", Content: text, Actions: "[]",
-	}, runID)
-	return err
+	}, runID); err != nil {
+		return err
+	}
+	// In shadow/fallback the LLM analysis stays as today; mark that the typed
+	// Jev result was actually compared against it.
+	if latest, err := s.store.GetRun(ctx, runID); err == nil && latest.JevAnalysis != nil && !latest.JevAnalysis.ReplacedLLM {
+		latest.JevAnalysis.ComparedWithLLM = true
+		if err := s.store.SaveRunAnalysis(ctx, runID, latest.JevAnalysis); err != nil {
+			s.logger.Warn("assistant.analysis_mark", "run", runID, "err", err)
+		}
+	}
+	return nil
+}
+
+func jevAnalysisMessage(a *planner.JevAnalysis) string {
+	if a == nil {
+		return "El run terminó sin análisis tipado."
+	}
+	cause := map[string]string{
+		jev.AnalysisCauseSuccess:          "terminó bien",
+		jev.AnalysisCauseFixableFailure:   "falló por una causa corregible",
+		jev.AnalysisCausePermanentFailure: "falló por una causa permanente",
+		jev.AnalysisCauseCostlySuccess:    "terminó bien pero con costo alto",
+		jev.AnalysisCauseUnclear:          "causa poco clara",
+	}[a.Cause]
+	if cause == "" {
+		cause = a.Cause
+	}
+	adjust := map[string]string{
+		jev.AnalysisAdjustKeep:   "mantener el plan sin cambios",
+		jev.AnalysisAdjustAdjust: "ajustar el plan",
+		jev.AnalysisAdjustHuman:  "revisión humana detallada",
+	}[a.PlanAdjustment]
+	if adjust == "" {
+		adjust = a.PlanAdjustment
+	}
+	retry := "no reintentar sin cambios"
+	if a.RetryRecommendation == jev.AnalysisRetryYes {
+		retry = "tiene sentido reintentar"
+	}
+	weak := a.WeakStepTitle
+	if weak == "" {
+		if a.WeakStep == jev.AnalysisWeakNone || a.WeakStep == "" {
+			weak = "ninguno en particular"
+		} else {
+			weak = a.WeakStep
+		}
+	}
+	var b strings.Builder
+	b.WriteString("Análisis tipado con Decisiones con Jev\n\n")
+	b.WriteString("1. Resultado: " + cause + ".\n")
+	b.WriteString(fmt.Sprintf("2. Ajuste del plan: %s (probabilidad %.0f%%).\n", adjust, a.PlanAdjustProbability*100))
+	b.WriteString(fmt.Sprintf("3. Reintento: %s (probabilidad %.0f%%).\n", retry, a.RetryProbability*100))
+	b.WriteString(fmt.Sprintf("4. Paso débil: %s (probabilidad %.0f%%).\n", weak, a.WeakStepProbability*100))
+	b.WriteString(fmt.Sprintf("\nModelo %s · costo US$ %.6f · el análisis LLM no se ejecutó.", a.ModelUsed, a.CostUSD))
+	return b.String()
 }
 
 // DiscussRun is the per-run chat. Actions are executed against the project, so
@@ -1681,13 +1819,24 @@ func (s *Service) globalTurn(ctx context.Context, text string, files []opencode.
 	if err != nil {
 		return planner.AssistantMessage{}, err
 	}
+	projectID := ""
+	if page != nil {
+		projectID = strings.TrimSpace(page.ProjectID)
+	}
+	s.setTurnPermissionContext(ctx, projectID)
+	defer s.clearTurnPermissionContext()
 	prompt := s.globalPrompt(ctx, text, page)
 	callCtx, cancel := context.WithTimeout(ctx, 6*time.Minute)
 	defer cancel()
 	if err := s.client.Prompt(callCtx, sessionID, prompt, nil, files); err != nil {
 		return planner.AssistantMessage{}, err
 	}
-	if err := s.client.Wait(callCtx, sessionID); err != nil {
+	_, root, mode := s.turnPermissionContext()
+	if s.jev != nil && s.jev.Configured(callCtx) && (mode == planner.JevModeShadow || mode == planner.JevModeOn) {
+		if err := s.waitGlobalWithPermissions(callCtx, sessionID, projectID, root, mode); err != nil {
+			return planner.AssistantMessage{}, err
+		}
+	} else if err := s.client.Wait(callCtx, sessionID); err != nil {
 		return planner.AssistantMessage{}, err
 	}
 	msgs, err := s.client.Messages(callCtx, sessionID)
@@ -1702,6 +1851,160 @@ func (s *Service) globalTurn(ctx context.Context, text string, files []opencode.
 	}
 	actionsJSON, _ := json.Marshal(results)
 	return s.store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "assistant", Content: clean, Actions: string(actionsJSON)})
+}
+
+var globalPermissionPollInterval = time.Second
+
+func (s *Service) waitGlobalWithPermissions(ctx context.Context, sessionID, projectID, root, mode string) error {
+	done := make(chan error, 1)
+	go func() { done <- s.client.Wait(ctx, sessionID) }()
+	ticker := time.NewTicker(globalPermissionPollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case err := <-done:
+			return err
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+			s.processGlobalPermissions(ctx, sessionID, projectID, root, mode)
+		}
+	}
+}
+
+func (s *Service) globalPendingPermissions(ctx context.Context, sessionID string) ([]opencode.PermissionRequest, error) {
+	home, _ := os.UserHomeDir()
+	if home == "" {
+		home, _ = os.Getwd()
+	}
+	items, err := s.client.Permissions(ctx, home)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]opencode.PermissionRequest, 0)
+	for _, item := range items {
+		if item.SessionID == sessionID {
+			out = append(out, item)
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) processGlobalPermissions(ctx context.Context, sessionID, projectID, root, mode string) {
+	items, err := s.globalPendingPermissions(ctx, sessionID)
+	if err != nil || len(items) == 0 {
+		return
+	}
+	for _, item := range items {
+		key := item.SessionID + "/" + item.ID
+		s.permMu.Lock()
+		if s.seenPermissions == nil {
+			s.seenPermissions = map[string]bool{}
+		}
+		if s.seenPermissions[key] {
+			s.permMu.Unlock()
+			continue
+		}
+		s.seenPermissions[key] = true
+		s.permMu.Unlock()
+		s.handleAssistantPermission(ctx, projectID, root, mode, item)
+	}
+}
+
+func (s *Service) saveAssistantPermissionAudit(ctx context.Context, projectID string, record planner.JevPermissionDecision) {
+	if err := s.store.SaveAssistantPermissionAudit(ctx, projectID, record); err != nil {
+		s.logger.Warn("assistant.jev_permission_save", "request", record.RequestID, "err", err)
+	}
+}
+
+// handleAssistantPermission runs the same flow as run permissions: allowlist
+// first, destructive always human without asking Jev, shadow audits without
+// applying, and on only replies "once" for low risk >= threshold.
+func (s *Service) handleAssistantPermission(ctx context.Context, projectID, root, mode string, item opencode.PermissionRequest) bool {
+	if s.client == nil || s.jev == nil || !s.jev.Configured(ctx) {
+		return false
+	}
+	now := time.Now().UTC()
+	classification := permissions.Classify(item, root)
+	record := planner.JevPermissionDecision{
+		RequestID: item.ID, SessionID: item.SessionID, Mode: mode,
+		Question: jev.PermissionQuestion, Options: jev.PermissionCriteria(),
+		Action: item.Action, Resources: append([]string(nil), item.Resources...),
+		Threshold: s.jev.Threshold(), Allowlisted: classification.Allowlisted,
+		Destructive: classification.Destructive, CreatedAt: now,
+	}
+	if classification.Destructive {
+		record.Risk = jev.PermissionRiskHigh
+		record.SkippedReason = classification.Reason
+		if mode == planner.JevModeShadow {
+			record.SkippedReason = "modo sombra: " + classification.Reason
+		}
+		s.saveAssistantPermissionAudit(ctx, projectID, record)
+		return false
+	}
+	if mode == planner.JevModeOn && !classification.Allowlisted {
+		record.SkippedReason = "fuera de allowlist segura: siempre requiere humano"
+		s.saveAssistantPermissionAudit(ctx, projectID, record)
+		return false
+	}
+	decision, err := s.jev.JudgePermission(ctx, jev.PermissionInput{
+		StepTitle: "Asistente global", Action: item.Action, Resources: item.Resources, Message: item.Message,
+	})
+	if err != nil {
+		if errors.Is(err, jev.ErrNotConfigured) {
+			return false
+		}
+		record.Fallback = true
+		record.FallbackReason = err.Error()
+		record.Model = jev.ModelOpenRouterJev
+		record.SkippedReason = "Jev no disponible: fallback a humano"
+		s.saveAssistantPermissionAudit(ctx, projectID, record)
+		return false
+	}
+	record.Question = decision.Question
+	record.Options = decision.Options
+	record.Risk = decision.Risk
+	record.Probability = decision.Probability
+	record.Probabilities = decision.Probabilities
+	record.Threshold = decision.Threshold
+	record.ThresholdMet = decision.ThresholdMet
+	record.Model = decision.Model
+	record.ModelUsed = decision.ModelUsed
+	record.InputTokens = decision.Usage.InputTokens
+	record.OutputTokens = decision.Usage.OutputTokens
+	record.CostUSD = decision.Usage.Cost
+	record.LatencyMS = decision.LatencyMS
+	if mode == planner.JevModeShadow {
+		record.SkippedReason = "modo sombra: sugerencia registrada sin aplicar"
+		s.saveAssistantPermissionAudit(ctx, projectID, record)
+		return false
+	}
+	switch {
+	case decision.Risk == jev.PermissionRiskHigh:
+		record.SkippedReason = "riesgo alto: siempre requiere humano"
+	case decision.Risk == jev.PermissionRiskDubious:
+		record.SkippedReason = "riesgo dudoso: requiere humano"
+	case !decision.ThresholdMet:
+		record.SkippedReason = fmt.Sprintf("probabilidad debajo del umbral %.2f", decision.Threshold)
+	}
+	if record.SkippedReason != "" {
+		s.saveAssistantPermissionAudit(ctx, projectID, record)
+		return false
+	}
+	replyCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	err = s.client.ReplyPermission(replyCtx, item.SessionID, item.ID, "once", "")
+	cancel()
+	if err != nil {
+		record.SkippedReason = "no se pudo responder a opencode: " + err.Error()
+		record.Fallback = true
+		record.FallbackReason = err.Error()
+		s.saveAssistantPermissionAudit(ctx, projectID, record)
+		return false
+	}
+	record.AutoApproved = true
+	s.saveAssistantPermissionAudit(ctx, projectID, record)
+	s.logger.Info("assistant.jev_permission_auto_approved", "request", item.ID, "action", item.Action, "probability", decision.Probability)
+	return true
 }
 
 func (s *Service) ensureGlobalSession(ctx context.Context) (string, error) {

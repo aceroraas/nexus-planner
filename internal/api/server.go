@@ -17,6 +17,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	"nexus/internal/jev"
 	"nexus/internal/mcpconfig"
 	"nexus/internal/opencode"
+	"nexus/internal/permissions"
 	"nexus/internal/planner"
 	"nexus/internal/presence"
 	"nexus/internal/runner"
@@ -122,6 +124,10 @@ func New(d Deps) *Server {
 	mux.HandleFunc("POST /api/jev/activate", s.jevActivate)
 	mux.HandleFunc("POST /api/jev/test", s.jevTest)
 	mux.HandleFunc("DELETE /api/jev/config", s.jevRemove)
+	mux.HandleFunc("GET /api/jev/calibration", s.jevCalibration)
+	mux.HandleFunc("GET /api/jev/calibration/export", s.jevCalibrationExport)
+	mux.HandleFunc("POST /api/jev/decisions/{decisionID}/outcome", s.jevDecisionOutcome)
+	mux.HandleFunc("POST /api/permissions/classify", s.classifyPermission)
 	mux.HandleFunc("GET /api/projects/{id}/channels", s.listChannels)
 	mux.HandleFunc("POST /api/projects/{id}/channels", s.createChannel)
 	mux.HandleFunc("PATCH /api/channels/{id}", s.updateChannel)
@@ -1353,6 +1359,125 @@ func (s *Server) jevRemove(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *Server) jevCalibration(w http.ResponseWriter, r *http.Request) {
+	projectID := strings.TrimSpace(r.URL.Query().Get("project_id"))
+	if projectID != "" {
+		if _, err := s.store.GetProject(r.Context(), projectID); err != nil {
+			s.fail(w, err)
+			return
+		}
+	}
+	records, err := s.store.ListJevAuditRecords(r.Context(), projectID)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, jev.Calibrate(projectID, records))
+}
+
+func (s *Server) jevCalibrationExport(w http.ResponseWriter, r *http.Request) {
+	projectID := strings.TrimSpace(r.URL.Query().Get("project_id"))
+	if projectID != "" {
+		if _, err := s.store.GetProject(r.Context(), projectID); err != nil {
+			s.fail(w, err)
+			return
+		}
+	}
+	records, err := s.store.ListJevAuditRecords(r.Context(), projectID)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	raw, err := jev.EncodeCalibrationJSONL(records)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	name := "nexus-jev-calibracion.jsonl"
+	if projectID != "" {
+		name = "nexus-jev-calibracion-" + projectID + ".jsonl"
+	}
+	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+}
+
+func (s *Server) jevDecisionOutcome(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Outcome  string `json:"outcome"`
+		Source   string `json:"source"`
+		Note     string `json:"note"`
+		Damaging bool   `json:"damaging"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	outcome := strings.TrimSpace(in.Outcome)
+	switch outcome {
+	case planner.JevOutcomeCorrect, planner.JevOutcomeIncorrect, planner.JevOutcomeInconclusive:
+	default:
+		writeError(w, http.StatusBadRequest, "resultado inválido", "usá correct, incorrect o inconclusive")
+		return
+	}
+	source := strings.TrimSpace(in.Source)
+	if source == "" {
+		source = planner.JevOutcomeSourceHuman
+	}
+	if source != planner.JevOutcomeSourceHuman && source != planner.JevOutcomeSourcePostHoc {
+		writeError(w, http.StatusBadRequest, "origen inválido", "usá human o post_hoc")
+		return
+	}
+	note := strings.TrimSpace(in.Note)
+	if len([]rune(note)) > 500 {
+		note = string([]rune(note)[:500])
+	}
+	kind, err := s.store.LabelJevDecision(r.Context(), r.PathValue("decisionID"), outcome, source, note, in.Damaging)
+	if err != nil {
+		if errors.Is(err, planner.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "decisión no encontrada", "")
+			return
+		}
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "type": kind})
+}
+
+// classifyPermission exposes the deterministic allowlist/destructive classifier
+// without needing a Jev key. It only labels and orders requests; it never
+// approves anything.
+func (s *Server) classifyPermission(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ProjectID string   `json:"project_id"`
+		Action    string   `json:"action"`
+		Resources []string `json:"resources"`
+		Message   string   `json:"message"`
+		Metadata  any      `json:"metadata"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	root := ""
+	if projectID := strings.TrimSpace(in.ProjectID); projectID != "" {
+		project, err := s.store.GetProject(r.Context(), projectID)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		root = project.Path
+	}
+	req := opencode.PermissionRequest{
+		Action: in.Action, Resources: in.Resources, Message: in.Message, Metadata: in.Metadata,
+	}
+	classification := permissions.Classify(req, root)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"classification": classification,
+		"root_available": root != "",
+		"note":           "Solo etiqueta y ordena; nunca aprueba por sí sola.",
+	})
+}
+
 // ---- legacy project channels ----
 
 type channelView struct {
@@ -2074,9 +2199,20 @@ func (s *Server) presencePing(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+type permissionView struct {
+	opencode.PermissionRequest
+	Classification permissions.Classification `json:"classification"`
+}
+
+func sortPermissionViews(items []permissionView) {
+	sort.SliceStable(items, func(i, j int) bool {
+		return items[i].Classification.Order < items[j].Classification.Order
+	})
+}
+
 func (s *Server) globalAssistantPermissions(w http.ResponseWriter, r *http.Request) {
 	if s.assistant == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"data": []opencode.PermissionRequest{}})
+		writeJSON(w, http.StatusOK, map[string]any{"data": []permissionView{}})
 		return
 	}
 	items, err := s.assistant.GlobalPermissions(r.Context())
@@ -2084,10 +2220,15 @@ func (s *Server) globalAssistantPermissions(w http.ResponseWriter, r *http.Reque
 		s.fail(w, err)
 		return
 	}
-	if items == nil {
-		items = []opencode.PermissionRequest{}
+	out := make([]permissionView, 0, len(items))
+	for _, item := range items {
+		out = append(out, permissionView{
+			PermissionRequest: item,
+			Classification:    s.assistant.ClassifyGlobalPermission(r.Context(), item),
+		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": items})
+	sortPermissionViews(out)
+	writeJSON(w, http.StatusOK, map[string]any{"data": out})
 }
 
 func (s *Server) replyGlobalAssistantPermission(w http.ResponseWriter, r *http.Request) {
@@ -2251,12 +2392,16 @@ func (s *Server) runPermissions(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	out := make([]opencode.PermissionRequest, 0)
+	out := make([]permissionView, 0)
 	for _, item := range items {
 		if sessions[item.SessionID] {
-			out = append(out, item)
+			out = append(out, permissionView{
+				PermissionRequest: item,
+				Classification:    permissions.Classify(item, project.Path),
+			})
 		}
 	}
+	sortPermissionViews(out)
 	writeJSON(w, http.StatusOK, map[string]any{"data": out})
 }
 

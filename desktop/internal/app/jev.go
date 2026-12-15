@@ -114,6 +114,7 @@ func (a *App) loadJev() {
 		ctx, cancel := apiCtx()
 		defer cancel()
 		jev, err := a.client.JevStatus(ctx)
+		calibration, calErr := a.client.JevCalibration(ctx, "")
 		a.post(func(st *state) {
 			if st.screen != screenJev {
 				return
@@ -124,8 +125,72 @@ func (a *App) loadJev() {
 				return
 			}
 			st.connected, st.jev, st.err = true, jev, ""
+			st.jevCalibration = calibration
+			if calErr != nil {
+				st.jevCalibrationErr = calErr.Error()
+			} else {
+				st.jevCalibrationErr = ""
+			}
 		})
 	}()
+}
+
+func jevCalibrationTypeLabel(name string) string {
+	switch name {
+	case "step":
+		return "Pasos"
+	case "failure":
+		return "Fallos"
+	case "route":
+		return "Ruteo"
+	case "permission":
+		return "Permisos"
+	case "analysis":
+		return "Análisis tipado"
+	default:
+		return name
+	}
+}
+
+func (a *App) jevCalibrationView(st state) {
+	report := st.jevCalibration
+	ui.Column().Style(card).Children(func() {
+		ui.Row().Style(rowGap).Children(func() {
+			ui.Text("Calibración y coherencia de datos").Style(head)
+			if report.ReadyForOn {
+				ui.Badge("criterio cumplido · promoción manual")
+			} else {
+				ui.Badge("falta muestra o hay falsos positivos")
+			}
+			ui.Spacer()
+			ui.Text(fmt.Sprintf("%d decisiones", report.Records)).Style(small)
+		})
+		ui.Text("Resultado real por decisión y por rango de probabilidad. Un permiso permitido no equivale a correcto; la cota FP 95% usa Wilson.").Style(muted)
+		if st.jevCalibrationErr != "" {
+			ui.Text("No pude cargar la calibración: " + st.jevCalibrationErr).Style(small)
+			return
+		}
+		c := report.Criterion
+		ui.Text(fmt.Sprintf("Criterio: permisos ≥ %d etiquetados · pasos/fallos/ruteo ≥ %d por tipo · cerca del umbral ≥ %d por tipo · 0 dañinos · 0 destructivos auto-aprobados. Activar `on` siempre es manual.",
+			c.MinPermissionDecisions, c.MinOtherTypeDecisions, c.MinNearThresholdDecisions)).Style(small)
+		for _, reason := range c.Reasons {
+			ui.Text("• " + reason).Style(small)
+		}
+		for _, item := range report.Types {
+			ui.Text(fmt.Sprintf("%s · total %d · etiquetados %d · aciertos %d · FP %d · dañinos %d · destructivos auto %d · cota %.1f%% · cerca umbral %d/%d · US$ %.6f",
+				jevCalibrationTypeLabel(item.Type), item.Total, item.Labeled, item.Hits, item.FalsePositives,
+				item.DamagingFalsePositives, item.DestructiveAutoApproved, item.FPUpper95*100,
+				item.NearThresholdLabeled, item.NearThreshold, item.CostUSD)).Style(body)
+			for _, bucket := range item.Buckets {
+				if bucket.Total == 0 {
+					continue
+				}
+				ui.Text(fmt.Sprintf("  %s · total %d · etiquetados %d · aciertos %d · FP %d · dañinos %d · cota %.1f%% · US$ %.6f",
+					bucket.Label, bucket.Total, bucket.Labeled, bucket.Hits, bucket.FalsePositives,
+					bucket.DamagingFalsePositives, bucket.FPUpper95*100, bucket.CostUSD)).Style(small)
+			}
+		}
+	})
 }
 
 func (a *App) activateJev() {
@@ -240,6 +305,7 @@ func (a *App) jevView(st state) {
 
 		ui.Text(fmt.Sprintf("Proveedor %s · modelo %s · umbral %.2f. La API key se cifra y nunca se muestra de vuelta.",
 			st.jev.ProviderLabel, st.jev.Model, st.jev.Threshold)).Style(muted)
+		a.jevCalibrationView(st)
 
 		if !st.jev.KeySet {
 			ui.Column().Style(card).Children(func() {

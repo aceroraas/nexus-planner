@@ -104,6 +104,13 @@ func NewService(store ConfigStore, v Vault, opts Options) *Service {
 // Client exposes the configured Jev client for later runner integrations.
 func (s *Service) Client() *Client { return s.client }
 
+// Configured reports whether a key is stored. It never calls the provider and
+// lets integrations leave no trace at all when Jev is not configured.
+func (s *Service) Configured(ctx context.Context) bool {
+	cfg, err := s.snapshot(ctx)
+	return err == nil && cfg != nil && strings.TrimSpace(cfg.KeyEnc) != ""
+}
+
 // Threshold returns the configured decision probability threshold (0.90).
 func (s *Service) Threshold() float64 { return s.threshold }
 

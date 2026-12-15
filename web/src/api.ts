@@ -1,4 +1,4 @@
-import type { AssistantJob, AssistantMessage, AutomationInfo, Channel, JevState, MCPConfig, MCPInfo, PlanReview, TriggerInfo, TelegramChannel, ModelInfo, OpenCodeProject, OpencodeStatus, OpencodeUpdate, PageContext, Plan, Project, ProjectBrief, ProjectTelegram, PermissionRequest, Attachment, PromptFile, Run, SecretMeta, SessionMessage, SkillInfo, Step, Task, VersionInfo } from './types'
+import type { AssistantJob, AssistantMessage, AutomationInfo, CalibrationReport, Channel, JevState, MCPConfig, MCPInfo, PermissionClassification, PlanReview, TriggerInfo, TelegramChannel, ModelInfo, OpenCodeProject, OpencodeStatus, OpencodeUpdate, PageContext, Plan, Project, ProjectBrief, ProjectTelegram, PermissionRequest, Attachment, PromptFile, Run, SecretMeta, SessionMessage, SkillInfo, Step, Task, VersionInfo } from './types'
 import { ApiError } from './errors'
 
 type ErrorBody = { error?: string; detail?: string }
@@ -129,6 +129,20 @@ export const api = {
     request<JevState>('/api/jev/activate', { method: 'POST', body: JSON.stringify(input) }),
   testJev: () => request<JevState>('/api/jev/test', { method: 'POST' }),
   removeJev: () => request<void>('/api/jev/config', { method: 'DELETE' }),
+  jevCalibration: (projectId?: string, signal?: AbortSignal) =>
+    request<CalibrationReport>(`/api/jev/calibration${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`, { signal }),
+  jevCalibrationExportURL: (projectId?: string) =>
+    `/api/jev/calibration/export${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`,
+  labelJevDecision: (decisionId: string, input: { outcome: 'correct' | 'incorrect' | 'inconclusive'; source?: 'human' | 'post_hoc'; note?: string; damaging?: boolean }) =>
+    request<{ ok: boolean; type: string }>(`/api/jev/decisions/${encodeURIComponent(decisionId)}/outcome`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  classifyPermission: (input: { project_id?: string; action: string; resources?: string[]; message?: string; metadata?: unknown }) =>
+    request<{ classification: PermissionClassification; root_available: boolean; note: string }>('/api/permissions/classify', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
   channels: (projectId: string) => request<{ data: Channel[] }>(`/api/projects/${projectId}/channels`),
   createChannel: (projectId: string, input: { token: string; chat_id: string; enabled: boolean }) =>
     request<Channel>(`/api/projects/${projectId}/channels`, { method: 'POST', body: JSON.stringify(input) }),

@@ -65,6 +65,51 @@ func IsDestructive(req opencode.PermissionRequest) bool {
 	return false
 }
 
+// Classification is the deterministic, key-free permission classifier. It
+// only labels and orders requests: it never approves anything by itself.
+type Classification struct {
+	Label       string `json:"label"`
+	Order       int    `json:"order"`
+	Allowlisted bool   `json:"allowlisted"`
+	Destructive bool   `json:"destructive"`
+	Reason      string `json:"reason"`
+}
+
+const (
+	PermissionLabelDestructive = "destructive"
+	PermissionLabelManual      = "manual"
+	PermissionLabelAllowlisted = "allowlisted"
+
+	// Lower order means it should be shown/handled first.
+	PermissionOrderDestructive = 0
+	PermissionOrderManual      = 1
+	PermissionOrderAllowlisted = 2
+)
+
+// Classify labels a permission request using the deterministic allowlist and
+// destructive guard. It works without a Jev key and never grants access.
+func Classify(req opencode.PermissionRequest, projectRoot string) Classification {
+	destructive := IsDestructive(req)
+	allowlisted := !destructive && CanAutoApprove(req, projectRoot)
+	switch {
+	case destructive:
+		return Classification{
+			Label: PermissionLabelDestructive, Order: PermissionOrderDestructive,
+			Destructive: true, Reason: "acción destructiva o sensible: siempre requiere humano",
+		}
+	case allowlisted:
+		return Classification{
+			Label: PermissionLabelAllowlisted, Order: PermissionOrderAllowlisted,
+			Allowlisted: true, Reason: "operación conocida segura; solo etiqueta, no aprueba",
+		}
+	default:
+		return Classification{
+			Label: PermissionLabelManual, Order: PermissionOrderManual,
+			Reason: "fuera de allowlist segura: requiere humano o Jev en modo activo",
+		}
+	}
+}
+
 // CanAutoApprove is the deterministic allowlist: only known-safe operations
 // may even be considered for auto-approval. Unknown commands, globs, flags,
 // symlinks escaping the project and sensitive paths always go to a human

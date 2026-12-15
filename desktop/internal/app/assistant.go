@@ -376,6 +376,17 @@ func permissionLine(perm nexusapi.PermissionRequest) string {
 	if perm.Message != "" {
 		parts = append(parts, truncate(perm.Message, 300))
 	}
+	if perm.Classification != nil {
+		label := perm.Classification.Label
+		if perm.Classification.Destructive {
+			label = "destructivo · humano"
+		} else if perm.Classification.Allowlisted {
+			label = "allowlisted"
+		} else {
+			label = "manual · humano"
+		}
+		parts = append(parts, "clasificación: "+label)
+	}
 	if len(parts) == 0 {
 		return "El asistente pide un permiso de opencode."
 	}

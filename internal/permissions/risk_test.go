@@ -40,6 +40,38 @@ func TestIsDestructive(t *testing.T) {
 	}
 }
 
+func TestClassifyLabelsAndOrdersWithoutApproving(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "nota.md"), []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	allow := Classify(opencode.PermissionRequest{Action: "write", Resources: []string{"nota.md"}}, root)
+	if !allow.Allowlisted || allow.Destructive || allow.Label != PermissionLabelAllowlisted ||
+		allow.Order != PermissionOrderAllowlisted || allow.Reason == "" {
+		t.Fatalf("allowlisted = %+v", allow)
+	}
+	// A missing project root disables the allowlist: manual only.
+	noRoot := Classify(opencode.PermissionRequest{Action: "write", Resources: []string{"nota.md"}}, "")
+	if noRoot.Allowlisted || noRoot.Label != PermissionLabelManual || noRoot.Order != PermissionOrderManual {
+		t.Fatalf("sin root = %+v", noRoot)
+	}
+	manual := Classify(opencode.PermissionRequest{Action: "bash", Resources: []string{"echo hola > nota.md"}}, root)
+	if manual.Label != PermissionLabelManual || manual.Allowlisted || manual.Destructive {
+		t.Fatalf("manual = %+v", manual)
+	}
+	destructive := Classify(opencode.PermissionRequest{Action: "bash", Resources: []string{"rm -rf /tmp/x"}}, root)
+	if destructive.Label != PermissionLabelDestructive || !destructive.Destructive ||
+		destructive.Order != PermissionOrderDestructive {
+		t.Fatalf("destructivo = %+v", destructive)
+	}
+	// A destructive request never becomes allowlisted even if the command shape
+	// resembles a safe one.
+	both := opencode.PermissionRequest{Action: "bash", Resources: []string{"go test ./...; rm -rf /tmp/x"}}
+	if cls := Classify(both, root); cls.Allowlisted || !cls.Destructive {
+		t.Fatalf("mixto = %+v", cls)
+	}
+}
+
 func TestCanAutoApproveAllowlist(t *testing.T) {
 	root := t.TempDir()
 	// Fixtures reales para validar symlinks/existencia.

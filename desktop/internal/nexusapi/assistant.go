@@ -61,11 +61,12 @@ func (j AssistantJob) Running() bool { return j.Status == "running" }
 // PermissionRequest mirrors an opencode permission ask, as served by
 // GET /api/assistant/global/permissions (and the per-run equivalent).
 type PermissionRequest struct {
-	ID        string   `json:"id"`
-	SessionID string   `json:"sessionID"`
-	Action    string   `json:"action"`
-	Resources []string `json:"resources"`
-	Message   string   `json:"message,omitempty"`
+	ID             string                    `json:"id"`
+	SessionID      string                    `json:"sessionID"`
+	Action         string                    `json:"action"`
+	Resources      []string                  `json:"resources"`
+	Message        string                    `json:"message,omitempty"`
+	Classification *PermissionClassification `json:"classification,omitempty"`
 }
 
 // Permission decisions accepted by the daemon.

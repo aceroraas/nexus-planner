@@ -103,6 +103,7 @@ func main() {
 	go jevSvc.Startup(ctx)
 	assistantSvc := assistant.New(store, oc.Client(), run, logger)
 	assistantSvc.SetMCPManager(mcpStore)
+	assistantSvc.SetJev(jevSvc)
 	telegramBot := telegram.New(store, assistantSvc, run, logger)
 	telegramBot.SetPresence(presenceTracker)
 	telegramBot.SetPermissioner(permissions.New(store, oc.Client()))
@@ -111,6 +112,13 @@ func main() {
 	run.SetOnFinished(telegramBot.NotifyRunFinished)
 	run.SetOnStep(telegramBot.NotifyRunStep)
 	run.SetOnPermission(telegramBot.NotifyPermission)
+	// E8: solo los runs con análisis tipado de Jev disparan el análisis al
+	// cierre. Sin Jev (o sin key) el comportamiento sigue siendo manual.
+	run.SetOnComplete(func(ctx context.Context, runID string) {
+		if run, err := store.GetRun(ctx, runID); err == nil && run.JevAnalysis != nil {
+			_ = assistantSvc.AnalyzeRun(ctx, runID)
+		}
+	})
 	go func() {
 		if err := telegramBot.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 			logger.Warn("telegram.stopped", "err", err)

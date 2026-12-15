@@ -27,7 +27,9 @@ make build  # binario con la UI embebida
    `development`. Lo aprobado se acumula en `development` y solo pasa a `main`
    después de revisar y verificar todo development en verde.
 3. El PR debe pasar el CI en verde: vet, tests con `-race`, build de la UI y
-   builds de Linux y Windows. Si toca código de la suite, subí `VERSION`.
+   builds de Linux y Windows. `VERSION` se sube una sola vez cuando
+   `development` se promueve a `main`; las PR internas a `development` no
+   necesitan bump.
 4. Si corriges un bug, agrega un test de regresión que lo reproduzca.
 5. Si cambias comportamiento, actualiza la documentación en el mismo PR
    (`README.md` y `docs/como-arrancar.md`). La doc no queda a medias.

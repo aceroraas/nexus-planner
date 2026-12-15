@@ -151,10 +151,12 @@ type state struct {
 	confirmTriggerName   string
 
 	// Decisiones con Jev (global): estado cacheado y formulario de key.
-	jevLoading       bool
-	jev              nexusapi.JevState
-	jevDraft         *jevDraft
-	jevConfirmRemove bool
+	jevLoading        bool
+	jev               nexusapi.JevState
+	jevCalibration    nexusapi.CalibrationReport
+	jevCalibrationErr string
+	jevDraft          *jevDraft
+	jevConfirmRemove  bool
 
 	// P1 entrega 3: permisos guardados del proyecto y pedidos pendientes
 	// del run en pantalla.
@@ -1368,6 +1370,9 @@ func (a *App) runView(st state) {
 			})
 			ui.Text("Las métricas incluyen intentos anteriores de pasos reintentados.").Style(small)
 		})
+		if run.JevAnalysis != nil {
+			a.jevAnalysisView(run.JevAnalysis)
+		}
 		a.runPermissionsView(st)
 		sectionHeader("Carril", "Detalle de cada paso y su sesión de opencode.", nil)
 		for i, step := range steps {
@@ -1470,6 +1475,9 @@ func (a *App) jevRoutingView(r *nexusapi.JevRouting) {
 			ui.Text("Motivo: " + r.SkippedReason + ".").Style(small)
 		}
 		meta := []string{}
+		if r.Outcome != "" {
+			meta = append(meta, "resultado real: "+jevOutcomeLabel(r.Outcome))
+		}
 		if r.PreviousModel != "" || r.RoutedModel != "" {
 			meta = append(meta, r.PreviousModel+" → "+r.RoutedModel)
 		}
@@ -1500,10 +1508,89 @@ func (a *App) jevPermissionsView(items []nexusapi.JevPermissionDecision) {
 			if p.Risk != "" {
 				line += fmt.Sprintf(" · riesgo %s (%.0f%%)", p.Risk, p.Probability*100)
 			}
+			if p.Outcome != "" {
+				line += " · resultado real: " + jevOutcomeLabel(p.Outcome)
+				if p.Damaging {
+					line += " (dañino)"
+				}
+			}
 			if p.SkippedReason != "" {
 				line += " · " + p.SkippedReason
 			}
 			ui.Text(line).Style(small)
+		}
+	})
+}
+
+func jevOutcomeLabel(outcome string) string {
+	switch outcome {
+	case "correct":
+		return "correcto"
+	case "incorrect":
+		return "incorrecto"
+	case "inconclusive":
+		return "inconcluso"
+	default:
+		return outcome
+	}
+}
+
+func (a *App) jevAnalysisView(analysis *nexusapi.JevAnalysis) {
+	if analysis == nil {
+		return
+	}
+	ui.Column().Style(s.Of(s.Padding(12), s.Gap(5), s.Radius(10), s.BorderWidth(1), s.BorderColor(colorAccent2.Alpha(0.35)), s.Background(colorAccent2.Alpha(0.05)))).Children(func() {
+		ui.Row().Style(rowGap).Children(func() {
+			ui.Text("Análisis tipado de Jev").Style(s.Of(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(colorAccent2)))
+			badge("modo "+jevShortModeLabel(analysis.Mode), colorFaint)
+			switch {
+			case analysis.ReplacedLLM:
+				badge("reemplazó al análisis LLM", colorAccent)
+			case analysis.Fallback:
+				badge("fallback", colorWarn)
+			default:
+				badge("comparación con LLM", colorFaint)
+			}
+		})
+		if analysis.Fallback {
+			ui.Text(analysis.FallbackReason + " Se mantiene el análisis LLM.").Style(small)
+		} else {
+			cause := map[string]string{
+				"success": "terminó bien", "fixable_failure": "fallo corregible",
+				"permanent_failure": "fallo permanente", "costly_success": "éxito costoso", "unclear": "poco claro",
+			}[analysis.Cause]
+			adjust := map[string]string{"keep": "mantener plan", "adjust": "ajustar plan", "human": "revisión humana"}[analysis.PlanAdjustment]
+			retry := "no"
+			if analysis.RetryRecommendation == "retry" {
+				retry = "sí"
+			}
+			weak := analysis.WeakStepTitle
+			if weak == "" {
+				weak = analysis.WeakStep
+			}
+			if weak == "" || weak == "none" {
+				weak = "ninguno"
+			}
+			ui.Text(fmt.Sprintf("Causa: %s · ajuste: %s · reintento: %s · paso débil: %s.", cause, adjust, retry, weak)).Style(body)
+		}
+		if analysis.SkippedReason != "" {
+			ui.Text("Motivo: " + analysis.SkippedReason + ".").Style(small)
+		}
+		meta := []string{}
+		if analysis.ThresholdMet {
+			meta = append(meta, fmt.Sprintf("supera umbral %.2f", analysis.Threshold))
+		}
+		if analysis.Outcome != "" {
+			meta = append(meta, "resultado real: "+jevOutcomeLabel(analysis.Outcome))
+		}
+		if analysis.ModelUsed != "" {
+			meta = append(meta, "modelo "+analysis.ModelUsed)
+		}
+		if analysis.CostUSD > 0 {
+			meta = append(meta, fmt.Sprintf("costo US$ %.6f", analysis.CostUSD))
+		}
+		if len(meta) > 0 {
+			ui.Text(strings.Join(meta, " · ")).Style(monoText)
 		}
 	})
 }
@@ -1570,6 +1657,9 @@ func (a *App) jevDecisionView(d *nexusapi.JevDecision, attempt, total int) {
 			ui.Text("No aplicada: " + d.SkippedReason + ".").Style(small)
 		}
 		meta := []string{}
+		if d.Outcome != "" {
+			meta = append(meta, "resultado real: "+jevOutcomeLabel(d.Outcome))
+		}
 		if d.ModelUsed != "" {
 			meta = append(meta, "modelo "+d.ModelUsed)
 		}
