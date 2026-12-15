@@ -2593,6 +2593,7 @@ func (s *Server) replyRunPermission(w http.ResponseWriter, r *http.Request) {
 				s.fail(w, err)
 				return
 			}
+			_ = s.store.MarkPermissionReplyCompleted(context.Background(), item.SessionID, item.ID)
 			if in.Decision == "always" {
 				_ = s.store.SetToolPolicy(r.Context(), project.ID, item.Action, "allow")
 			}

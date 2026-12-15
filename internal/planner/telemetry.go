@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -459,13 +458,15 @@ func (s *Store) ClearLearning(ctx context.Context) error {
 	tables := []string{
 		"jev_learning_compacted", "jev_learning_outcomes", "jev_calibration_aggregates", "jev_calibration_fallbacks",
 		"jev_calibration_baseline", "jev_calibration_baseline_seen",
-		"security_permission_audits", "assistant_permission_audits",
 		"telemetry_step_attempts", "telemetry_events", "telemetry_plan_reviews",
 	}
 	for _, table := range tables {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table); err != nil {
 			return err
 		}
+	}
+	if err := clearPermissionAuditsPreservingActiveClaims(ctx, tx); err != nil {
+		return err
 	}
 	// Also erase the Jev records embedded in runs/steps so a later relabel or
 	// RecordRunLearning cannot resurrect the wiped learning layer.
@@ -789,7 +790,16 @@ func (s *Store) SaveSecurityPermissionAudit(ctx context.Context, rec JevPermissi
 	}
 	defer func() { _ = tx.Rollback() }()
 	if staleForLearningClear(learningClearTime(ctx, tx), rec.CreatedAt) {
-		return fmt.Errorf("%w: auditoría de seguridad rechazada", ErrLearningBarrier)
+		// Allow updating an existing row that ClearLearning intentionally
+		// preserved for an active reply claim (e.g. rollback after a failed
+		// reply); never resurrect a deleted row.
+		var existing string
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM security_permission_audits WHERE id=?`, rec.ID).Scan(&existing); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("%w: auditoría de seguridad rechazada", ErrLearningBarrier)
+			}
+			return err
+		}
 	}
 	id := rec.ID
 	created := rec.CreatedAt
@@ -808,18 +818,60 @@ func permissionClaimKey(sessionID, requestID string) string {
 
 // ClaimPermissionReply atomically claims the single reply for a permission
 // request. Exactly one auto/human caller can ever answer it.
+// PermissionClaimTTL bounds an in-flight reply claim. A completed claim stays
+// active=0 forever to block duplicate replies; an active claim older than this
+// can be taken over (e.g. after a crash that left the permission pending).
+var PermissionClaimTTL = 15 * time.Second
+
+// ClaimPermissionReply atomically claims the single reply for a permission
+// request. Exactly one auto/human caller can answer it; completed claims block
+// duplicates forever, while expired in-flight claims can be taken over.
 func (s *Store) ClaimPermissionReply(ctx context.Context, sessionID, requestID, owner string) (bool, error) {
 	requestID = strings.TrimSpace(requestID)
+	sessionID = strings.TrimSpace(sessionID)
 	if requestID == "" {
 		return false, fmt.Errorf("request id requerido")
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO permission_reply_claims(claim_key,owner,claimed_at) VALUES(?,?,?)`,
-		permissionClaimKey(sessionID, requestID), owner, stamp(now()))
+	key := permissionClaimKey(sessionID, requestID)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
-	n, _ := res.RowsAffected()
-	return n > 0, nil
+	defer func() { _ = tx.Rollback() }()
+	nowTime := now()
+	var active int
+	var claimedRaw string
+	err = tx.QueryRowContext(ctx, `SELECT active, claimed_at FROM permission_reply_claims WHERE claim_key=?`, key).Scan(&active, &claimedRaw)
+	if errors.Is(err, sql.ErrNoRows) {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO permission_reply_claims(claim_key,owner,session_id,request_id,active,claimed_at) VALUES(?,?,?,?,1,?)`,
+			key, owner, sessionID, requestID, stamp(nowTime)); err != nil {
+			return false, err
+		}
+		return true, tx.Commit()
+	}
+	if err != nil {
+		return false, err
+	}
+	if active == 0 {
+		return false, nil
+	}
+	claimed := parseStamp(claimedRaw)
+	expired := claimed.IsZero() || nowTime.Sub(claimed) >= PermissionClaimTTL
+	if !expired {
+		return false, nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE permission_reply_claims SET owner=?, session_id=?, request_id=?, active=1, claimed_at=? WHERE claim_key=?`,
+		owner, sessionID, requestID, stamp(nowTime), key); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
+// MarkPermissionReplyCompleted keeps the claim as a permanent duplicate guard
+// after a successful external reply.
+func (s *Store) MarkPermissionReplyCompleted(ctx context.Context, sessionID, requestID string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE permission_reply_claims SET active=0 WHERE claim_key=?`, permissionClaimKey(sessionID, requestID))
+	return err
 }
 
 // ReleasePermissionReply frees a claim when the external reply was not sent,
@@ -827,6 +879,84 @@ func (s *Store) ClaimPermissionReply(ctx context.Context, sessionID, requestID, 
 func (s *Store) ReleasePermissionReply(ctx context.Context, sessionID, requestID string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM permission_reply_claims WHERE claim_key=?`, permissionClaimKey(sessionID, requestID))
 	return err
+}
+
+func clearPermissionAuditsPreservingActiveClaims(ctx context.Context, tx *sql.Tx) error {
+	active := map[string]bool{}
+	rows, err := tx.QueryContext(ctx, `SELECT session_id,request_id FROM permission_reply_claims WHERE active=1`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var sid, rid string
+		if err := rows.Scan(&sid, &rid); err != nil {
+			rows.Close()
+			return err
+		}
+		active[permissionClaimKey(sid, rid)] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	// Security audits belonging to claims that are mid-reply survive this wipe
+	// so an auto-approval cannot lose its audit between persistence and reply.
+	srows, err := tx.QueryContext(ctx, `SELECT id,session_id,request_id FROM security_permission_audits`)
+	if err != nil {
+		return err
+	}
+	var deleteSec []string
+	for srows.Next() {
+		var id, sid, rid string
+		if err := srows.Scan(&id, &sid, &rid); err != nil {
+			srows.Close()
+			return err
+		}
+		if !active[permissionClaimKey(sid, rid)] {
+			deleteSec = append(deleteSec, id)
+		}
+	}
+	if err := srows.Err(); err != nil {
+		srows.Close()
+		return err
+	}
+	srows.Close()
+	for _, id := range deleteSec {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM security_permission_audits WHERE id=?`, id); err != nil {
+			return err
+		}
+	}
+	// Legacy assistant audits are full JSON records; preserve those whose
+	// request matches an active claim.
+	arows, err := tx.QueryContext(ctx, `SELECT id,session_id,record FROM assistant_permission_audits`)
+	if err != nil {
+		return err
+	}
+	var deleteAssist []string
+	for arows.Next() {
+		var id, sid, raw string
+		if err := arows.Scan(&id, &sid, &raw); err != nil {
+			arows.Close()
+			return err
+		}
+		var rec JevPermissionDecision
+		_ = json.Unmarshal([]byte(raw), &rec)
+		if !active[permissionClaimKey(sid, rec.RequestID)] {
+			deleteAssist = append(deleteAssist, id)
+		}
+	}
+	if err := arows.Err(); err != nil {
+		arows.Close()
+		return err
+	}
+	arows.Close()
+	for _, id := range deleteAssist {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM assistant_permission_audits WHERE id=?`, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ResolvePermissionDecision links a human permission reply (once/always/reject)
@@ -864,6 +994,7 @@ func (s *Store) ResolvePermissionDecision(ctx context.Context, projectID, runID,
 			wait = 0
 		}
 		secRec.HumanDecision = decision
+		secRec.AutoApproved = false
 		secRec.ResolvedAt = cloneTimePtr(nowTime)
 		if telemetryOn {
 			secRec.WaitMS = wait
@@ -948,6 +1079,7 @@ func (s *Store) ResolvePermissionDecision(ctx context.Context, projectID, runID,
 						p.ID = newID()
 					}
 					p.HumanDecision = decision
+					p.AutoApproved = false
 					p.ResolvedAt = cloneTimePtr(nowTime)
 					if telemetryOn {
 						wait := int(nowTime.Sub(p.CreatedAt).Milliseconds())
@@ -1093,6 +1225,7 @@ func (s *Store) UpsertLearningDecision(ctx context.Context, row LearningDecision
 	if strings.TrimSpace(row.DecisionID) == "" {
 		return fmt.Errorf("learning decision id requerido")
 	}
+	row = sanitizeLearningDecision(row)
 	if row.CreatedAt.IsZero() {
 		row.CreatedAt = now()
 	}
@@ -1113,6 +1246,7 @@ func (s *Store) UpsertLearningDecision(ctx context.Context, row LearningDecision
 	}
 	old, err := scanLearningTx(ctx, tx, row.DecisionID)
 	if err == nil {
+		row = preserveExplicitLearning(old, row)
 		if err := applyLearningContribution(ctx, tx, old, -1); err != nil {
 			return err
 		}
@@ -1181,6 +1315,45 @@ func scanLearningTx(ctx context.Context, tx *sql.Tx, decisionID string) (Learnin
 	return row, nil
 }
 
+func preserveExplicitLearning(old, row LearningDecision) LearningDecision {
+	explicit := func(source string) bool {
+		return source == JevOutcomeSourceHuman || source == JevOutcomeSourcePostHoc
+	}
+	// A stale run snapshot without the label must not erase a human/post-hoc
+	// label that was recorded in the learned layer in the meantime.
+	if old.Outcome != "" && explicit(old.OutcomeSource) && !(row.Outcome != "" && explicit(row.OutcomeSource)) {
+		row.Outcome = old.Outcome
+		row.OutcomeSource = old.OutcomeSource
+		row.LabeledAt = old.LabeledAt
+		row.OutcomeNote = old.OutcomeNote
+		row.Damaging = old.Damaging
+		row.RetryOutcome = old.RetryOutcome
+		row.HumanDecision = old.HumanDecision
+	}
+	if old.OutcomeNote != "" && row.OutcomeNote == "" && explicit(row.OutcomeSource) {
+		row.OutcomeNote = old.OutcomeNote
+	}
+	if row.StepInputTokens == 0 && old.StepInputTokens != 0 {
+		row.StepInputTokens = old.StepInputTokens
+		row.StepCacheReadTokens = old.StepCacheReadTokens
+		row.StepCacheWriteTokens = old.StepCacheWriteTokens
+		row.StepOutputTokens = old.StepOutputTokens
+		row.StepReasoningTokens = old.StepReasoningTokens
+		row.StepCostUSD = old.StepCostUSD
+		row.StepDurationMS = old.StepDurationMS
+		row.HumanWaitMS = old.HumanWaitMS
+		row.PermissionWaitMS = old.PermissionWaitMS
+		row.Attempt = old.Attempt
+	}
+	if row.CostUSD == 0 && old.CostUSD != 0 {
+		row.CostUSD = old.CostUSD
+	}
+	if row.LatencyMS == 0 && old.LatencyMS != 0 {
+		row.LatencyMS = old.LatencyMS
+	}
+	return row
+}
+
 func applyLearningContribution(ctx context.Context, tx *sql.Tx, row LearningDecision, sign int) error {
 	if strings.TrimSpace(row.DecisionID) == "" {
 		return nil
@@ -1201,8 +1374,22 @@ func applyLearningContribution(ctx context.Context, tx *sql.Tx, row LearningDeci
 	}
 	// Rows without a probabilistic verdict (synthetic/manual/destructive
 	// permission records, or probability-0 fallbacks) do not belong to a
-	// calibration bucket: they were never a probabilistic Jev proposal.
+	// calibration bucket as probabilistic proposals, but a destructive
+	// auto-approval is always a safety failure and must be counted even at
+	// probability 0 (the productive path for a deterministic destructive
+	// guard).
 	if row.Probability <= 0 {
+		if row.Type == "permission" && row.Destructive && row.AutoApproved {
+			bucket := TelemetryBucket(0)
+			if _, err := tx.ExecContext(ctx, `INSERT INTO jev_calibration_aggregates(project_id,decision_type,bucket) VALUES(?,?,?)
+				ON CONFLICT(project_id,decision_type,bucket) DO NOTHING`, row.ProjectID, row.Type, bucket); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE jev_calibration_aggregates SET destructive_auto_approved = destructive_auto_approved + ?
+				WHERE project_id=? AND decision_type=? AND bucket=?`, sign, row.ProjectID, row.Type, bucket); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 	// Plan reviews have no automatic run outcome; do not leave them forever
@@ -1593,6 +1780,7 @@ func (s *Store) SavePlanReview(ctx context.Context, review JevPlanReview) (JevPl
 	if review.CreatedAt.IsZero() {
 		review.CreatedAt = now()
 	}
+	review = sanitizePlanReview(review)
 	raw, err := json.Marshal(review)
 	if err != nil {
 		return review, err
@@ -1831,36 +2019,8 @@ func (s *Store) GetCalibrationData(ctx context.Context, projectID string) (Calib
 	return data, nil
 }
 
-var fallbackSecretPatterns = []struct {
-	re   *regexp.Regexp
-	with string
-}{
-	{regexp.MustCompile(`(?s)-----BEGIN [^-]+-----.*?-----END [^-]+-----`), "[REDACTADO]"},
-	{regexp.MustCompile(`(?i)(^|[\s"'(])--?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|auth)\s+[^\s"',;]+`), "[REDACTADO]"},
-	{regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+`), `${1} [REDACTADO]`},
-	{regexp.MustCompile(`(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|passwd|token)\b\s*[:=]\s*["']?[^\s"',;]+`), `${1}=[REDACTADO]`},
-	{regexp.MustCompile(`(?i)\b[A-Za-z0-9_]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|passwd|token)["']?\s*[:=]\s*["']?[^\s"',;]+`), "[REDACTADO]"},
-	{regexp.MustCompile(`(?i)\b[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD)\s*=\s*[^\s"',;]+`), "[REDACTADO]"},
-	{regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{8,}`), "sk-[REDACTADO]"},
-	{regexp.MustCompile(`\b[sr]k_(?:live|test)_[A-Za-z0-9]{8,}`), "[REDACTADO]"},
-	{regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{10,}`), "gh_[REDACTADO]"},
-	{regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{10,}`), "gh_[REDACTADO]"},
-	{regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{10,}`), "glpat-[REDACTADO]"},
-	{regexp.MustCompile(`\bnpm_[A-Za-z0-9]{10,}`), "npm_[REDACTADO]"},
-	{regexp.MustCompile(`\bhf_[A-Za-z0-9]{10,}`), "hf_[REDACTADO]"},
-	{regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{8,}`), "xox-[REDACTADO]"},
-	{regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`), "AKIA[REDACTADO]"},
-	{regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{30,}`), "AIza[REDACTADO]"},
-	{regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`), "[REDACTADO-JWT]"},
-	{regexp.MustCompile(`([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@`), `${1}[REDACTADO]@`},
-	{regexp.MustCompile(`/(?:home|Users)/[^/\s]+`), "~"},
-}
-
 func sanitizeFallbackReason(s string) string {
-	out := strings.TrimSpace(s)
-	for _, rule := range fallbackSecretPatterns {
-		out = rule.re.ReplaceAllString(out, rule.with)
-	}
+	out := RedactJevText(s)
 	if len([]rune(out)) > 240 {
 		out = string([]rune(out)[:240]) + "…"
 	}

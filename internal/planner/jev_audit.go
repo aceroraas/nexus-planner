@@ -103,6 +103,7 @@ func (s *Store) SaveRunAnalysis(ctx context.Context, runID string, analysis *Jev
 	if analysis.CreatedAt.IsZero() {
 		analysis.CreatedAt = now()
 	}
+	*analysis = sanitizeRunAnalysis(*analysis)
 	raw, err := json.Marshal(analysis)
 	if err != nil {
 		return err
@@ -136,6 +137,7 @@ func (s *Store) SaveAssistantPermissionAudit(ctx context.Context, projectID stri
 	if rec.CreatedAt.IsZero() {
 		rec.CreatedAt = now()
 	}
+	rec = sanitizePermissionDecision(rec)
 	raw, err := json.Marshal(rec)
 	if err != nil {
 		return err
@@ -146,7 +148,13 @@ func (s *Store) SaveAssistantPermissionAudit(ctx context.Context, projectID stri
 	}
 	defer func() { _ = tx.Rollback() }()
 	if staleForLearningClear(learningClearTime(ctx, tx), rec.CreatedAt) {
-		return fmt.Errorf("%w: auditoría del asistente rechazada", ErrLearningBarrier)
+		var existing string
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM assistant_permission_audits WHERE id=?`, rec.ID).Scan(&existing); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("%w: auditoría del asistente rechazada", ErrLearningBarrier)
+			}
+			return err
+		}
 	}
 	sessionID := rec.SessionID
 	if _, err := tx.ExecContext(ctx, `INSERT INTO assistant_permission_audits(id,project_id,session_id,record,created_at)
@@ -224,6 +232,7 @@ func (s *Store) ApplyRunOutcomes(ctx context.Context, runID, runStatus string) e
 		attemptByStep[a.StepID][a.Attempt] = a
 	}
 	nowTime := now()
+	runCanceled := runStatus == RunCanceled
 	// Merge human replies recorded in the security layer while the run was
 	// waiting. The runner's in-memory step snapshot may overwrite concurrent
 	// API updates, so the security audit is the source of truth at close.
@@ -254,9 +263,10 @@ func (s *Store) ApplyRunOutcomes(ctx context.Context, runID, runStatus string) e
 		rs := &run.Steps[i]
 		before, _ := json.Marshal(*rs)
 		ensureRunStepJevIDs(rs)
+		stepCanceled := runCanceled && rs.Status == StepFailed && strings.EqualFold(strings.TrimSpace(rs.Error), "cancelado")
 		for j := range rs.JevDecisions {
 			d := &rs.JevDecisions[j]
-			if d.Fallback || d.Choice == "" {
+			if stepCanceled || d.Fallback || d.Choice == "" {
 				continue
 			}
 			if d.Outcome == "" {
@@ -314,7 +324,7 @@ func (s *Store) ApplyRunOutcomes(ctx context.Context, runID, runStatus string) e
 				d.FailureLabeledAt = cloneTimePtr(nowTime)
 			}
 		}
-		if r := rs.JevRouting; r != nil && !r.Fallback && r.Choice != "" && r.Outcome == "" {
+		if r := rs.JevRouting; r != nil && !stepCanceled && !r.Fallback && r.Choice != "" && r.Outcome == "" {
 			r.Outcome = JevOutcomeInconclusive
 			switch rs.Status {
 			case StepCompleted:
@@ -344,7 +354,7 @@ func (s *Store) ApplyRunOutcomes(ctx context.Context, runID, runStatus string) e
 				p.OutcomeNote = note
 				continue
 			}
-			if p.Fallback || p.ID == "" || p.Outcome != "" || !p.AutoApproved {
+			if stepCanceled || runCanceled || p.Fallback || p.ID == "" || p.Outcome != "" || !p.AutoApproved {
 				continue
 			}
 			switch runStatus {
@@ -371,7 +381,7 @@ func (s *Store) ApplyRunOutcomes(ctx context.Context, runID, runStatus string) e
 			}
 		}
 	}
-	if a := run.JevAnalysis; a != nil && !a.Fallback && a.Cause != "" && a.Outcome == "" {
+	if a := run.JevAnalysis; a != nil && !runCanceled && !a.Fallback && a.Cause != "" && a.Outcome == "" {
 		outcome := JevOutcomeInconclusive
 		if a.Cause == "unclear" {
 			outcome = JevOutcomeInconclusive
@@ -413,6 +423,7 @@ func (s *Store) LabelJevDecision(ctx context.Context, decisionID, outcome, sourc
 		return "", ErrTelemetryDisabled
 	}
 	nowTime := now()
+	note = RedactJevText(note)
 	applyLabel := func(row LearningDecision) LearningDecision {
 		row.Outcome = outcome
 		row.OutcomeSource = source

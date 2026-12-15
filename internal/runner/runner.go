@@ -1303,6 +1303,7 @@ func (r *Runner) autoApprovePermission(ctx context.Context, projectRoot, runID s
 		_ = r.store.ReleasePermissionReply(context.Background(), item.SessionID, item.ID)
 		return false
 	}
+	_ = r.store.MarkPermissionReplyCompleted(context.Background(), item.SessionID, item.ID)
 	r.logger.Info("jev.permission_auto_approved", "run", runID, "step", rs.ID, "action", item.Action, "probability", decision.Probability)
 	return true
 }

@@ -323,11 +323,17 @@ latencia extra.
       outcome concluyente (los fallbacks, rechazos humanos, inconclusos,
       `dubious` y `high` no inflan muestra/Wilson/FP/near) con 0 FP/0 dañinos/0
       destructivos auto, pasos/fallos/ruteo ≥50 y ≥25 cerca del umbral por tipo,
-      tope FP juicio/ruteo/análisis ≤1%; activación manual. Las auto-aprobaciones
-      se reclaman con una tabla atómica y no se responden si la auditoría no se
-      persiste. Export y reporte redactan todos los campos de texto/opciones con
-      patrones de secretos ampliados y eliminan comandos crudos. Auditorías de
-      seguridad y legacy tienen retención 365 días y cap de 50.000 filas.
+      tope FP juicio/ruteo/análisis ≤1%; activación manual. Los destructivos
+      auto-aprobados cuentan aunque tengan probabilidad 0 (la vía productiva de
+      la guarda determinística). Las auto-aprobaciones se reclaman con una tabla
+      atómica y no se responden si la auditoría no se persiste; el vaciado
+      preserva auditorías con claims en curso, los claims vencen o se liberan al
+      reiniciar para que un humano pueda resolver el permiso, y las cancelaciones
+      de gate no etiquetan decisiones ni castigan a Jev. La sanitización se aplica
+      al almacenar en todas las capas (aprendido, reviews, auditoría asistente,
+      análisis y pasos embebidos) y también al exportar/reportar, con patrones
+      ampliados y eliminación de comandos crudos. Auditorías de seguridad y legacy
+      tienen retención 365 días y cap de 50.000 filas.
 - [x] **Export JSONL seguro**: `GET /api/jev/calibration/export` (deshabilitado
       con telemetría apagada) entrega pregunta, opciones, elección, acción
       (nombre de herramienta), probabilidad, umbral, resultado real, costo y

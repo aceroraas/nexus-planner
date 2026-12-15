@@ -460,3 +460,66 @@ func TestLearningJSONLRedactsAllFieldsAndCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestDestructiveAutoApprovedProbabilityZeroBlocksReadiness(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, err := store.SetTelemetryPreference(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertLearningDecision(ctx, planner.LearningDecision{
+		DecisionID: "destructive-productive", Type: "permission", ProjectID: "p1",
+		Risk: "high", Destructive: true, AutoApproved: true, Applied: true,
+		Probability: 0, Threshold: 0.9,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := store.GetCalibrationData(ctx, "p1")
+	report := BuildReport(data)
+	if report.ReadyForOn || report.Criterion.Ready {
+		t.Fatalf("destructivo auto-aprobado p=0 no puede dar ready: %+v", report.Criterion)
+	}
+	joined := strings.Join(report.Criterion.Reasons, " | ")
+	if !strings.Contains(joined, "destructivos auto-aprobados") {
+		t.Fatalf("falta motivo destructivo: %v", report.Criterion.Reasons)
+	}
+	// Legacy Calibrate path also catches it.
+	records := calibrationOtherEvidence()
+	for i := 0; i < 100; i++ {
+		records = append(records, planner.JevAuditRecord{
+			DecisionID: fmt.Sprintf("low-good-%d", i), Type: "permission", Choice: "low", Risk: "low",
+			Probability: 0.95, Threshold: 0.90, ThresholdMet: true, Applied: true, AutoApproved: true, Allowlisted: true,
+			Outcome: planner.JevOutcomeCorrect, OutcomeSource: planner.JevOutcomeSourceRunResult,
+		})
+	}
+	records = append(records, planner.JevAuditRecord{
+		DecisionID: "destructive-legacy", Type: "permission", Choice: "high", Risk: "high",
+		Probability: 0, Destructive: true, AutoApproved: true,
+	})
+	legacy := Calibrate("p1", records)
+	if legacy.ReadyForOn || !strings.Contains(strings.Join(legacy.Criterion.Reasons, " | "), "destructivos auto-aprobados") {
+		t.Fatalf("Calibrate legacy no detectó destructivo p=0: %+v", legacy.Criterion)
+	}
+}
+
+func TestExportRedactsWebhookTelegramAndTruncatedPEM(t *testing.T) {
+	rows := []planner.LearningDecision{{
+		DecisionID: "d-new-formats", Type: "step", ProjectID: "p1", Probability: 0.95,
+		Outcome: planner.JevOutcomeCorrect, Applied: true,
+		OutcomeNote: "whsec_1234567890abcdef token 123456789:AAHabcdefghijklmnopqrstuvwxyz1234567890 key -----BEGIN PRIVATE KEY-----abcdtruncated",
+	}}
+	raw, err := EncodeLearningJSONL(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	for _, forbidden := range []string{"whsec_1234567890abcdef", "123456789:AAH", "BEGIN PRIVATE KEY", "abcdtruncated"} {
+		if strings.Contains(text, forbidden) {
+			t.Fatalf("export filtró formato %q: %s", forbidden, text)
+		}
+	}
+}

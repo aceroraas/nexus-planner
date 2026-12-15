@@ -66,6 +66,7 @@ func (s *Service) ReplyPermission(ctx context.Context, runID, requestID, decisio
 				_ = s.store.ReleasePermissionReply(context.Background(), item.SessionID, item.ID)
 				return err
 			}
+			_ = s.store.MarkPermissionReplyCompleted(context.Background(), item.SessionID, item.ID)
 			_ = s.store.ResolvePermissionDecision(ctx, project.ID, run.ID, "", item.ID, decision, s.store.TelemetryEnabled(ctx))
 			return nil
 		}

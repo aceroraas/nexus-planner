@@ -39,6 +39,10 @@ func Open(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	// Any active reply claim from a previous process is orphaned (the HTTP
+	// reply goroutine died with it); free it so a human can resolve the
+	// permission. Completed claims stay to prevent duplicate replies.
+	_, _ = db.ExecContext(context.Background(), `DELETE FROM permission_reply_claims WHERE active=1`)
 	_ = s.backfillTelemetryLearning(context.Background())
 	return s, nil
 }
@@ -276,6 +280,9 @@ CREATE INDEX IF NOT EXISTS idx_security_permission_audits_created ON security_pe
 CREATE TABLE IF NOT EXISTS permission_reply_claims (
   claim_key TEXT PRIMARY KEY,
   owner TEXT NOT NULL DEFAULT '',
+  session_id TEXT NOT NULL DEFAULT '',
+  request_id TEXT NOT NULL DEFAULT '',
+  active INTEGER NOT NULL DEFAULT 1,
   claimed_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_permission_reply_claims_claimed ON permission_reply_claims(claimed_at);
@@ -529,6 +536,9 @@ CREATE TABLE IF NOT EXISTS secrets (
 		{"jev_calibration_aggregates", "low_near_threshold_labeled", "INTEGER NOT NULL DEFAULT 0"},
 		{"jev_calibration_aggregates", "low_false_positives", "INTEGER NOT NULL DEFAULT 0"},
 		{"jev_calibration_aggregates", "low_damaging_false_positives", "INTEGER NOT NULL DEFAULT 0"},
+		{"permission_reply_claims", "session_id", "TEXT NOT NULL DEFAULT ''"},
+		{"permission_reply_claims", "request_id", "TEXT NOT NULL DEFAULT ''"},
+		{"permission_reply_claims", "active", "INTEGER NOT NULL DEFAULT 1"},
 	} {
 		if err := s.ensureColumn(ctx, col.table, col.name, col.def); err != nil {
 			return err
@@ -1371,7 +1381,7 @@ func (s *Store) UpdateRunStep(ctx context.Context, rs RunStep) error {
 		kept := make([]JevDecision, 0, len(rs.JevDecisions))
 		for _, d := range rs.JevDecisions {
 			if afterBarrier(d.CreatedAt) {
-				kept = append(kept, d)
+				kept = append(kept, sanitizeJevDecision(d))
 			}
 		}
 		if len(kept) > 0 {
@@ -1382,7 +1392,8 @@ func (s *Store) UpdateRunStep(ctx context.Context, rs RunStep) error {
 			decision = string(raw)
 		}
 	} else if rs.JevDecision != nil && afterBarrier(rs.JevDecision.CreatedAt) {
-		raw, err := json.Marshal(rs.JevDecision)
+		d := sanitizeJevDecision(*rs.JevDecision)
+		raw, err := json.Marshal(&d)
 		if err != nil {
 			return err
 		}
@@ -1390,7 +1401,8 @@ func (s *Store) UpdateRunStep(ctx context.Context, rs RunStep) error {
 	}
 	routing := ""
 	if rs.JevRouting != nil && afterBarrier(rs.JevRouting.CreatedAt) {
-		raw, err := json.Marshal(rs.JevRouting)
+		r := sanitizeJevRouting(*rs.JevRouting)
+		raw, err := json.Marshal(&r)
 		if err != nil {
 			return err
 		}
@@ -1401,7 +1413,7 @@ func (s *Store) UpdateRunStep(ctx context.Context, rs RunStep) error {
 		kept := make([]JevPermissionDecision, 0, len(rs.JevPermissions))
 		for _, p := range rs.JevPermissions {
 			if afterBarrier(p.CreatedAt) {
-				kept = append(kept, p)
+				kept = append(kept, sanitizePermissionDecision(p))
 			}
 		}
 		if len(kept) > 0 {

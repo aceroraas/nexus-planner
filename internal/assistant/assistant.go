@@ -1822,6 +1822,7 @@ func (s *Service) ReplyGlobalPermission(ctx context.Context, requestID, decision
 			_ = s.store.ReleasePermissionReply(context.Background(), item.SessionID, item.ID)
 			return err
 		}
+		_ = s.store.MarkPermissionReplyCompleted(context.Background(), item.SessionID, item.ID)
 		_ = s.store.ResolvePermissionDecision(ctx, "", "", item.SessionID, item.ID, decision, s.store.TelemetryEnabled(ctx))
 		return nil
 	}
@@ -2108,6 +2109,7 @@ func (s *Service) handleAssistantPermission(ctx context.Context, projectID, root
 		_ = s.store.ReleasePermissionReply(context.Background(), item.SessionID, item.ID)
 		return false
 	}
+	_ = s.store.MarkPermissionReplyCompleted(context.Background(), item.SessionID, item.ID)
 	if telemetryOn && eventID != "" {
 		wait := int(time.Since(now).Milliseconds())
 		if wait < 0 {

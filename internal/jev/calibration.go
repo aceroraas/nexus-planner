@@ -342,6 +342,7 @@ func buildReport(projectID string, rows map[string]map[int]*CalibrationBucket, f
 			st.FalseNegatives += b.FalseNegatives
 			st.HumanGateHits += b.HumanGateHits
 			st.DamagingFalsePositives += b.DamagingFalsePositives
+			st.DestructiveAutoApproved += b.DestructiveAutoApproved
 			st.Inconclusive += b.Inconclusive
 			st.Unlabeled += b.Unlabeled
 			st.Fallbacks += b.Fallbacks
@@ -571,6 +572,17 @@ func Calibrate(projectID string, records []planner.JevAuditRecord) CalibrationRe
 		}
 	}
 	for _, record := range records {
+		if record.Type == "permission" && record.Destructive && record.AutoApproved && record.Probability <= 0 {
+			if rows["permission"] == nil {
+				rows["permission"] = map[int]*CalibrationBucket{}
+			}
+			b := rows["permission"][0]
+			if b == nil {
+				b = &CalibrationBucket{}
+				rows["permission"][0] = b
+			}
+			b.DestructiveAutoApproved++
+		}
 		if record.Fallback {
 			// Fallback reasons are always preserved. Probability-0 fallbacks are
 			// not probabilistic proposals and do not enter calibration buckets.

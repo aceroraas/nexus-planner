@@ -3,8 +3,9 @@ package jev
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strings"
+
+	"nexus/internal/planner"
 )
 
 const (
@@ -115,62 +116,18 @@ type RunAnalysisDecision struct {
 	LatencyMS                   int
 }
 
-var analysisRedactions = []struct {
-	re   *regexp.Regexp
-	with string
-}{
-	{regexp.MustCompile(`(?s)-----BEGIN [^-]+-----.*?-----END [^-]+-----`), "[REDACTADO]"},
-	{regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+`), `${1} [REDACTADO]`},
-	{regexp.MustCompile(`(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|passwd|token)\b\s*[:=]\s*["']?[^\s"',;]+`), `${1}=[REDACTADO]`},
-	{regexp.MustCompile(`(?i)\b[A-Za-z0-9_]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|passwd|token)["']?\s*[:=]\s*["']?[^\s"',;]+`), "[REDACTADO]"},
-	{regexp.MustCompile(`(?i)["'][^"']*(?:api[_-]?key|secret|token|password|passwd)[^"']*["']\s*:\s*["'][^"']+["']`), `"[REDACTADO]"`},
-	{regexp.MustCompile(`\b[A-Fa-f0-9]{32,}\b`), "[REDACTADO]"},
-	{regexp.MustCompile(`(?i)\b[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD)\s*=\s*[^\s"',;]+`), "[REDACTADO]"},
-	{regexp.MustCompile(`(?i)(?:^|[\s"'(])--?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|auth)\s+[^\s"',;]+`), "[REDACTADO]"},
-	{regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{8,}`), "sk-[REDACTADO]"},
-	{regexp.MustCompile(`\b[sr]k_(?:live|test)_[A-Za-z0-9]{8,}`), "[REDACTADO]"},
-	{regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{10,}`), "gh_[REDACTADO]"},
-	{regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{10,}`), "gh_[REDACTADO]"},
-	{regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{10,}`), "glpat-[REDACTADO]"},
-	{regexp.MustCompile(`\bnpm_[A-Za-z0-9]{10,}`), "npm_[REDACTADO]"},
-	{regexp.MustCompile(`\bhf_[A-Za-z0-9]{10,}`), "hf_[REDACTADO]"},
-	{regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{8,}`), "xox-[REDACTADO]"},
-	{regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`), "AKIA[REDACTADO]"},
-	{regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{30,}`), "AIza[REDACTADO]"},
-	{regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`), "[REDACTADO-JWT]"},
-	{regexp.MustCompile(`([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@`), `${1}[REDACTADO]@`},
-	{regexp.MustCompile(`/(?:home|Users)/[^/\s]+`), "~"},
-}
-
-var commandLikeText = regexp.MustCompile(`(?i)(?:^|[\s` + "`" + `$(])(?:sudo\s+)?(?:rm|curl|wget|bash|sh|zsh|powershell|python[0-9.]*|node|npm|pnpm|yarn|go|git|docker|kubectl|chmod|chown|cat|grep|rg|sed|awk|find|ls|cp|mv|mkdir|rmdir|dd|mkfs|nc|ncat|ssh|scp|rsync|eval|exec|echo|printf|systemctl|service|apt|apt-get|brew|pip|uv|terraform|aws|gcloud|az|openssl|tar|zip|unzip|tee|xargs|env|export|source)\b|\|\||&&|\$\(|>\s*[/~.]`)
-
 func redactAnalysisText(s string) string {
-	out := s
-	for _, rule := range analysisRedactions {
-		out = rule.re.ReplaceAllString(out, rule.with)
-	}
-	return out
+	return planner.RedactJevSecrets(s)
 }
 
 // redactExportText removes secret formats and replaces free text that looks
 // like a raw shell command. The export must never leak resources or commands.
 func redactExportText(s string) string {
-	out := strings.TrimSpace(redactAnalysisText(s))
-	if out == "" {
-		return ""
-	}
-	if commandLikeText.MatchString(out) {
-		return "[REDACTADO]"
-	}
-	return out
+	return planner.RedactJevText(s)
 }
 
 func redactExportAction(s string) string {
-	out := strings.TrimSpace(redactAnalysisText(s))
-	if strings.ContainsAny(out, " \t\r\n|;&`$()") && commandLikeText.MatchString(out) {
-		return "[REDACTADO]"
-	}
-	return out
+	return planner.RedactJevAction(s)
 }
 
 func analysisStepCriteria(in RunAnalysisInput) (map[string]string, map[string]int, map[string]string) {

@@ -609,8 +609,8 @@ func TestRunnerHumanGateCancelRecordsEventAndNotRejection(t *testing.T) {
 	}
 	r.Cancel(run.ID)
 	got := waitRunStatus(t, ctx, store, run.ID, planner.RunCanceled)
-	if got.Steps[0].JevDecision == nil || got.Steps[0].JevDecision.HumanDecision == "rejected" {
-		t.Fatalf("cancelación marcada como rechazo humano: %+v", got.Steps[0].JevDecision)
+	if got.Steps[0].JevDecision == nil || got.Steps[0].JevDecision.HumanDecision == "rejected" || got.Steps[0].JevDecision.Outcome != "" {
+		t.Fatalf("cancelación marcada como rechazo/incorrecta: %+v", got.Steps[0].JevDecision)
 	}
 	plan, _ := store.GetPlan(ctx, run.PlanID)
 	events, err := store.TelemetryEvents(ctx, plan.ProjectID, run.ID)
@@ -628,5 +628,75 @@ func TestRunnerHumanGateCancelRecordsEventAndNotRejection(t *testing.T) {
 	}
 	if !foundCanceled {
 		t.Fatalf("cancelación en gate perdió evento: %+v", events)
+	}
+}
+
+type clearDuringReplyOC struct {
+	*permissionOC
+	store *planner.Store
+	err   error
+}
+
+func (o *clearDuringReplyOC) ReplyPermission(ctx context.Context, sessionID, requestID, decision, message string) error {
+	_ = o.permissionOC.ReplyPermission(ctx, sessionID, requestID, decision, message)
+	if clearErr := o.store.ClearLearning(ctx); clearErr != nil {
+		return clearErr
+	}
+	return o.err
+}
+
+func TestRunnerClearLearningDuringReplyKeepsAutoApprovalAudit(t *testing.T) {
+	ctx, store, run := e3Fixture(t, planner.JevModeOn, "", []planner.Step{{Title: "Uno", Prompt: "uno"}})
+	plan, _ := store.GetPlan(ctx, run.PlanID)
+	judge := &featureJudge{scriptedJudge: &scriptedJudge{}, permDecision: permissionDecision(jev.PermissionRiskLow, 0.96)}
+	oc := &clearDuringReplyOC{permissionOC: &permissionOC{scriptedOC: &scriptedOC{}}, store: store}
+	r := New(store, oc, "", time.Minute, nil)
+	r.SetJev(judge)
+	rs := run.Steps[0]
+	item := opencode.PermissionRequest{ID: "perm-clear-reply", SessionID: "ses_1", Action: "bash", Resources: []string{"go test ./..."}}
+	if !r.autoApprovePermission(ctx, plan.ProjectID, run.ID, &rs, item) {
+		t.Fatal("debería auto-aprobar con reply exitoso")
+	}
+	sec, _ := store.SecurityPermissionAudits(ctx, plan.ProjectID)
+	found := false
+	for _, rec := range sec {
+		if rec.ID != "" && rec.RequestID == item.ID && rec.AutoApproved {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("vaciado entre auditoría y reply dejó auto-aprobación sin rastro: %+v", sec)
+	}
+	// Claim should be completed, so a later wipe can delete the audit.
+	if err := store.ClearLearning(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if sec, _ := store.SecurityPermissionAudits(ctx, plan.ProjectID); len(sec) != 0 {
+		t.Fatalf("claim completado debía permitir borrar auditoría: %+v", sec)
+	}
+}
+
+func TestRunnerClearLearningDuringFailedReplyRollsBackGhostAudit(t *testing.T) {
+	ctx, store, run := e3Fixture(t, planner.JevModeOn, "", []planner.Step{{Title: "Uno", Prompt: "uno"}})
+	plan, _ := store.GetPlan(ctx, run.PlanID)
+	judge := &featureJudge{scriptedJudge: &scriptedJudge{}, permDecision: permissionDecision(jev.PermissionRiskLow, 0.96)}
+	oc := &clearDuringReplyOC{permissionOC: &permissionOC{scriptedOC: &scriptedOC{}}, store: store, err: fmt.Errorf("reply caído")}
+	r := New(store, oc, "", time.Minute, nil)
+	r.SetJev(judge)
+	rs := run.Steps[0]
+	item := opencode.PermissionRequest{ID: "perm-clear-reply-fail", SessionID: "ses_1", Action: "bash", Resources: []string{"go test ./..."}}
+	if r.autoApprovePermission(ctx, plan.ProjectID, run.ID, &rs, item) {
+		t.Fatal("reply fallido no debe quedar aprobado")
+	}
+	sec, _ := store.SecurityPermissionAudits(ctx, plan.ProjectID)
+	for _, rec := range sec {
+		if rec.RequestID == item.ID && rec.AutoApproved {
+			t.Fatalf("quedó auditoría fantasma AutoApproved: %+v", rec)
+		}
+	}
+	// Claim was released; a human can resolve it now.
+	ok, err := store.ClaimPermissionReply(ctx, item.SessionID, item.ID, "human")
+	if err != nil || !ok {
+		t.Fatalf("claim huérfano tras reply fallido = %v %v", ok, err)
 	}
 }
