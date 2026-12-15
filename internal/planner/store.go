@@ -2246,7 +2246,7 @@ func (s *Store) ListGlobalAssistantMessages(ctx context.Context, limit int) ([]A
 	if limit <= 0 || limit > 200 {
 		limit = 80
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,role,content,actions,created_at,opencode_message_id FROM global_assistant_messages ORDER BY created_at DESC LIMIT ?`, limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,role,content,actions,created_at,opencode_message_id FROM global_assistant_messages ORDER BY rowid DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}

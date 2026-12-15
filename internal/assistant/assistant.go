@@ -2236,7 +2236,7 @@ func (s *Service) GlobalReplyWithFiles(ctx context.Context, text string, files [
 	if s.client == nil {
 		return planner.AssistantMessage{}, planner.AssistantMessage{}, opencode.ErrUnavailable
 	}
-	if err := s.validatePromptAttachments(files); err != nil {
+	if err := s.validatePromptAttachmentsAllowFileURIs(files); err != nil {
 		return planner.AssistantMessage{}, planner.AssistantMessage{}, err
 	}
 	if err := s.beginTurn(); err != nil {
@@ -2247,7 +2247,7 @@ func (s *Service) GlobalReplyWithFiles(ctx context.Context, text string, files [
 	if err != nil {
 		return user, planner.AssistantMessage{}, err
 	}
-	user.Attachments, err = s.savePromptAttachments(ctx, user.ID, files)
+	user.Attachments, err = s.savePromptAttachmentsAllowFileURIs(ctx, user.ID, files)
 	if err != nil {
 		return user, planner.AssistantMessage{}, err
 	}
@@ -2332,10 +2332,14 @@ func (s *Service) ResendGlobalMessage(ctx context.Context, messageID string, pag
 		}
 		return s.recoverPendingResend(ctx, rw, page)
 	}
-	if resultID, ok, err := s.store.GlobalAssistantReceipt(ctx, messageID, "resend"); err == nil && ok && resultID != "" {
-		if user, getErr := s.store.GetGlobalAssistantMessage(ctx, resultID); getErr == nil {
-			return s.resumeResendReceipt(ctx, user, page)
+	if resultID, ok, err := s.store.GlobalAssistantReceipt(ctx, messageID, "resend"); err != nil {
+		return planner.AssistantMessage{}, GlobalJob{}, err
+	} else if ok && resultID != "" {
+		user, getErr := s.store.GetGlobalAssistantMessage(ctx, resultID)
+		if getErr != nil {
+			return planner.AssistantMessage{}, GlobalJob{}, getErr
 		}
+		return s.resumeResendReceipt(ctx, user, page)
 	}
 	if err := s.beginTurn(); err != nil {
 		return planner.AssistantMessage{}, GlobalJob{}, err
@@ -2388,6 +2392,15 @@ func (s *Service) ResendGlobalMessage(ctx context.Context, messageID string, pag
 		cancel()
 		return planner.AssistantMessage{}, GlobalJob{}, err
 	}
+	// Link legacy targets to the exact boundary we just verified so a later
+	// pending-intent recovery validates against the same opencode message.
+	if strings.TrimSpace(target.OpencodeMessageID) == "" {
+		if err := s.store.SetGlobalAssistantOpencodeMessageID(ctx, target.ID, boundary); err != nil {
+			cancel()
+			return planner.AssistantMessage{}, GlobalJob{}, err
+		}
+		target.OpencodeMessageID = boundary
+	}
 	// Close the verify→stage gap right before staging.
 	if err := s.verifyRewindStillCurrent(rewindCtx, sessionID, boundary); err != nil {
 		cancel()
@@ -2422,10 +2435,11 @@ func (s *Service) ResendGlobalMessage(ctx context.Context, messageID string, pag
 	commitCtx, commitCancel := context.WithTimeout(ctx, rewindTimeout)
 	commitErr := s.client.RevertCommit(commitCtx, sessionID)
 	commitCancel()
+	commitApplied := commitErr == nil
 	if commitErr != nil {
 		applied, checkErr := s.rewindBoundaryApplied(ctx, sessionID, boundary)
 		if checkErr == nil && applied {
-			clearStaged = false
+			commitApplied = true
 		} else {
 			if checkErr == nil {
 				s.clearStagedRevert(sessionID)
@@ -2438,8 +2452,17 @@ func (s *Service) ResendGlobalMessage(ctx context.Context, messageID string, pag
 			}
 			return planner.AssistantMessage{}, GlobalJob{}, commitErr
 		}
-	} else {
+	}
+	if commitApplied {
 		clearStaged = false
+		verifyCtx, verifyCancel := context.WithTimeout(ctx, rewindTimeout)
+		verifyErr := s.verifyRewindCommitted(verifyCtx, sessionID, boundary, target)
+		verifyCancel()
+		if verifyErr != nil {
+			s.clearStagedRevert(sessionID)
+			_ = s.store.DeleteGlobalAssistantRewind(context.Background(), target.ID)
+			return planner.AssistantMessage{}, GlobalJob{}, verifyErr
+		}
 	}
 	user, job, err := s.finalizeResendLocal(ctx, target.ID, replacementID, text, files, page)
 	if err != nil {
@@ -2465,7 +2488,9 @@ func (s *Service) UndoGlobalMessagesFrom(ctx context.Context, messageID string) 
 		}
 		return s.recoverPendingUndo(ctx, rw)
 	}
-	if _, ok, err := s.store.GlobalAssistantReceipt(ctx, messageID, "undo"); err == nil && ok {
+	if _, ok, err := s.store.GlobalAssistantReceipt(ctx, messageID, "undo"); err != nil {
+		return err
+	} else if ok {
 		return nil
 	}
 	if err := s.beginTurn(); err != nil {
@@ -2495,6 +2520,15 @@ func (s *Service) UndoGlobalMessagesFrom(ctx context.Context, messageID string) 
 	if err != nil {
 		cancel()
 		return err
+	}
+	// Link legacy targets to the exact boundary we just verified so a later
+	// pending-intent recovery validates against the same opencode message.
+	if strings.TrimSpace(target.OpencodeMessageID) == "" {
+		if err := s.store.SetGlobalAssistantOpencodeMessageID(ctx, target.ID, boundary); err != nil {
+			cancel()
+			return err
+		}
+		target.OpencodeMessageID = boundary
 	}
 	// Close the verify→stage gap right before staging.
 	if err := s.verifyRewindStillCurrent(rewindCtx, sessionID, boundary); err != nil {
@@ -2530,10 +2564,11 @@ func (s *Service) UndoGlobalMessagesFrom(ctx context.Context, messageID string) 
 	commitCtx, commitCancel := context.WithTimeout(ctx, rewindTimeout)
 	commitErr := s.client.RevertCommit(commitCtx, sessionID)
 	commitCancel()
+	commitApplied := commitErr == nil
 	if commitErr != nil {
 		applied, checkErr := s.rewindBoundaryApplied(ctx, sessionID, boundary)
 		if checkErr == nil && applied {
-			clearStaged = false
+			commitApplied = true
 		} else {
 			if checkErr == nil {
 				s.clearStagedRevert(sessionID)
@@ -2544,8 +2579,17 @@ func (s *Service) UndoGlobalMessagesFrom(ctx context.Context, messageID string) 
 			}
 			return commitErr
 		}
-	} else {
+	}
+	if commitApplied {
 		clearStaged = false
+		verifyCtx, verifyCancel := context.WithTimeout(ctx, rewindTimeout)
+		verifyErr := s.verifyRewindCommitted(verifyCtx, sessionID, boundary, target)
+		verifyCancel()
+		if verifyErr != nil {
+			s.clearStagedRevert(sessionID)
+			_ = s.store.DeleteGlobalAssistantRewind(context.Background(), target.ID)
+			return verifyErr
+		}
 	}
 	return s.finalizeUndoLocal(ctx, target.ID)
 }

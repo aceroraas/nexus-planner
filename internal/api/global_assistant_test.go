@@ -117,6 +117,7 @@ func TestGlobalAssistantUndoAndResendRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	staged := ""
+	committed := false
 	ocServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
 			_, _ = w.Write([]byte(`{"data":{}}`))
@@ -134,6 +135,10 @@ func TestGlobalAssistantUndoAndResendRoutes(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses1/message/msg_u1":
 			_, _ = w.Write([]byte(`{"data":{"id":"msg_u1","type":"user","text":"prompt\nMensaje de la persona:\nhola"}}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses1/message":
+			if committed {
+				_, _ = w.Write([]byte(`{"data":[]}`))
+				return
+			}
 			_, _ = w.Write([]byte(`{"data":[{"id":"msg_u1","type":"user","text":"prompt\nMensaje de la persona:\nhola"}]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses1/revert/stage":
 			var body struct {
@@ -143,6 +148,7 @@ func TestGlobalAssistantUndoAndResendRoutes(t *testing.T) {
 			staged = body.MessageID
 			_, _ = w.Write([]byte(`{"data":{"messageID":"msg_u1","files":[]}}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses1/revert/commit":
+			committed = true
 			w.WriteHeader(http.StatusNoContent)
 		default:
 			http.NotFound(w, r)
@@ -202,5 +208,31 @@ func TestGlobalAssistantResendUndoRejectNonLatestTarget(t *testing.T) {
 	}
 	if stageCalls != 0 {
 		t.Fatalf("objetivo no-último hizo stage: %d", stageCalls)
+	}
+}
+
+func TestAssistantRoutesRejectNonDataAttachmentURIs(t *testing.T) {
+	ctx := t.Context()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	svc := assistant.New(store, opencode.NewClient("http://127.0.0.1:1", ""), nil, nil)
+	srv := New(Deps{Store: store, Assistant: svc})
+	body := `{"text":"hola","files":[{"uri":"file:///etc/passwd","name":"x.png"}]}`
+	for _, path := range []string{
+		"/api/assistant/global/messages",
+		"/api/assistant/proj-x/messages",
+		"/api/runs/run-x/chat",
+	} {
+		rec := doJevRequest(srv, http.MethodPost, path, body)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "adjunto inválido") {
+			t.Fatalf("%s con file:// = %d %s", path, rec.Code, rec.Body.String())
+		}
+	}
+	msgs, _ := store.ListGlobalAssistantMessages(ctx, 10)
+	if len(msgs) != 0 {
+		t.Fatalf("quedaron mensajes con URI file://: %+v", msgs)
 	}
 }

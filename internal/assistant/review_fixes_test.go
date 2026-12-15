@@ -259,16 +259,22 @@ func TestLegacyAmbiguousRepeatedPromptFailsWithoutDeleting(t *testing.T) {
 	_ = store.SetGlobalAssistantSession(ctx, "ses_1")
 	user, _ := store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "user", Content: "repetida"})
 	stageCalls := 0
+	turnTime := struct {
+		Created float64 `json:"created"`
+	}{Created: float64(user.CreatedAt.Add(time.Second).Unix())}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
 			_, _ = w.Write([]byte(`{"data":{}}`))
 			return
 		}
+		if serveIdleProbe(w, r) {
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message":
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": []opencode.Message{
-				{ID: "msg_new", Type: "user", Text: "prompt\nMensaje de la persona:\nrepetida"},
-				{ID: "msg_old", Type: "user", Text: "prompt\nMensaje de la persona:\nrepetida"},
+				{ID: "msg_new", Type: "user", Text: "prompt\nMensaje de la persona:\nrepetida", Time: turnTime},
+				{ID: "msg_old", Type: "user", Text: "prompt\nMensaje de la persona:\nrepetida", Time: turnTime},
 			}})
 		case strings.HasSuffix(r.URL.Path, "/revert/stage"):
 			stageCalls++
@@ -279,7 +285,7 @@ func TestLegacyAmbiguousRepeatedPromptFailsWithoutDeleting(t *testing.T) {
 	}))
 	defer server.Close()
 	svc := New(store, opencode.NewClient(server.URL, ""), nil, nil)
-	if err := svc.UndoGlobalMessagesFrom(ctx, user.ID); !errors.Is(err, ErrRewindBoundary) {
+	if err := svc.UndoGlobalMessagesFrom(ctx, user.ID); !errors.Is(err, ErrRewindBoundary) || !strings.Contains(err.Error(), "repite") {
 		t.Fatalf("legacy repetido err = %v", err)
 	}
 	if stageCalls != 0 {
@@ -455,6 +461,7 @@ func TestUndoIsIdempotentAndDoesNotDeleteNewerTurnsOnRetry(t *testing.T) {
 	_ = store.SetGlobalAssistantOpencodeMessageID(ctx, user.ID, "msg_u1")
 	_, _ = store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "assistant", Content: "respuesta"})
 	commitCalls, clearCalls := 0, 0
+	committed := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
 			_, _ = w.Write([]byte(`{"data":{}}`))
@@ -467,11 +474,16 @@ func TestUndoIsIdempotentAndDoesNotDeleteNewerTurnsOnRetry(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message/msg_u1":
 			_, _ = w.Write([]byte(`{"data":{"id":"msg_u1","type":"user","text":"prompt"}}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message":
+			if committed {
+				_, _ = w.Write([]byte(`{"data":[]}`))
+				return
+			}
 			_, _ = w.Write([]byte(`{"data":[{"id":"msg_u1","type":"user","text":"prompt"}]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/revert/stage":
 			_, _ = w.Write([]byte(`{"data":{"messageID":"msg_u1","files":[]}}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/revert/commit":
 			commitCalls++
+			committed = true
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodDelete && r.URL.Path == "/api/session/ses_1/revert":
 			clearCalls++

@@ -242,6 +242,25 @@ func attachmentIDs(items []planner.Attachment) []string {
 	return ids
 }
 
+func validatePromptFiles(files []opencode.PromptFile) error {
+	if len(files) > 6 {
+		return errors.New("hasta 6 imágenes por mensaje")
+	}
+	for _, f := range files {
+		if !strings.HasPrefix(strings.TrimSpace(f.URI), "data:") {
+			return errors.New("adjunto inválido: URI no permitida")
+		}
+		mime, data, err := decodeImageDataURL(strings.TrimSpace(f.URI))
+		if err != nil {
+			return err
+		}
+		if err := planner.ValidateImageAttachment(f.Name, mime, data); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func decodeImageDataURL(uri string) (string, []byte, error) {
 	if !strings.HasPrefix(uri, "data:") {
 		return "", nil, errors.New("la imagen debe ser un data URL")
@@ -752,6 +771,10 @@ func (s *Server) assistantSend(w http.ResponseWriter, r *http.Request) {
 		Files []opencode.PromptFile `json:"files"`
 	}
 	if !decode(w, r, &in) {
+		return
+	}
+	if err := validatePromptFiles(in.Files); err != nil {
+		writeError(w, http.StatusBadRequest, "adjunto inválido", err.Error())
 		return
 	}
 	user, reply, err := s.assistant.ReplyWithFiles(r.Context(), r.PathValue("projectID"), in.Text, in.Files)
@@ -2309,6 +2332,10 @@ func (s *Server) globalAssistantSend(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "mensaje vacío", "")
 		return
 	}
+	if err := validatePromptFiles(in.Files); err != nil {
+		writeError(w, http.StatusBadRequest, "adjunto inválido", err.Error())
+		return
+	}
 	user, job, err := s.assistant.StartGlobalReply(r.Context(), in.Text, in.Files, in.Context)
 	if err != nil {
 		if errors.Is(err, assistant.ErrBusy) {
@@ -2433,6 +2460,10 @@ func (s *Server) runChatSend(w http.ResponseWriter, r *http.Request) {
 		Files []opencode.PromptFile `json:"files"`
 	}
 	if !decode(w, r, &in) {
+		return
+	}
+	if err := validatePromptFiles(in.Files); err != nil {
+		writeError(w, http.StatusBadRequest, "adjunto inválido", err.Error())
 		return
 	}
 	user, reply, err := s.assistant.DiscussRunWithFiles(r.Context(), r.PathValue("id"), in.Text, in.Files)

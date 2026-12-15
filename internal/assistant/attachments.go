@@ -19,22 +19,33 @@ type parsedPromptAttachment struct {
 }
 
 func parsePromptAttachments(files []opencode.PromptFile) ([]parsedPromptAttachment, error) {
+	return parsePromptAttachmentsWith(files, false)
+}
+
+func parsePromptAttachmentsWith(files []opencode.PromptFile, allowFileURI bool) ([]parsedPromptAttachment, error) {
 	if len(files) > 6 {
 		return nil, errors.New("hasta 6 imágenes por mensaje")
 	}
 	out := make([]parsedPromptAttachment, 0, len(files))
 	for _, f := range files {
-		if !strings.HasPrefix(f.URI, "data:") {
+		uri := strings.TrimSpace(f.URI)
+		if strings.HasPrefix(uri, "data:") {
+			mime, data, err := decodeDataURL(uri)
+			if err != nil {
+				return nil, err
+			}
+			if err := planner.ValidateImageAttachment(f.Name, mime, data); err != nil {
+				return nil, err
+			}
+			out = append(out, parsedPromptAttachment{Name: f.Name, MIME: mime, Data: data})
 			continue
 		}
-		mime, data, err := decodeDataURL(f.URI)
-		if err != nil {
-			return nil, err
+		// Internal Telegram voice/photo downloads use file:// temp paths and
+		// must not be persisted; API-originated requests only accept data URLs.
+		if allowFileURI && strings.HasPrefix(uri, "file://") {
+			continue
 		}
-		if err := planner.ValidateImageAttachment(f.Name, mime, data); err != nil {
-			return nil, err
-		}
-		out = append(out, parsedPromptAttachment{Name: f.Name, MIME: mime, Data: data})
+		return nil, errors.New("adjunto inválido: URI no permitida")
 	}
 	return out, nil
 }
@@ -44,12 +55,25 @@ func (s *Service) validatePromptAttachments(files []opencode.PromptFile) error {
 	return err
 }
 
+func (s *Service) validatePromptAttachmentsAllowFileURIs(files []opencode.PromptFile) error {
+	_, err := parsePromptAttachmentsWith(files, true)
+	return err
+}
+
 // savePromptAttachments stores the images a client attached to a user
 // message. Prompt file URIs from secrets (file://) are not persisted. All
 // attachments are validated before the message is inserted and before writing
 // any file; if saving/linking fails, already written files are cleaned up.
 func (s *Service) savePromptAttachments(ctx context.Context, messageID string, files []opencode.PromptFile) ([]planner.Attachment, error) {
-	parsed, err := parsePromptAttachments(files)
+	return s.savePromptAttachmentsWith(ctx, messageID, files, false)
+}
+
+func (s *Service) savePromptAttachmentsAllowFileURIs(ctx context.Context, messageID string, files []opencode.PromptFile) ([]planner.Attachment, error) {
+	return s.savePromptAttachmentsWith(ctx, messageID, files, true)
+}
+
+func (s *Service) savePromptAttachmentsWith(ctx context.Context, messageID string, files []opencode.PromptFile, allowFileURI bool) ([]planner.Attachment, error) {
+	parsed, err := parsePromptAttachmentsWith(files, allowFileURI)
 	if err != nil {
 		return []planner.Attachment{}, err
 	}

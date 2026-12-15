@@ -422,7 +422,12 @@ func TestResendFailedBeforePromptLeavesReplacementUndoableAndResendable(t *testi
 	var mu sync.Mutex
 	failPrompt := true
 	prompts := 0
-	var messages []opencode.Message
+	messages := []opencode.Message{{
+		ID: "msg_old", Type: "user", Text: "prompt",
+		Time: struct {
+			Created float64 `json:"created"`
+		}{Created: float64(oldUser.CreatedAt.Add(time.Second).Unix())},
+	}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
 			_, _ = w.Write([]byte(`{"data":{}}`))
@@ -442,9 +447,6 @@ func TestResendFailedBeforePromptLeavesReplacementUndoableAndResendable(t *testi
 			mu.Lock()
 			msgs := append([]opencode.Message{}, messages...)
 			mu.Unlock()
-			if r.URL.Query().Get("type") == "user" && len(msgs) == 0 {
-				msgs = []opencode.Message{{ID: "msg_old", Type: "user", Text: "prompt"}}
-			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": msgs})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/form":
 			_, _ = w.Write([]byte(`{"data":[]}`))
@@ -840,9 +842,13 @@ func TestReceiptResendReconcilesAppliedPromptWithoutReposting(t *testing.T) {
 	oldUser, _ := store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "user", Content: "hola"})
 	_ = store.SetGlobalAssistantOpencodeMessageID(ctx, oldUser.ID, "msg_old")
 	_, _ = store.AddGlobalAssistantMessage(ctx, planner.AssistantMessage{Role: "assistant", Content: "vieja"})
-	if _, _, err := store.ReplaceGlobalAssistantFrom(ctx, oldUser.ID, &planner.AssistantMessage{ID: "repl_nolink", Role: "user", Content: "hola"}, nil); err != nil {
+	repl, _, err := store.ReplaceGlobalAssistantFrom(ctx, oldUser.ID, &planner.AssistantMessage{ID: "repl_nolink", Role: "user", Content: "hola"}, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
+	appliedTime := struct {
+		Created float64 `json:"created"`
+	}{Created: float64(repl.CreatedAt.Add(time.Second).Unix())}
 	var mu sync.Mutex
 	prompts := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -856,12 +862,12 @@ func TestReceiptResendReconcilesAppliedPromptWithoutReposting(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message":
 			if r.URL.Query().Get("type") == "user" {
 				_ = json.NewEncoder(w).Encode(map[string]any{"data": []opencode.Message{
-					{ID: "msg_applied", Type: "user", Text: "prompt\nMensaje de la persona:\nhola"},
+					{ID: "msg_applied", Type: "user", Text: "prompt\nMensaje de la persona:\nhola", Time: appliedTime},
 				}})
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": []opencode.Message{
-				{ID: "msg_applied", Type: "user", Text: "prompt\nMensaje de la persona:\nhola"},
+				{ID: "msg_applied", Type: "user", Text: "prompt\nMensaje de la persona:\nhola", Time: appliedTime},
 				{ID: "msg_applied_a", Type: "assistant", Finish: "stop", Content: []opencode.Part{{Type: "text", Text: "respuesta aplicada"}}},
 			}})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/prompt":
@@ -921,6 +927,7 @@ func TestLocalOnlyUndoReconcilesAppliedPromptBeforeShortcut(t *testing.T) {
 	var mu sync.Mutex
 	staged := ""
 	commits := 0
+	committed := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/active":
@@ -928,8 +935,17 @@ func TestLocalOnlyUndoReconcilesAppliedPromptBeforeShortcut(t *testing.T) {
 		case serveIdleProbe(w, r):
 			return
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message":
+			mu.Lock()
+			done := committed
+			mu.Unlock()
+			if done {
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": []opencode.Message{}})
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": []opencode.Message{
-				{ID: "msg_applied", Type: "user", Text: "prompt\nMensaje de la persona:\nhola"},
+				{ID: "msg_applied", Type: "user", Text: "prompt\nMensaje de la persona:\nhola", Time: struct {
+					Created float64 `json:"created"`
+				}{Created: float64(user.CreatedAt.Add(time.Second).Unix())}},
 			}})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message/msg_applied":
 			_, _ = w.Write([]byte(`{"data":{"id":"msg_applied","type":"user","text":"prompt\nMensaje de la persona:\nhola"}}`))
@@ -945,6 +961,7 @@ func TestLocalOnlyUndoReconcilesAppliedPromptBeforeShortcut(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/revert/commit":
 			mu.Lock()
 			commits++
+			committed = true
 			mu.Unlock()
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodDelete && r.URL.Path == "/api/session/ses_1/revert":

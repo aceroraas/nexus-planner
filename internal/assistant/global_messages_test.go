@@ -59,6 +59,13 @@ func TestUndoGlobalMessagesUsesOpencodeRevert(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message/msg_u2":
 			_, _ = w.Write([]byte(`{"data":{"id":"msg_u2","type":"user","text":"prompt\nMensaje de la persona:\nhola 2"}}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message":
+			mu.Lock()
+			done := committed
+			mu.Unlock()
+			if done {
+				_, _ = w.Write([]byte(`{"data":[]}`))
+				return
+			}
 			_, _ = w.Write([]byte(`{"data":[{"id":"msg_u2","type":"user","text":"prompt\nMensaje de la persona:\nhola 2"}]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/revert/stage":
 			var body struct {
@@ -111,6 +118,7 @@ func TestUndoGlobalLegacyMessageMatchesPromptSuffix(t *testing.T) {
 		t.Fatal(err)
 	}
 	stageID := ""
+	committed := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/api/session/active" {
 			_, _ = w.Write([]byte(`{"data":{}}`))
@@ -121,8 +129,15 @@ func TestUndoGlobalLegacyMessageMatchesPromptSuffix(t *testing.T) {
 		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message":
+			if committed {
+				_, _ = w.Write([]byte(`{"data":[]}`))
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": []opencode.Message{
-				{ID: "msg_old", Type: "user", Text: "bloque enorme\nMensaje de la persona:\npregunta vieja"},
+				{ID: "msg_old", Type: "user", Text: "bloque enorme\nMensaje de la persona:\npregunta vieja",
+					Time: struct {
+						Created float64 `json:"created"`
+					}{Created: float64(user.CreatedAt.Add(time.Second).Unix())}},
 			}})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/revert/stage":
 			var body struct {
@@ -132,6 +147,7 @@ func TestUndoGlobalLegacyMessageMatchesPromptSuffix(t *testing.T) {
 			stageID = body.MessageID
 			_, _ = w.Write([]byte(`{"data":{"messageID":"msg_old","files":[]}}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/revert/commit":
+			committed = true
 			w.WriteHeader(http.StatusNoContent)
 		default:
 			http.NotFound(w, r)
