@@ -79,6 +79,7 @@ func (a *App) commandItems() []command.Item {
 	add("skills", "Abrir Skills", "Catálogo global y de proyectos", "skills find-skills opencode", false)
 	add("mcp", "Abrir MCP", "Servidores y config global de opencode", "mcp servidores opencode", false)
 	add("telegram", "Abrir Telegram", "Bots globales y alertas por proyecto", "telegram bot alertas", false)
+	add("jev", "Abrir Decisiones con Jev", "Jev Ready: OpenRouter, detección y prueba de conexión", "jev ready decisiones openrouter", false)
 	add("logs", "Abrir logs", "Diagnóstico de nexusd y opencode", "logs diagnóstico errores journal", false)
 	add("ajustes", "Abrir ajustes", "Conexión, daemon, keyring, bandeja y notificaciones", "configuración settings", false)
 	add("inicio", "Ir a Inicio", "Proyectos y estado de opencode", "home proyectos", false)
@@ -160,6 +161,8 @@ func (a *App) runCommand(id string) {
 		a.openMCP()
 	case id == "telegram":
 		a.openTelegram()
+	case id == "jev":
+		a.openJev()
 	case id == "logs":
 		a.openLogs()
 	case id == "ajustes":

@@ -74,6 +74,10 @@ Cliente desktop (Mygo) ── HTTP local ──> daemon ──> opencode
 
 ## En progreso
 
+- [ ] **Decisiones con Jev (Jev Ready)** — capacidad opcional de decisiones
+  tipadas con Jev vía OpenRouter: umbral 0.90, sombra por proyecto. Entrega 1
+  (detección y configuración) en PR; Entregas 2–5 pendientes. Ver
+  [`docs/features/decisiones-con-jev/plan.md`](docs/features/decisiones-con-jev/plan.md).
 - [ ] Cliente desktop nativo con Mygo. Estado actual: P0 completo en
   código — Inicio, Proyecto, Plan y Run con navegación y acciones de
   control, Nuevo proyecto con folder picker nativo, análisis de carpeta y

@@ -22,6 +22,7 @@ import (
 
 	"nexus/internal/analyzer"
 	"nexus/internal/assistant"
+	"nexus/internal/jev"
 	"nexus/internal/mcpconfig"
 	"nexus/internal/opencode"
 	"nexus/internal/planner"
@@ -41,6 +42,7 @@ type Server struct {
 	store     *planner.Store
 	runner    *runner.Runner
 	assistant *assistant.Service
+	jev       *jev.Service
 	vault     *vault.Vault
 	oc        *opencode.Manager
 	mcp       *mcpconfig.Store
@@ -61,6 +63,7 @@ type Deps struct {
 	MCP       *mcpconfig.Store
 	Runner    *runner.Runner
 	Assistant *assistant.Service
+	Jev       *jev.Service
 	Vault     *vault.Vault
 	OC        *opencode.Manager
 	WebDir    string
@@ -75,7 +78,7 @@ func New(d Deps) *Server {
 	if d.Logger == nil {
 		d.Logger = slog.Default()
 	}
-	s := &Server{store: d.Store, runner: d.Runner, assistant: d.Assistant, vault: d.Vault, oc: d.OC, mcp: d.MCP, presence: d.Presence, resolver: d.Resolver, webDir: d.WebDir, authUser: d.AuthUser, authPass: d.AuthPass, logger: d.Logger, quit: d.Quit}
+	s := &Server{store: d.Store, runner: d.Runner, assistant: d.Assistant, jev: d.Jev, vault: d.Vault, oc: d.OC, mcp: d.MCP, presence: d.Presence, resolver: d.Resolver, webDir: d.WebDir, authUser: d.AuthUser, authPass: d.AuthPass, logger: d.Logger, quit: d.Quit}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/version", s.version)
@@ -115,6 +118,10 @@ func New(d Deps) *Server {
 	mux.HandleFunc("POST /api/telegram/channels", s.createTelegramChannel)
 	mux.HandleFunc("PATCH /api/telegram/channels/{id}", s.updateTelegramChannel)
 	mux.HandleFunc("DELETE /api/telegram/channels/{id}", s.deleteTelegramChannel)
+	mux.HandleFunc("GET /api/jev/status", s.jevStatus)
+	mux.HandleFunc("POST /api/jev/activate", s.jevActivate)
+	mux.HandleFunc("POST /api/jev/test", s.jevTest)
+	mux.HandleFunc("DELETE /api/jev/config", s.jevRemove)
 	mux.HandleFunc("GET /api/projects/{id}/channels", s.listChannels)
 	mux.HandleFunc("POST /api/projects/{id}/channels", s.createChannel)
 	mux.HandleFunc("PATCH /api/channels/{id}", s.updateChannel)
@@ -1219,6 +1226,86 @@ func (s *Server) updateTelegramChannel(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) deleteTelegramChannel(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.DeleteTelegramChannel(r.Context(), r.PathValue("id")); err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---- Decisiones con Jev (global config + capability detection) ----
+
+func (s *Server) jevService(w http.ResponseWriter) (*jev.Service, bool) {
+	if s.jev == nil {
+		writeError(w, http.StatusServiceUnavailable, "Jev no disponible", "")
+		return nil, false
+	}
+	return s.jev, true
+}
+
+func (s *Server) jevStatus(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.jevService(w)
+	if !ok {
+		return
+	}
+	view, err := svc.Status(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) jevActivate(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.jevService(w)
+	if !ok {
+		return
+	}
+	var in struct {
+		Provider string `json:"provider"`
+		APIKey   string `json:"api_key"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	view, err := svc.Activate(r.Context(), in.Provider, in.APIKey)
+	if err != nil {
+		var pe *jev.ProviderError
+		switch {
+		case errors.As(err, &pe):
+			writeError(w, http.StatusUnprocessableEntity, pe.Message(), "")
+		case errors.Is(err, jev.ErrProviderMissing), errors.Is(err, jev.ErrUnsupportedProv), errors.Is(err, jev.ErrAPIKeyRequired):
+			writeError(w, http.StatusBadRequest, err.Error(), "")
+		default:
+			s.fail(w, err)
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) jevTest(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.jevService(w)
+	if !ok {
+		return
+	}
+	view, err := svc.Test(r.Context())
+	if err != nil {
+		if errors.Is(err, jev.ErrNotConfigured) {
+			writeError(w, http.StatusConflict, "Jev no configurado", "")
+			return
+		}
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) jevRemove(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.jevService(w)
+	if !ok {
+		return
+	}
+	if err := svc.Remove(r.Context()); err != nil {
 		s.fail(w, err)
 		return
 	}

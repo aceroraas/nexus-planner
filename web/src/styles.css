@@ -637,6 +637,17 @@ code { font-family: var(--mono); font-size: 0.86em; }
 .channel-row small { display: block; color: var(--faint); font-family: var(--mono); font-size: 10px; }
 .channel-row > div { flex: 1; min-width: 0; }
 .channel-form { border-top: 1px solid var(--line-soft); padding-top: 14px; }
+.jev-status-row.is-ok { border-color: rgba(104, 211, 145, 0.28); }
+.jev-status-row.is-bad { border-color: rgba(255, 110, 110, 0.28); }
+.jev-status-row .channel-actions { flex-wrap: wrap; justify-content: flex-end; }
+.jev-status-row .channel-title { margin-bottom: 4px; }
+.mini-badge.jev-active { color: var(--ok); border-color: rgba(104, 211, 145, 0.3); }
+.mini-badge.jev-inactive { color: var(--danger); border-color: rgba(255, 110, 110, 0.3); }
+.jev-notice { margin-bottom: 10px; padding: 9px 12px; border: 1px solid rgba(104, 211, 145, 0.28); background: rgba(104, 211, 145, 0.07); color: #b7efd0; border-radius: 9px; font-size: 12px; }
+.jev-empty { border-style: solid; border-color: var(--line-soft); background: var(--bg-soft); }
+.jev-info h2 { font-size: 15px; margin-bottom: 8px; }
+.jev-facts { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; color: var(--muted); font-size: 12px; }
+.jev-facts code { font-family: var(--mono); font-size: 11px; }
 .secret-name-input { display: flex; align-items: stretch; background: var(--bg-soft); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; transition: border-color 0.15s, box-shadow 0.15s; }
 .secret-name-input:focus-within { border-color: rgba(198, 243, 107, 0.45); box-shadow: 0 0 0 3px rgba(198, 243, 107, 0.08); }
 .secret-name-input .secret-prefix { display: flex; align-items: center; padding-left: 10px; color: var(--faint); font-family: var(--mono); font-size: 12px; user-select: none; white-space: nowrap; }

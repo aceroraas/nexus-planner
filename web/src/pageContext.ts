@@ -5,6 +5,7 @@ const FIXED_TITLES: Record<string, string> = {
   '/': 'Inicio',
   '/assistant': 'Asistente',
   '/channels': 'Telegram',
+  '/jev': 'Decisiones con Jev',
   '/secrets': 'Secretos',
   '/mcp': 'MCP',
   '/floating': 'Asistente flotante',

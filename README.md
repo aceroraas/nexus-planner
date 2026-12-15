@@ -286,6 +286,33 @@ mensaje de Telegram se edita y muestra la decisión, sin botones.
 Los tokens se guardan en la SQLite local. Es un daemon de confianza; no expongas
 la base ni el puerto a Internet sin auth.
 
+## Decisiones con Jev
+
+Capacidad opcional para decisiones tipadas con **Jev** (TypeSafe) a través de
+**OpenRouter**. No es una dependencia: sin API key no se llama a ningún
+proveedor y Nexus funciona exactamente igual que hoy.
+
+En **Decisiones con Jev** (barra lateral):
+
+- Al activar se pide una **API key de OpenRouter**, único proveedor por ahora.
+- Nexus prueba la conexión con una llamada mínima de juicio al modelo fijo
+  `typesafe/jev-1.14` (`POST https://openrouter.ai/api/v1/decisions`). Si
+  responde bien, cifra la key con AES-256-GCM en la base local y guarda todo
+  como Jev activado; si falla, no guarda nada.
+- La API nunca devuelve el valor de la key: solo `key_set`. Se muestra
+  enmascarada.
+- Estados visibles: `Jev no configurado`, `La key fue rechazada`, sin acceso a
+  la cuenta, sin saldo, sin red/timeout y respuesta inválida. Si hay conexión,
+  muestra la latencia de la última prueba.
+- **Probar conexión** vuelve a probar la key guardada una sola vez (timeout de
+  2 s, sin reintentos). **Quitar key** borra la configuración y vuelve al
+  comportamiento sin Jev.
+- La detección se cachea: se prueba al guardar la key y al arrancar el daemon;
+  no en cada run.
+- Umbral de decisión: **0.90**. Esta entrega cubre detección y configuración;
+  el modo sombra por proyecto y la actuación sobre runs llegan en las entregas
+  siguientes.
+
 ## Seguridad
 
 - Basic Auth protege todo el daemon cuando `NEXUS_AUTH_PASSWORD` está definido,

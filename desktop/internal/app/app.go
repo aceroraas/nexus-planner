@@ -47,6 +47,7 @@ const (
 	screenProjectTelegram // alertas del proyecto + canales legacy
 	screenAutomations     // automatizaciones de opencode + disparadores
 	screenPermissions     // permisos guardados de un proyecto
+	screenJev             // Decisiones con Jev (configuración global + detección)
 )
 
 type state struct {
@@ -147,6 +148,12 @@ type state struct {
 	triggersLoading      bool
 	confirmTriggerID     string
 	confirmTriggerName   string
+
+	// Decisiones con Jev (global): estado cacheado y formulario de key.
+	jevLoading       bool
+	jev              nexusapi.JevState
+	jevDraft         *jevDraft
+	jevConfirmRemove bool
 
 	// P1 entrega 3: permisos guardados del proyecto y pedidos pendientes
 	// del run en pantalla.
@@ -634,6 +641,10 @@ func (a *App) refresh() {
 		if st.telegramDraft == nil {
 			a.loadTelegram()
 		}
+	case screenJev:
+		if st.jevDraft == nil {
+			a.loadJev()
+		}
 	case screenProjectTelegram:
 		// Con cambios de alertas sin guardar no se recarga el formulario;
 		// los canales legacy sí se pueden refrescar igual.
@@ -907,6 +918,8 @@ func (a *App) content(st state) {
 		a.mcpView(st)
 	case screenTelegram:
 		a.telegramView(st)
+	case screenJev:
+		a.jevView(st)
 	case screenProjectTelegram:
 		a.projectTelegramView(st)
 	case screenAutomations:

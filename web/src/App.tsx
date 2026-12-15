@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import { NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
-import { ChatCircleDots, FolderPlus, Hexagon, Key, Plugs, Plus, Sparkle, Stack, X } from '@phosphor-icons/react'
+import { Brain, ChatCircleDots, FolderPlus, Hexagon, Key, Plugs, Plus, Sparkle, Stack, X } from '@phosphor-icons/react'
 import { api } from './api'
 import { friendlyError, isAbortError } from './errors'
 import { newClientId } from './client'
@@ -16,6 +16,7 @@ const ProjectPage = lazy(() => import('./pages/ProjectPage').then((m) => ({ defa
 const PlanPage = lazy(() => import('./pages/PlanPage').then((m) => ({ default: m.PlanPage })))
 const RunPage = lazy(() => import('./pages/RunPage').then((m) => ({ default: m.RunPage })))
 const ChannelsPage = lazy(() => import('./pages/ChannelsPage').then((m) => ({ default: m.ChannelsPage })))
+const JevPage = lazy(() => import('./pages/JevPage').then((m) => ({ default: m.JevPage })))
 const SecretsPage = lazy(() => import('./pages/SecretsPage').then((m) => ({ default: m.SecretsPage })))
 const MCPPage = lazy(() => import('./pages/MCPPage').then((m) => ({ default: m.MCPPage })))
 const AssistantPage = lazy(() => import('./pages/AssistantPage').then((m) => ({ default: m.AssistantPage })))
@@ -230,6 +231,9 @@ export function App() {
         <NavLink to="/channels" className={({ isActive }) => `side-link ${isActive ? 'active' : ''}`}>
           <ChatCircleDots size={16} /> Telegram
         </NavLink>
+        <NavLink to="/jev" className={({ isActive }) => `side-link ${isActive ? 'active' : ''}`}>
+          <Brain size={16} /> Decisiones con Jev
+        </NavLink>
         <NavLink to="/secrets" className={({ isActive }) => `side-link ${isActive ? 'active' : ''}`}>
           <Key size={16} /> Secretos
         </NavLink>
@@ -320,6 +324,7 @@ export function App() {
           <Route path="/assistant" element={<AssistantPage projects={projects} onNewProject={() => setShowNew(true)} />} />
           <Route path="/skills" element={<SkillsPage projects={projects} />} />
           <Route path="/channels" element={<ChannelsPage />} />
+          <Route path="/jev" element={<JevPage />} />
           <Route path="/secrets" element={<SecretsPage />} />
           <Route path="/mcp" element={<MCPPage />} />
         </Routes>
