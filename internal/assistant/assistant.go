@@ -1925,6 +1925,10 @@ func (s *Service) saveAssistantPermissionAudit(ctx context.Context, projectID st
 		record.ID = uuidString()
 	}
 	if !telemetryOn {
+		record.Question, record.Options = "", nil
+		record.Action, record.Resources = "", nil
+		record.Probabilities, record.SkippedReason, record.FallbackReason = nil, "", ""
+		record.Model, record.ModelUsed = "", ""
 		record.InputTokens, record.OutputTokens = 0, 0
 		record.CacheReadTokens, record.CacheWriteTokens = 0, 0
 		record.CostUSD = 0
@@ -1967,6 +1971,9 @@ func (s *Service) handleAssistantPermission(ctx context.Context, projectID, root
 	if s.client == nil || s.jev == nil || !s.jev.Configured(ctx) {
 		return false
 	}
+	if mode != planner.JevModeShadow && mode != planner.JevModeOn {
+		return false
+	}
 	now := time.Now().UTC()
 	telemetryOn := s.store.TelemetryEnabled(ctx)
 	eventID := ""
@@ -1977,6 +1984,7 @@ func (s *Service) handleAssistantPermission(ctx context.Context, projectID, root
 	}
 	classification := permissions.Classify(item, root)
 	record := planner.JevPermissionDecision{
+		ID:        uuidString(),
 		RequestID: item.ID, SessionID: item.SessionID, Mode: mode,
 		Question: jev.PermissionQuestion, Options: jev.PermissionCriteria(),
 		Action: item.Action, Resources: append([]string(nil), item.Resources...),
@@ -1994,6 +2002,13 @@ func (s *Service) handleAssistantPermission(ctx context.Context, projectID, root
 	}
 	if mode == planner.JevModeOn && !classification.Allowlisted {
 		record.SkippedReason = "fuera de allowlist segura: siempre requiere humano"
+		s.saveAssistantPermissionAudit(ctx, projectID, record)
+		return false
+	}
+	// Shadow with telemetry off must not call Jev; keep only the minimal
+	// deterministic security audit.
+	if mode == planner.JevModeShadow && !telemetryOn {
+		record.SkippedReason = "telemetría apagada: sombra no consulta Jev"
 		s.saveAssistantPermissionAudit(ctx, projectID, record)
 		return false
 	}
@@ -2043,18 +2058,21 @@ func (s *Service) handleAssistantPermission(ctx context.Context, projectID, root
 		s.saveAssistantPermissionAudit(ctx, projectID, record)
 		return false
 	}
+	// Audit before answering: a crash right after the reply must not leave an
+	// auto-approval without a persisted record.
+	record.AutoApproved = true
+	s.saveAssistantPermissionAudit(ctx, projectID, record)
 	replyCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	err = s.client.ReplyPermission(replyCtx, item.SessionID, item.ID, "once", "")
 	cancel()
 	if err != nil {
+		record.AutoApproved = false
 		record.SkippedReason = "no se pudo responder a opencode: " + err.Error()
 		record.Fallback = true
 		record.FallbackReason = err.Error()
 		s.saveAssistantPermissionAudit(ctx, projectID, record)
 		return false
 	}
-	record.AutoApproved = true
-	s.saveAssistantPermissionAudit(ctx, projectID, record)
 	if telemetryOn && eventID != "" {
 		wait := int(time.Since(now).Milliseconds())
 		if wait < 0 {

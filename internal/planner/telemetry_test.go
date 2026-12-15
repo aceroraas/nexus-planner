@@ -2,7 +2,9 @@ package planner
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -361,6 +363,245 @@ func TestHumanPermissionOutcomeRulesLowApproveHighApprove(t *testing.T) {
 		}
 		if row.DecisionID == "perm-high-approve" && (row.Outcome != JevOutcomeIncorrect || row.HumanDecision != "always") {
 			t.Fatalf("high aprobado = %+v", row)
+		}
+	}
+}
+
+func TestPermissionWithoutVerdictDoesNotPolluteBucketsOrFPFN(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	_, _ = store.SetTelemetryPreference(ctx, true)
+	project, _ := store.CreateProject(ctx, Project{Name: "Demo", Path: t.TempDir(), JevMode: JevModeOn})
+	plan, _ := store.CreatePlan(ctx, Plan{ProjectID: project.ID, Name: "Plan", Enabled: true, Steps: []Step{{Title: "Uno"}}})
+	run, _ := store.CreateRun(ctx, plan.ID, "", "manual")
+	step := run.Steps[0]
+	step.Status = StepCompleted
+	step.JevPermissions = []JevPermissionDecision{
+		{ID: "perm-manual", RequestID: "req-manual", Mode: JevModeOn, Risk: "dubious", Probability: 0, Allowlisted: false},
+		{ID: "perm-destructive", RequestID: "req-destructive", Mode: JevModeOn, Risk: "high", Probability: 0, Destructive: true, Allowlisted: false},
+		{ID: "perm-fallback", RequestID: "req-fallback", Mode: JevModeOn, Probability: 0, Fallback: true, FallbackReason: "api_key=secreto-123"},
+		{ID: "perm-low-manual", RequestID: "req-low-manual", Mode: JevModeOn, Risk: "low", Probability: 0, Allowlisted: false},
+	}
+	if err := store.UpdateRunStep(ctx, step); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range step.JevPermissions {
+		if err := store.SaveSecurityPermissionAudit(ctx, p, run.ID, step.ID, project.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.ResolvePermissionDecision(ctx, project.ID, run.ID, "", p.RequestID, "once", true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = store.FinishRun(ctx, run.ID, RunCompleted, "")
+	_ = store.ApplyRunOutcomes(ctx, run.ID, RunCompleted)
+	got, _ := store.GetRun(ctx, run.ID)
+	if err := store.RecordRunLearning(ctx, project.ID, plan.ID, got); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := store.GetCalibrationData(ctx, project.ID)
+	for _, a := range data.Aggregates {
+		if a.DecisionType == "permission" && (a.Total != 0 || a.Labeled != 0 || a.FalsePositives != 0 || a.FalseNegatives != 0 || a.Hits != 0) {
+			t.Fatalf("permisos sin veredicto contaminaron calibración: %+v", a)
+		}
+	}
+	for _, f := range data.Fallbacks {
+		if strings.Contains(f.Reason, "secreto-123") {
+			t.Fatalf("fallback_reason sin sanitizar en agregados: %+v", f)
+		}
+	}
+}
+
+func TestClearLearningErasesEmbeddedRunsAndDoesNotResurrect(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	_, _ = store.SetTelemetryPreference(ctx, true)
+	project, _ := store.CreateProject(ctx, Project{Name: "Demo", Path: t.TempDir(), JevMode: JevModeOn})
+	plan, _ := store.CreatePlan(ctx, Plan{ProjectID: project.ID, Name: "Plan", Enabled: true, Steps: []Step{{Title: "Uno"}}})
+	run, _ := store.CreateRun(ctx, plan.ID, "", "manual")
+	step := run.Steps[0]
+	step.Status = StepCompleted
+	step.JevDecisions = []JevDecision{{ID: "dec-old", Mode: JevModeOn, Choice: "continue", Probability: 0.95, Threshold: 0.9, ThresholdMet: true, Applied: true}}
+	step.JevRouting = &JevRouting{ID: "route-old", Mode: JevModeOn, Choice: "economic", Probability: 0.95, Threshold: 0.9, ThresholdMet: true, Applied: false}
+	step.JevPermissions = []JevPermissionDecision{{ID: "perm-old", RequestID: "req-old", Mode: JevModeOn, Risk: "low", Probability: 0.95, Threshold: 0.9, ThresholdMet: true, Allowlisted: true, AutoApproved: true}}
+	if err := store.UpdateRunStep(ctx, step); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveRunAnalysis(ctx, run.ID, &JevAnalysis{ID: "analysis-old", Mode: JevModeOn, PlanAdjustment: "keep", PlanAdjustProbability: 0.95, Threshold: 0.9, ThresholdMet: true}); err != nil {
+		t.Fatal(err)
+	}
+	_ = store.SaveSecurityPermissionAudit(ctx, step.JevPermissions[0], run.ID, step.ID, project.ID)
+	_ = store.FinishRun(ctx, run.ID, RunCompleted, "")
+	_ = store.ApplyRunOutcomes(ctx, run.ID, RunCompleted)
+	got, _ := store.GetRun(ctx, run.ID)
+	if err := store.RecordRunLearning(ctx, project.ID, plan.ID, got); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := store.GetCalibrationData(ctx, project.ID)
+	if len(data.Aggregates) == 0 {
+		t.Fatal("se esperaba aprendizaje antes de vaciar")
+	}
+	if err := store.ClearLearning(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = store.GetRun(ctx, run.ID)
+	if len(got.Steps[0].JevDecisions) != 0 || got.Steps[0].JevDecision != nil ||
+		got.Steps[0].JevRouting != nil || len(got.Steps[0].JevPermissions) != 0 || got.JevAnalysis != nil {
+		t.Fatalf("run conserva decisiones embebidas tras vaciar: %+v step=%+v", got, got.Steps[0])
+	}
+	if _, err := store.LabelJevDecision(ctx, "dec-old", JevOutcomeCorrect, JevOutcomeSourcePostHoc, "", false); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("etiquetar decisión vaciada debe dar ErrNotFound, dio %v", err)
+	}
+	if err := store.RecordRunLearning(ctx, project.ID, plan.ID, got); err != nil {
+		t.Fatal(err)
+	}
+	data, _ = store.GetCalibrationData(ctx, project.ID)
+	if len(data.Aggregates) != 0 || len(data.Fallbacks) != 0 || data.Baseline != nil {
+		t.Fatalf("aprendizaje resucitó tras vaciar: %+v", data)
+	}
+}
+
+func TestCalibrationWindowResetsAndFiltersOldRows(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	state1, _ := store.SetTelemetryPreference(ctx, true)
+	if state1.WindowStart == nil {
+		t.Fatal("ventana sin start")
+	}
+	project, _ := store.CreateProject(ctx, Project{Name: "Demo", Path: t.TempDir(), JevMode: JevModeOn})
+	plan, _ := store.CreatePlan(ctx, Plan{ProjectID: project.ID, Name: "Plan", Enabled: true, Steps: []Step{{Title: "Uno"}}})
+	run, _ := store.CreateRun(ctx, plan.ID, "", "manual")
+	if err := store.UpsertLearningDecision(ctx, LearningDecision{DecisionID: "win1", Type: "step", ProjectID: project.ID, Probability: 0.95, Outcome: JevOutcomeCorrect, Applied: true}); err != nil {
+		t.Fatal(err)
+	}
+	_ = store.FinishRun(ctx, run.ID, RunCompleted, "")
+	got, _ := store.GetRun(ctx, run.ID)
+	if err := store.RecordRunBaseline(ctx, project.ID, got); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := store.GetCalibrationData(ctx, project.ID)
+	if len(data.Aggregates) == 0 || data.Baseline == nil {
+		t.Fatalf("ventana inicial vacía: %+v", data)
+	}
+	if _, err := store.SetTelemetryPreference(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	state2, err := store.SetTelemetryPreference(ctx, true)
+	if err != nil || state2.WindowStart == nil || !state2.WindowStart.After(*state1.WindowStart) {
+		t.Fatalf("ventana nueva no avanzó: %+v %v", state2, err)
+	}
+	data, _ = store.GetCalibrationData(ctx, project.ID)
+	if len(data.Aggregates) != 0 || len(data.Fallbacks) != 0 || data.Baseline != nil {
+		t.Fatalf("ventana nueva no reanudó desde cero: %+v", data)
+	}
+	if rows, _ := store.ListLearningDecisions(ctx, project.ID); len(rows) != 0 {
+		t.Fatalf("detalle de ventana vieja salió en export/listado: %+v", rows)
+	}
+	oldCreated := state2.WindowStart.Add(-time.Hour)
+	if err := store.UpsertLearningDecision(ctx, LearningDecision{DecisionID: "win-old-relabel", Type: "step", ProjectID: project.ID, Probability: 0.95, Outcome: JevOutcomeCorrect, Applied: true, CreatedAt: oldCreated}); err != nil {
+		t.Fatal(err)
+	}
+	data, _ = store.GetCalibrationData(ctx, project.ID)
+	if len(data.Aggregates) != 0 {
+		t.Fatalf("fila previa a la ventana entró en agregados: %+v", data)
+	}
+	if err := store.UpsertLearningDecision(ctx, LearningDecision{DecisionID: "win2", Type: "step", ProjectID: project.ID, Probability: 0.95, Outcome: JevOutcomeCorrect, Applied: true}); err != nil {
+		t.Fatal(err)
+	}
+	data, _ = store.GetCalibrationData(ctx, project.ID)
+	if len(data.Aggregates) == 0 {
+		t.Fatal("fila de la ventana nueva no se registró")
+	}
+}
+
+func TestBackfillRespectsTelemetrySwitchAndWindow(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	project, _ := store.CreateProject(ctx, Project{Name: "Demo", Path: t.TempDir(), JevMode: JevModeOn})
+	plan, _ := store.CreatePlan(ctx, Plan{ProjectID: project.ID, Name: "Plan", Enabled: true, Steps: []Step{{Title: "Uno"}}})
+	run, _ := store.CreateRun(ctx, plan.ID, "", "manual")
+	step := run.Steps[0]
+	step.Status = StepCompleted
+	step.JevDecisions = []JevDecision{{ID: "legacy-dec", Mode: JevModeOn, Choice: "continue", Probability: 0.95, Threshold: 0.9, ThresholdMet: true, Applied: true, CreatedAt: time.Now().UTC().Add(-2 * time.Hour)}}
+	if err := store.UpdateRunStep(ctx, step); err != nil {
+		t.Fatal(err)
+	}
+	_ = store.FinishRun(ctx, run.ID, RunCompleted, "")
+	if _, err := store.SetTelemetryPreference(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.backfillTelemetryLearning(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if store.Setting(ctx, "telemetry_backfill_v1", "") != "" {
+		t.Fatal("backfill no debe marcar hecho con telemetría apagada")
+	}
+	data, _ := store.GetCalibrationData(ctx, project.ID)
+	if len(data.Aggregates) != 0 || len(data.Fallbacks) != 0 {
+		t.Fatalf("backfill con telemetría apagada escribió datos: %+v", data)
+	}
+	if _, err := store.SetTelemetryPreference(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.backfillTelemetryLearning(ctx); err != nil {
+		t.Fatal(err)
+	}
+	data, _ = store.GetCalibrationData(ctx, project.ID)
+	if len(data.Aggregates) != 0 || data.Baseline != nil {
+		t.Fatalf("backfill de ventana previa contaminó calibración: %+v", data)
+	}
+}
+
+func TestSecurityPermissionAuditIsMinimal(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	nowTime := time.Now().UTC()
+	rec := JevPermissionDecision{
+		ID: "sec1", RequestID: "req1", SessionID: "ses1", Mode: JevModeOn,
+		Question: "pregunta", Options: map[string]string{"low": "opcion"}, Action: "bash",
+		Resources: []string{"rm -rf /secreto"}, Risk: "high", Probability: 0.93,
+		Probabilities: map[string]float64{"high": 0.93}, Threshold: 0.9, ThresholdMet: true,
+		Allowlisted: false, Destructive: true, AutoApproved: false, SkippedReason: "motivo",
+		Fallback: true, FallbackReason: "api_key=secreto", Model: "m", ModelUsed: "mu",
+		InputTokens: 10, OutputTokens: 2, CacheReadTokens: 1, CacheWriteTokens: 1, CostUSD: 0.01,
+		LatencyMS: 5, Outcome: JevOutcomeIncorrect, OutcomeNote: "nota", Damaging: true,
+		HumanDecision: "once", ResolvedAt: &nowTime, WaitMS: 10, CreatedAt: nowTime,
+	}
+	if err := store.SaveSecurityPermissionAudit(ctx, rec, "r1", "s1", "p1"); err != nil {
+		t.Fatal(err)
+	}
+	var raw string
+	if err := store.db.QueryRowContext(ctx, `SELECT record FROM security_permission_audits WHERE id='sec1'`).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"secreto", "rm -rf", "bash", "pregunta", "opcion", "model_used", "cost_usd", "outcome", "fallback_reason", "threshold"} {
+		if strings.Contains(raw, forbidden) {
+			t.Fatalf("auditoría de seguridad conserva %q: %s", forbidden, raw)
+		}
+	}
+	for _, want := range []string{`"risk":"high"`, `"probability":0.93`, `"destructive":true`, `"allowlisted":false`, `"auto_approved":false`, `"human_decision":"once"`} {
+		if !strings.Contains(raw, want) {
+			t.Fatalf("auditoría mínima perdió %s: %s", want, raw)
 		}
 	}
 }

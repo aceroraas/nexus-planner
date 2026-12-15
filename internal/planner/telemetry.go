@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -225,9 +226,11 @@ func (s *Store) telemetryStateLocked(ctx context.Context) (TelemetryState, error
 	lastActive := strings.TrimSpace(s.Setting(ctx, "telemetry_active", ""))
 	nowTime := now()
 	if effective && lastActive != "on" {
+		// A new collection window starts from zero for calibration. The
+		// learned detail survives; only the windowed aggregates/baseline reset
+		// and older rows are excluded by their created_at.
 		_ = s.SetSetting(ctx, "telemetry_window_start", stamp(nowTime))
-	} else if !effective && lastActive == "on" {
-		// Turning off keeps the learned layer and clears nothing.
+		s.resetCalibrationWindow(ctx)
 	}
 	active := "off"
 	if effective {
@@ -279,28 +282,52 @@ func (s *Store) TelemetryEnabled(ctx context.Context) bool {
 // effective off state starts a new clean window.
 func (s *Store) SetTelemetryPreference(ctx context.Context, enabled bool) (TelemetryState, error) {
 	s.telemetryMu.Lock()
-	beforeState, err := s.telemetryStateLocked(ctx)
-	if err != nil {
-		s.telemetryMu.Unlock()
-		return TelemetryState{}, err
-	}
+	defer s.telemetryMu.Unlock()
 	value := "off"
 	if enabled {
 		value = "on"
 	}
 	if err := s.SetSetting(ctx, "telemetry_enabled", value); err != nil {
-		s.telemetryMu.Unlock()
 		return TelemetryState{}, err
 	}
-	if enabled && !beforeState.Enabled {
-		if err := s.SetSetting(ctx, "telemetry_window_start", stamp(now())); err != nil {
-			s.telemetryMu.Unlock()
-			return TelemetryState{}, err
-		}
+	return s.telemetryStateLocked(ctx)
+}
+
+func (s *Store) resetCalibrationWindow(ctx context.Context) {
+	for _, table := range []string{
+		"jev_calibration_aggregates", "jev_calibration_fallbacks",
+		"jev_calibration_baseline", "jev_calibration_baseline_seen",
+	} {
+		_, _ = s.db.ExecContext(ctx, "DELETE FROM "+table)
 	}
-	s.telemetryMu.Unlock()
-	// TelemetryState is not re-entrant with telemetryMu, so call it after unlock.
-	return s.TelemetryState(ctx)
+}
+
+func (s *Store) telemetryWindowStart(ctx context.Context) *time.Time {
+	raw := strings.TrimSpace(s.Setting(ctx, "telemetry_window_start", ""))
+	if raw == "" {
+		return nil
+	}
+	t := parseStamp(raw)
+	if t.IsZero() {
+		return nil
+	}
+	return &t
+}
+
+func telemetryWindowStartTx(ctx context.Context, tx *sql.Tx) *time.Time {
+	var raw string
+	if err := tx.QueryRowContext(ctx, `SELECT value FROM app_settings WHERE key='telemetry_window_start'`).Scan(&raw); err != nil {
+		return nil
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	t := parseStamp(raw)
+	if t.IsZero() {
+		return nil
+	}
+	return &t
 }
 
 func (s *Store) SetTelemetryRetention(ctx context.Context, days int) error {
@@ -345,64 +372,15 @@ func (s *Store) ClearLearning(ctx context.Context) error {
 			return err
 		}
 	}
+	// Also erase the Jev records embedded in runs/steps so a later relabel or
+	// RecordRunLearning cannot resurrect the wiped learning layer.
 	if _, err := tx.ExecContext(ctx, `UPDATE runs SET jev_analysis=''`); err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE run_steps SET jev_decision='', jev_routing='', jev_permissions='[]'`); err != nil {
 		return err
 	}
-	// Clear legacy outcome labels embedded in runs (the runs themselves stay).
-	scopes, err := s.runScopes(ctx, "")
-	if err != nil {
-		return err
-	}
-	for _, sc := range scopes {
-		run, err := s.GetRun(ctx, sc.RunID)
-		if err != nil {
-			continue
-		}
-		for i := range run.Steps {
-			rs := &run.Steps[i]
-			changed := false
-			for j := range rs.JevDecisions {
-				d := &rs.JevDecisions[j]
-				if d.Outcome != "" || d.OutcomeSource != "" || d.LabeledAt != nil || d.OutcomeNote != "" || d.Damaging || d.FailureOutcome != "" || d.RetryOutcome != "" || d.HumanDecision != "" {
-					d.Outcome, d.OutcomeSource, d.OutcomeNote = "", "", ""
-					d.LabeledAt = nil
-					d.Damaging = false
-					d.FailureOutcome, d.FailureOutcomeSource, d.FailureLabeledAt, d.FailureDamaging = "", "", nil, false
-					d.RetryOutcome, d.HumanDecision = "", ""
-					changed = true
-				}
-			}
-			if r := rs.JevRouting; r != nil && (r.Outcome != "" || r.OutcomeSource != "" || r.LabeledAt != nil || r.OutcomeNote != "" || r.Damaging) {
-				r.Outcome, r.OutcomeSource, r.OutcomeNote, r.LabeledAt, r.Damaging = "", "", "", nil, false
-				changed = true
-			}
-			for k := range rs.JevPermissions {
-				p := &rs.JevPermissions[k]
-				if p.Outcome != "" || p.OutcomeSource != "" || p.LabeledAt != nil || p.OutcomeNote != "" || p.Damaging || p.HumanDecision != "" || p.WaitMS != 0 {
-					p.Outcome, p.OutcomeSource, p.OutcomeNote, p.Damaging = "", "", "", false
-					p.LabeledAt = nil
-					p.HumanDecision, p.WaitMS, p.ResolvedAt = "", 0, nil
-					changed = true
-				}
-			}
-			if changed {
-				if err := s.UpdateRunStep(ctx, *rs); err != nil {
-					return err
-				}
-			}
-		}
-		if a := run.JevAnalysis; a != nil && (a.Outcome != "" || a.OutcomeSource != "" || a.LabeledAt != nil || a.OutcomeNote != "" || a.Damaging) {
-			a.Outcome, a.OutcomeSource, a.OutcomeNote, a.Damaging = "", "", "", false
-			a.LabeledAt = nil
-			if err := s.SaveRunAnalysis(ctx, run.ID, a); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return tx.Commit()
 }
 
 type TelemetryPurgeResult struct {
@@ -580,6 +558,32 @@ func (s *Store) ResolveTelemetryEventID(ctx context.Context, id, actor, decision
 	return err
 }
 
+// TelemetryEventWaitMS returns the resolved wait for one permission event, or
+// the elapsed time since it opened when still unresolved. This keeps waits free
+// from the 2s polling-tick error after the human already replied.
+func (s *Store) TelemetryEventWaitMS(ctx context.Context, id string) int {
+	if strings.TrimSpace(id) == "" {
+		return 0
+	}
+	var wait int
+	var created string
+	var resolved sql.NullString
+	if err := s.db.QueryRowContext(ctx, `SELECT wait_ms,created_at,resolved_at FROM telemetry_events WHERE id=?`, id).Scan(&wait, &created, &resolved); err != nil {
+		return 0
+	}
+	if resolved.Valid && resolved.String != "" {
+		if wait < 0 {
+			return 0
+		}
+		return wait
+	}
+	ms := int(now().Sub(parseStamp(created)).Milliseconds())
+	if ms < 0 {
+		return 0
+	}
+	return ms
+}
+
 // ResolveOpenTelemetryEvent closes the latest open permission event matching a
 // run or assistant session.
 func (s *Store) ResolveOpenTelemetryEvent(ctx context.Context, runID, sessionID, refID, actor, decision string) error {
@@ -609,32 +613,54 @@ func (s *Store) ResolveOpenTelemetryEvent(ctx context.Context, runID, sessionID,
 	return s.ResolveTelemetryEventID(ctx, id, actor, decision, resolved, wait)
 }
 
+type securityPermissionRecord struct {
+	ID            string     `json:"id,omitempty"`
+	RequestID     string     `json:"request_id"`
+	SessionID     string     `json:"session_id,omitempty"`
+	Risk          string     `json:"risk,omitempty"`
+	Probability   float64    `json:"probability,omitempty"`
+	Allowlisted   bool       `json:"allowlisted"`
+	Destructive   bool       `json:"destructive"`
+	AutoApproved  bool       `json:"auto_approved"`
+	HumanDecision string     `json:"human_decision,omitempty"`
+	ResolvedAt    *time.Time `json:"resolved_at,omitempty"`
+	WaitMS        int        `json:"wait_ms,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
+}
+
+func securityPermissionMinimal(rec JevPermissionDecision) securityPermissionRecord {
+	out := securityPermissionRecord{
+		ID: rec.ID, RequestID: rec.RequestID, SessionID: rec.SessionID,
+		Risk: rec.Risk, Probability: rec.Probability,
+		Allowlisted: rec.Allowlisted, Destructive: rec.Destructive, AutoApproved: rec.AutoApproved,
+		HumanDecision: rec.HumanDecision, ResolvedAt: rec.ResolvedAt, WaitMS: rec.WaitMS,
+		CreatedAt: rec.CreatedAt,
+	}
+	if out.CreatedAt.IsZero() {
+		out.CreatedAt = now()
+	}
+	return out
+}
+
+func encodeSecurityPermission(rec JevPermissionDecision) ([]byte, error) {
+	return json.Marshal(securityPermissionMinimal(rec))
+}
+
 // SaveSecurityPermissionAudit stores the minimal security audit layer (never
 // deleted by clear telemetry; deleted only by Vaciar aprendizaje).
 func (s *Store) SaveSecurityPermissionAudit(ctx context.Context, rec JevPermissionDecision, runID, stepID, projectID string) error {
-	minimal := rec
-	minimal.InputTokens = 0
-	minimal.OutputTokens = 0
-	minimal.CacheReadTokens = 0
-	minimal.CacheWriteTokens = 0
-	minimal.CostUSD = 0
-	minimal.LatencyMS = 0
-	minimal.Outcome, minimal.OutcomeSource, minimal.OutcomeNote, minimal.Damaging = "", "", "", false
-	minimal.LabeledAt = nil
-	minimal.WaitMS = 0
-	minimal.ResolvedAt = nil
-	raw, err := json.Marshal(minimal)
+	if rec.ID == "" {
+		rec.ID = newID()
+	}
+	if rec.CreatedAt.IsZero() {
+		rec.CreatedAt = now()
+	}
+	raw, err := encodeSecurityPermission(rec)
 	if err != nil {
 		return err
 	}
 	id := rec.ID
-	if id == "" {
-		id = newID()
-	}
 	created := rec.CreatedAt
-	if created.IsZero() {
-		created = now()
-	}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO security_permission_audits(id,project_id,run_id,step_id,session_id,request_id,record,created_at,updated_at)
 		VALUES(?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id, run_id=excluded.run_id, step_id=excluded.step_id, session_id=excluded.session_id, request_id=excluded.request_id, record=excluded.record, updated_at=excluded.updated_at`,
@@ -681,16 +707,18 @@ func (s *Store) ResolvePermissionDecision(ctx context.Context, projectID, runID,
 		if telemetryOn {
 			secRec.WaitMS = wait
 		}
-		raw, _ := json.Marshal(secRec)
+		raw, _ := encodeSecurityPermission(secRec)
 		_, _ = s.db.ExecContext(ctx, `UPDATE security_permission_audits SET record=?, resolved_at=?, human_decision=?, updated_at=? WHERE id=?`,
 			string(raw), stamp(nowTime), decision, stamp(nowTime), secID)
-		if telemetryOn {
-			_ = s.ResolveOpenTelemetryEvent(ctx, runID, secSession, requestID, "human", decision)
-		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	if telemetryOn {
+		sessionForEvent := sessionID
+		if secSession != "" {
+			sessionForEvent = secSession
+		}
+		_ = s.ResolveOpenTelemetryEvent(ctx, runID, sessionForEvent, requestID, "human", decision)
 		// Ensure there is a permission event even when no security audit existed
 		// (for example a human permission with Jev off).
 		var openCount int
@@ -736,7 +764,7 @@ func (s *Store) ResolvePermissionDecision(ctx context.Context, projectID, runID,
 						p.Damaging = false
 					}
 					changed = true
-					if telemetryOn {
+					if telemetryOn && (p.Probability > 0 || p.Fallback) {
 						row := learningFromPermission(projectID, run.PlanID, runID, rs.ID, *p)
 						_ = s.UpsertLearningDecision(ctx, row)
 						learningUpdated = true
@@ -751,7 +779,7 @@ func (s *Store) ResolvePermissionDecision(ctx context.Context, projectID, runID,
 		}
 	}
 	// 3) Assistant permission legacy record + security outcome learning.
-	if haveSec && telemetryOn && !learningUpdated {
+	if haveSec && telemetryOn && !learningUpdated && secRec.Probability > 0 {
 		rec := secRec
 		outcome, note := humanPermissionOutcome(rec.Risk, decision)
 		rec.Outcome = outcome
@@ -759,8 +787,38 @@ func (s *Store) ResolvePermissionDecision(ctx context.Context, projectID, runID,
 		rec.LabeledAt = cloneTimePtr(nowTime)
 		rec.OutcomeNote = note
 		rec.Damaging = false
-		// Assistant permission has no run/step; keep project trace.
+		// Assistant permission has no run/step; keep project trace. The
+		// security audit is minimal, so reuse the full learned row when it
+		// already exists (question/options/action/mode) instead of wiping it.
 		row := learningFromPermission(projectID, "", "", "", rec)
+		if existing, ok, lookupErr := s.LookupLearningDecision(ctx, rec.ID); lookupErr == nil && ok {
+			if row.Mode == "" {
+				row.Mode = existing.Mode
+			}
+			if row.Question == "" {
+				row.Question = existing.Question
+			}
+			if len(row.Options) == 0 {
+				row.Options = existing.Options
+			}
+			if row.Action == "" {
+				row.Action = existing.Action
+			}
+			if row.Risk == "" {
+				row.Risk = existing.Risk
+			}
+			if row.Probability == 0 {
+				row.Probability = existing.Probability
+			}
+			if row.Threshold == 0 {
+				row.Threshold = existing.Threshold
+			}
+			row.Fallback = existing.Fallback
+			row.FallbackReason = existing.FallbackReason
+			row.SkippedReason = existing.SkippedReason
+			row.CreatedAt = existing.CreatedAt
+			row.Allowlisted, row.Destructive, row.AutoApproved = existing.Allowlisted, existing.Destructive, existing.AutoApproved
+		}
 		if err := s.UpsertLearningDecision(ctx, row); err != nil {
 			return err
 		}
@@ -782,10 +840,10 @@ func humanPermissionOutcome(risk, decision string) (string, string) {
 		}
 		return JevOutcomeHumanGateHit, "el gate humano rechazó una propuesta de riesgo alto"
 	default:
-		if approve {
-			return JevOutcomeCorrect, "aprobación humana"
+		if strings.TrimSpace(risk) == "" {
+			return JevOutcomeHumanGateHit, "decisión humana sin veredicto de riesgo"
 		}
-		return JevOutcomeHumanGateHit, "rechazo humano"
+		return JevOutcomeHumanGateHit, "decisión humana sobre riesgo " + risk
 	}
 }
 
@@ -918,6 +976,31 @@ func applyLearningContribution(ctx context.Context, tx *sql.Tx, row LearningDeci
 	if strings.TrimSpace(row.DecisionID) == "" {
 		return nil
 	}
+	if ws := telemetryWindowStartTx(ctx, tx); ws != nil && !row.CreatedAt.IsZero() && row.CreatedAt.Before(*ws) {
+		return nil
+	}
+	if row.Fallback {
+		reason := sanitizeFallbackReason(row.FallbackReason)
+		if reason == "" {
+			reason = "sin motivo"
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO jev_calibration_fallbacks(project_id,decision_type,reason,count) VALUES(?,?,?,?)
+			ON CONFLICT(project_id,decision_type,reason) DO UPDATE SET count = count + ?`,
+			row.ProjectID, row.Type, reason, sign, sign); err != nil {
+			return err
+		}
+	}
+	// Rows without a probabilistic verdict (synthetic/manual/destructive
+	// permission records, or probability-0 fallbacks) do not belong to a
+	// calibration bucket: they were never a probabilistic Jev proposal.
+	if row.Probability <= 0 {
+		return nil
+	}
+	// Plan reviews have no automatic run outcome; do not leave them forever
+	// unlabeled. They enter calibration only once someone labels them.
+	if row.Type == "review" && row.Outcome == "" {
+		return nil
+	}
 	bucket := TelemetryBucket(row.Probability)
 	if _, err := tx.ExecContext(ctx, `INSERT INTO jev_calibration_aggregates(project_id,decision_type,bucket) VALUES(?,?,?)
 		ON CONFLICT(project_id,decision_type,bucket) DO NOTHING`, row.ProjectID, row.Type, bucket); err != nil {
@@ -928,7 +1011,9 @@ func applyLearningContribution(ctx context.Context, tx *sql.Tx, row LearningDeci
 	unlabeled, fbs := 0, 0
 	damaging, destructiveAuto := 0, 0
 	if row.Outcome == "" {
-		unlabeled = sign
+		if !row.Fallback {
+			unlabeled = sign
+		}
 	} else {
 		labeled = sign
 		switch row.Outcome {
@@ -954,15 +1039,6 @@ func applyLearningContribution(ctx context.Context, tx *sql.Tx, row LearningDeci
 	}
 	if row.Fallback {
 		fbs = sign
-		reason := strings.TrimSpace(row.FallbackReason)
-		if reason == "" {
-			reason = "sin motivo"
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO jev_calibration_fallbacks(project_id,decision_type,reason,count) VALUES(?,?,?,?)
-			ON CONFLICT(project_id,decision_type,reason) DO UPDATE SET count = count + ?`,
-			row.ProjectID, row.Type, reason, fbs, fbs); err != nil {
-			return err
-		}
 	}
 	latSum, latCount := 0, 0
 	if row.LatencyMS > 0 {
@@ -992,6 +1068,9 @@ func applyLearningContribution(ctx context.Context, tx *sql.Tx, row LearningDeci
 
 // RecordRunLearning upserts every decision of a run into the learned layer.
 func (s *Store) RecordRunLearning(ctx context.Context, projectID, planID string, run Run) error {
+	if !s.TelemetryEnabled(ctx) {
+		return nil
+	}
 	recorded := map[string]bool{}
 	upsert := func(row LearningDecision) error {
 		if row.CreatedAt.IsZero() {
@@ -1007,18 +1086,31 @@ func (s *Store) RecordRunLearning(ctx context.Context, projectID, planID string,
 		return nil
 	}
 	attempts, _ := s.StepAttempts(ctx, run.ID)
-	stepDuration := map[string]int{}
+	attemptByStep := map[string]map[int]TelemetryStepAttempt{}
 	for _, a := range attempts {
-		stepDuration[a.StepID] += a.DurationMS
+		if attemptByStep[a.StepID] == nil {
+			attemptByStep[a.StepID] = map[int]TelemetryStepAttempt{}
+		}
+		attemptByStep[a.StepID][a.Attempt] = a
+	}
+	attemptMetrics := func(stepID string, attempt int) TelemetryStepAttempt {
+		byAttempt := attemptByStep[stepID]
+		if len(byAttempt) == 0 {
+			return TelemetryStepAttempt{}
+		}
+		if a, ok := byAttempt[attempt]; ok {
+			return a
+		}
+		if attempt <= 0 && len(byAttempt) == 1 {
+			for _, a := range byAttempt {
+				return a
+			}
+		}
+		return TelemetryStepAttempt{}
 	}
 	for _, rs := range run.Steps {
-		stepInput := rs.InputTokens + rs.PriorInputTokens
-		stepOutput := rs.OutputTokens + rs.PriorOutputTokens
-		stepCacheRead := rs.CacheReadTokens + rs.PriorCacheReadTokens
-		stepCacheWrite := rs.CacheWriteTokens + rs.PriorCacheWriteTokens
-		stepReasoning := rs.ReasoningTokens + rs.PriorReasoningTokens
-		stepCost := rs.CostUSD + rs.PriorCostUSD
 		for _, d := range rs.JevDecisions {
+			m := attemptMetrics(rs.ID, d.Attempt)
 			if d.ID == "" {
 				continue
 			}
@@ -1030,9 +1122,9 @@ func (s *Store) RecordRunLearning(ctx context.Context, projectID, planID string,
 				CacheReadTokens: d.CacheReadTokens, CacheWriteTokens: d.CacheWriteTokens, Outcome: d.Outcome,
 				OutcomeSource: d.OutcomeSource, OutcomeNote: d.OutcomeNote, Damaging: d.Damaging,
 				HumanDecision: d.HumanDecision, RetryOutcome: d.RetryOutcome, LabeledAt: d.LabeledAt, CreatedAt: d.CreatedAt,
-				Attempt: d.Attempt, StepInputTokens: stepInput, StepCacheReadTokens: stepCacheRead,
-				StepCacheWriteTokens: stepCacheWrite, StepOutputTokens: stepOutput, StepReasoningTokens: stepReasoning,
-				StepCostUSD: stepCost, StepDurationMS: stepDuration[rs.ID], HumanWaitMS: rs.HumanWaitMS, PermissionWaitMS: rs.PermissionWaitMS,
+				Attempt: d.Attempt, StepInputTokens: m.InputTokens, StepCacheReadTokens: m.CacheReadTokens,
+				StepCacheWriteTokens: m.CacheWriteTokens, StepOutputTokens: m.OutputTokens, StepReasoningTokens: m.ReasoningTokens,
+				StepCostUSD: m.CostUSD, StepDurationMS: m.DurationMS, HumanWaitMS: m.HumanWaitMS, PermissionWaitMS: m.PermissionWaitMS,
 			}); err != nil {
 				return err
 			}
@@ -1051,15 +1143,16 @@ func (s *Store) RecordRunLearning(ctx context.Context, projectID, planID string,
 					SkippedReason: d.SkippedReason, CostUSD: 0, LatencyMS: 0,
 					Outcome: failureOutcome, OutcomeSource: failureSource, OutcomeNote: d.OutcomeNote,
 					Damaging: d.FailureDamaging || d.Damaging, LabeledAt: failureLabeled, CreatedAt: d.CreatedAt,
-					Attempt: d.Attempt, StepInputTokens: stepInput, StepCacheReadTokens: stepCacheRead,
-					StepCacheWriteTokens: stepCacheWrite, StepOutputTokens: stepOutput, StepReasoningTokens: stepReasoning,
-					StepCostUSD: stepCost, StepDurationMS: stepDuration[rs.ID], HumanWaitMS: rs.HumanWaitMS, PermissionWaitMS: rs.PermissionWaitMS,
+					Attempt: d.Attempt, StepInputTokens: m.InputTokens, StepCacheReadTokens: m.CacheReadTokens,
+					StepCacheWriteTokens: m.CacheWriteTokens, StepOutputTokens: m.OutputTokens, StepReasoningTokens: m.ReasoningTokens,
+					StepCostUSD: m.CostUSD, StepDurationMS: m.DurationMS, HumanWaitMS: m.HumanWaitMS, PermissionWaitMS: m.PermissionWaitMS,
 				}); err != nil {
 					return err
 				}
 			}
 		}
 		if r := rs.JevRouting; r != nil && r.ID != "" {
+			m := attemptMetrics(rs.ID, r.Attempt)
 			if err := upsert(LearningDecision{
 				DecisionID: r.ID, Type: "route", ProjectID: projectID, RunID: run.ID, StepID: rs.ID, PlanID: planID,
 				Mode: r.Mode, Question: r.Question, Options: r.Options, Choice: r.Choice, Probability: r.Probability,
@@ -1067,23 +1160,24 @@ func (s *Store) RecordRunLearning(ctx context.Context, projectID, planID string,
 				FallbackReason: r.FallbackReason, SkippedReason: r.SkippedReason, CostUSD: r.CostUSD, LatencyMS: r.LatencyMS,
 				CacheReadTokens: r.CacheReadTokens, CacheWriteTokens: r.CacheWriteTokens, Outcome: r.Outcome,
 				OutcomeSource: r.OutcomeSource, OutcomeNote: r.OutcomeNote, Damaging: r.Damaging, LabeledAt: r.LabeledAt, CreatedAt: r.CreatedAt,
-				Attempt: r.Attempt, StepInputTokens: stepInput, StepCacheReadTokens: stepCacheRead,
-				StepCacheWriteTokens: stepCacheWrite, StepOutputTokens: stepOutput, StepReasoningTokens: stepReasoning,
-				StepCostUSD: stepCost, StepDurationMS: stepDuration[rs.ID], HumanWaitMS: rs.HumanWaitMS, PermissionWaitMS: rs.PermissionWaitMS,
+				Attempt: r.Attempt, StepInputTokens: m.InputTokens, StepCacheReadTokens: m.CacheReadTokens,
+				StepCacheWriteTokens: m.CacheWriteTokens, StepOutputTokens: m.OutputTokens, StepReasoningTokens: m.ReasoningTokens,
+				StepCostUSD: m.CostUSD, StepDurationMS: m.DurationMS, HumanWaitMS: m.HumanWaitMS, PermissionWaitMS: m.PermissionWaitMS,
 			}); err != nil {
 				return err
 			}
 		}
 		for _, p := range rs.JevPermissions {
-			if p.ID == "" {
+			if p.ID == "" || (p.Probability <= 0 && !p.Fallback) {
 				continue
 			}
 			row := learningFromPermission(projectID, planID, run.ID, rs.ID, p)
 			row.Attempt = p.Attempt
-			row.StepInputTokens, row.StepCacheReadTokens = stepInput, stepCacheRead
-			row.StepCacheWriteTokens, row.StepOutputTokens = stepCacheWrite, stepOutput
-			row.StepReasoningTokens, row.StepCostUSD = stepReasoning, stepCost
-			row.StepDurationMS, row.HumanWaitMS, row.PermissionWaitMS = stepDuration[rs.ID], rs.HumanWaitMS, rs.PermissionWaitMS
+			m := attemptMetrics(rs.ID, p.Attempt)
+			row.StepInputTokens, row.StepCacheReadTokens = m.InputTokens, m.CacheReadTokens
+			row.StepCacheWriteTokens, row.StepOutputTokens = m.CacheWriteTokens, m.OutputTokens
+			row.StepReasoningTokens, row.StepCostUSD = m.ReasoningTokens, m.CostUSD
+			row.StepDurationMS, row.HumanWaitMS, row.PermissionWaitMS = m.DurationMS, m.HumanWaitMS, m.PermissionWaitMS
 			if err := upsert(row); err != nil {
 				return err
 			}
@@ -1091,16 +1185,28 @@ func (s *Store) RecordRunLearning(ctx context.Context, projectID, planID string,
 	}
 	if a := run.JevAnalysis; a != nil && a.ID != "" {
 		totalIn, totalOut, totalCR, totalCW, totalReasoning, totalStepCost, totalDuration, totalHumanWait, totalPermWait := 0, 0, 0, 0, 0, 0.0, 0, 0, 0
-		for _, rs := range run.Steps {
-			totalIn += rs.InputTokens + rs.PriorInputTokens
-			totalOut += rs.OutputTokens + rs.PriorOutputTokens
-			totalCR += rs.CacheReadTokens + rs.PriorCacheReadTokens
-			totalCW += rs.CacheWriteTokens + rs.PriorCacheWriteTokens
-			totalReasoning += rs.ReasoningTokens + rs.PriorReasoningTokens
-			totalStepCost += rs.CostUSD + rs.PriorCostUSD
-			totalDuration += stepDuration[rs.ID]
-			totalHumanWait += rs.HumanWaitMS
-			totalPermWait += rs.PermissionWaitMS
+		for _, a := range attempts {
+			totalIn += a.InputTokens
+			totalOut += a.OutputTokens
+			totalCR += a.CacheReadTokens
+			totalCW += a.CacheWriteTokens
+			totalReasoning += a.ReasoningTokens
+			totalStepCost += a.CostUSD
+			totalDuration += a.DurationMS
+			totalHumanWait += a.HumanWaitMS
+			totalPermWait += a.PermissionWaitMS
+		}
+		if len(attempts) == 0 {
+			for _, rs := range run.Steps {
+				totalIn += rs.InputTokens + rs.PriorInputTokens
+				totalOut += rs.OutputTokens + rs.PriorOutputTokens
+				totalCR += rs.CacheReadTokens + rs.PriorCacheReadTokens
+				totalCW += rs.CacheWriteTokens + rs.PriorCacheWriteTokens
+				totalReasoning += rs.ReasoningTokens + rs.PriorReasoningTokens
+				totalStepCost += rs.CostUSD + rs.PriorCostUSD
+				totalHumanWait += rs.HumanWaitMS
+				totalPermWait += rs.PermissionWaitMS
+			}
 		}
 		if err := upsert(LearningDecision{
 			DecisionID: a.ID, Type: "analysis", ProjectID: projectID, RunID: run.ID, PlanID: planID,
@@ -1127,8 +1233,15 @@ const AnalysisCauseKeyPlaceholder = "run_cause"
 
 // RecordRunBaseline updates the success baseline once per run.
 func (s *Store) RecordRunBaseline(ctx context.Context, projectID string, run Run) error {
+	state, err := s.TelemetryState(ctx)
+	if err != nil || !state.Enabled {
+		return nil
+	}
+	if state.WindowStart != nil && !run.StartedAt.IsZero() && run.StartedAt.Before(*state.WindowStart) {
+		return nil
+	}
 	var seen string
-	err := s.db.QueryRowContext(ctx, `SELECT run_id FROM jev_calibration_baseline_seen WHERE run_id=?`, run.ID).Scan(&seen)
+	err = s.db.QueryRowContext(ctx, `SELECT run_id FROM jev_calibration_baseline_seen WHERE run_id=?`, run.ID).Scan(&seen)
 	if err == nil {
 		return nil
 	}
@@ -1225,17 +1338,22 @@ func (s *Store) SavePlanReview(ctx context.Context, review JevPlanReview) (JevPl
 		review.ID, review.PlanID, review.ProjectID, string(raw), stamp(review.CreatedAt)); err != nil {
 		return review, err
 	}
-	if err := s.UpsertLearningDecision(ctx, LearningDecision{
-		DecisionID: review.ID, Type: "review", ProjectID: review.ProjectID, PlanID: review.PlanID,
-		Mode: review.Mode, Question: review.Question, Options: review.Options, Choice: review.Choice,
-		Probability: review.Probability, Threshold: review.Threshold, ThresholdMet: review.ThresholdMet,
-		Applied: false, Fallback: review.Fallback, FallbackReason: review.FallbackReason,
-		SkippedReason: review.SkippedReason, CostUSD: review.CostUSD, LatencyMS: review.LatencyMS,
-		CacheReadTokens: review.CacheReadTokens, CacheWriteTokens: review.CacheWriteTokens,
-		Outcome: review.Outcome, OutcomeSource: review.OutcomeSource, OutcomeNote: review.OutcomeNote,
-		Damaging: review.Damaging, LabeledAt: review.LabeledAt, CreatedAt: review.CreatedAt,
-	}); err != nil {
-		return review, err
+	// Successful advisory reviews have no automatic outcome; do not leave an
+	// eternal "unlabeled" row in calibration. They enter learning only once
+	// labeled (LabelJevDecision) or when they are a fallback to count.
+	if strings.TrimSpace(review.Outcome) != "" || review.Fallback {
+		if err := s.UpsertLearningDecision(ctx, LearningDecision{
+			DecisionID: review.ID, Type: "review", ProjectID: review.ProjectID, PlanID: review.PlanID,
+			Mode: review.Mode, Question: review.Question, Options: review.Options, Choice: review.Choice,
+			Probability: review.Probability, Threshold: review.Threshold, ThresholdMet: review.ThresholdMet,
+			Applied: false, Fallback: review.Fallback, FallbackReason: review.FallbackReason,
+			SkippedReason: review.SkippedReason, CostUSD: review.CostUSD, LatencyMS: review.LatencyMS,
+			CacheReadTokens: review.CacheReadTokens, CacheWriteTokens: review.CacheWriteTokens,
+			Outcome: review.Outcome, OutcomeSource: review.OutcomeSource, OutcomeNote: review.OutcomeNote,
+			Damaging: review.Damaging, LabeledAt: review.LabeledAt, CreatedAt: review.CreatedAt,
+		}); err != nil {
+			return review, err
+		}
 	}
 	return review, nil
 }
@@ -1283,45 +1401,53 @@ func (s *Store) LookupLearningDecision(ctx context.Context, decisionID string) (
 
 // ListLearningDecisions returns the safe learning rows for a project (or all).
 func (s *Store) ListLearningDecisions(ctx context.Context, projectID string) ([]LearningDecision, error) {
-	query := `SELECT decision_id FROM jev_learning_outcomes`
+	query := `SELECT decision_id,decision_type,project_id,source_run_id,source_step_id,source_plan_id,mode,question,options,choice,risk,action,probability,threshold,threshold_met,applied,allowlisted,destructive,auto_approved,fallback,fallback_reason,skipped_reason,cost_usd,latency_ms,cache_read_tokens,cache_write_tokens,outcome,outcome_source,outcome_note,damaging,human_decision,retry_outcome,labeled_at,created_at,source_attempt,step_input_tokens,step_cache_read_tokens,step_cache_write_tokens,step_output_tokens,step_reasoning_tokens,step_cost_usd,step_duration_ms,human_wait_ms,permission_wait_ms FROM jev_learning_outcomes`
+	conds := []string{}
 	args := []any{}
 	if strings.TrimSpace(projectID) != "" {
-		query += ` WHERE project_id=?`
+		conds = append(conds, "project_id=?")
 		args = append(args, projectID)
 	}
-	query += ` ORDER BY created_at ASC LIMIT 5000`
+	if ws := s.telemetryWindowStart(ctx); ws != nil {
+		conds = append(conds, "created_at >= ?")
+		args = append(args, stamp(*ws))
+	}
+	if len(conds) > 0 {
+		query += " WHERE " + strings.Join(conds, " AND ")
+	}
+	query += " ORDER BY created_at ASC"
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
-	var ids []string
+	defer rows.Close()
+	var out []LearningDecision
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
+		var row LearningDecision
+		var optionsRaw, created string
+		var labeled sql.NullString
+		var thresholdMet, applied, allowlisted, destructive, autoApproved, fallback, damaging int
+		if err := rows.Scan(
+			&row.DecisionID, &row.Type, &row.ProjectID, &row.RunID, &row.StepID, &row.PlanID, &row.Mode, &row.Question, &optionsRaw,
+			&row.Choice, &row.Risk, &row.Action, &row.Probability, &row.Threshold, &thresholdMet, &applied, &allowlisted,
+			&destructive, &autoApproved, &fallback, &row.FallbackReason, &row.SkippedReason, &row.CostUSD, &row.LatencyMS,
+			&row.CacheReadTokens, &row.CacheWriteTokens, &row.Outcome, &row.OutcomeSource, &row.OutcomeNote, &damaging,
+			&row.HumanDecision, &row.RetryOutcome, &labeled, &created, &row.Attempt, &row.StepInputTokens,
+			&row.StepCacheReadTokens, &row.StepCacheWriteTokens, &row.StepOutputTokens, &row.StepReasoningTokens,
+			&row.StepCostUSD, &row.StepDurationMS, &row.HumanWaitMS, &row.PermissionWaitMS,
+		); err != nil {
 			return nil, err
 		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
-	}
-	rows.Close()
-	out := make([]LearningDecision, 0, len(ids))
-	for _, id := range ids {
-		tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-		if err != nil {
-			return nil, err
+		row.ThresholdMet, row.Applied, row.Allowlisted, row.Destructive, row.AutoApproved, row.Fallback, row.Damaging =
+			thresholdMet == 1, applied == 1, allowlisted == 1, destructive == 1, autoApproved == 1, fallback == 1, damaging == 1
+		if optionsRaw != "" && optionsRaw != "null" {
+			_ = json.Unmarshal([]byte(optionsRaw), &row.Options)
 		}
-		row, err := scanLearningTx(ctx, tx, id)
-		_ = tx.Rollback()
-		if err != nil {
-			return nil, err
-		}
+		row.LabeledAt = parseStampPtr(labeled)
+		row.CreatedAt = parseStamp(created)
 		out = append(out, row)
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 // GetCalibrationData returns the maintained aggregate tables and baseline.
@@ -1435,6 +1561,28 @@ func (s *Store) GetCalibrationData(ctx context.Context, projectID string) (Calib
 	return data, nil
 }
 
+var fallbackSecretPatterns = []struct {
+	re   *regexp.Regexp
+	with string
+}{
+	{regexp.MustCompile(`(?i)(bearer)\s+[A-Za-z0-9._~+/=-]+`), `${1} [REDACTADO]`},
+	{regexp.MustCompile(`(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|passwd|token)\b\s*[:=]\s*["']?[^\s"',;]+`), `${1}=[REDACTADO]`},
+	{regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{8,}`), "sk-[REDACTADO]"},
+	{regexp.MustCompile(`([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@`), `${1}[REDACTADO]@`},
+	{regexp.MustCompile(`/(?:home|Users)/[^/\s]+`), "~"},
+}
+
+func sanitizeFallbackReason(s string) string {
+	out := strings.TrimSpace(s)
+	for _, rule := range fallbackSecretPatterns {
+		out = rule.re.ReplaceAllString(out, rule.with)
+	}
+	if len([]rune(out)) > 240 {
+		out = string([]rune(out)[:240]) + "…"
+	}
+	return out
+}
+
 func clampFloat(v float64) float64 {
 	if math.Abs(v) < 1e-12 {
 		return 0
@@ -1446,6 +1594,9 @@ func clampFloat(v float64) float64 {
 // learned and aggregate layers so upgrading does not lose stored calibration.
 func (s *Store) backfillTelemetryLearning(ctx context.Context) error {
 	if strings.TrimSpace(s.Setting(ctx, "telemetry_backfill_v1", "")) == "1" {
+		return nil
+	}
+	if !s.TelemetryEnabled(ctx) {
 		return nil
 	}
 	// Legacy assistant permission audits -> security + learned layers.

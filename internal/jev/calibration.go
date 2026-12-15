@@ -214,7 +214,7 @@ func addLearningToBucket(b *CalibrationBucket, row planner.LearningDecision) {
 			b.Inconclusive++
 		}
 	}
-	if unlabeled {
+	if unlabeled && !row.Fallback {
 		b.Unlabeled++
 	}
 	if row.Damaging {
@@ -340,10 +340,13 @@ func buildReport(projectID string, rows map[string]map[int]*CalibrationBucket, f
 		for i := range st.Buckets {
 			st.Buckets[i].FPUpper95 = WilsonUpper95(st.Buckets[i].FalsePositives, st.Buckets[i].Labeled)
 		}
+		fallbackTotal := 0
 		for reason, count := range fallbacks[t] {
+			fallbackTotal += count
 			st.FallbacksByReason[reason] = count
 			report.FallbacksByReason = append(report.FallbacksByReason, CalibrationFallback{Type: t, Reason: reason, Count: count})
 		}
+		st.Fallbacks = fallbackTotal
 		typeBy[t] = st
 		report.Types = append(report.Types, st)
 	}
@@ -517,7 +520,19 @@ func Calibrate(projectID string, records []planner.JevAuditRecord) CalibrationRe
 	}
 	for _, record := range records {
 		if record.Fallback {
-			// Fallback records are measured and preserved.
+			// Fallback reasons are always preserved. Probability-0 fallbacks are
+			// not probabilistic proposals and do not enter calibration buckets.
+			if record.Probability <= 0 {
+				if fallbacks[record.Type] == nil {
+					fallbacks[record.Type] = map[string]int{}
+				}
+				reason := record.FallbackReason
+				if reason == "" {
+					reason = "sin motivo"
+				}
+				fallbacks[record.Type][reason]++
+				continue
+			}
 			add(planner.LearningDecision{
 				DecisionID: record.DecisionID, Type: record.Type, Mode: record.Mode, Choice: record.Choice,
 				Probability: record.Probability, Threshold: record.Threshold, ThresholdMet: record.ThresholdMet,
@@ -577,7 +592,7 @@ func Calibrate(projectID string, records []planner.JevAuditRecord) CalibrationRe
 				})
 			}
 		case "review":
-			if record.Choice != "" && record.Probability > 0 {
+			if record.Choice != "" && record.Probability > 0 && record.Outcome != "" {
 				add(planner.LearningDecision{
 					DecisionID: record.DecisionID, Type: "review", Choice: record.Choice, Probability: record.Probability,
 					Threshold: record.Threshold, ThresholdMet: record.ThresholdMet, CostUSD: record.CostUSD,
@@ -597,7 +612,11 @@ func EncodeCalibrationJSONL(records []planner.JevAuditRecord) ([]byte, error) {
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	for _, record := range records {
-		if err := enc.Encode(record); err != nil {
+		safe := record
+		safe.FallbackReason = redactAnalysisText(safe.FallbackReason)
+		safe.SkippedReason = redactAnalysisText(safe.SkippedReason)
+		safe.OutcomeNote = redactAnalysisText(safe.OutcomeNote)
+		if err := enc.Encode(safe); err != nil {
 			return nil, err
 		}
 	}
@@ -654,9 +673,11 @@ func EncodeLearningJSONL(rows []planner.LearningDecision) ([]byte, error) {
 			Question: row.Question, Options: row.Options, Choice: row.Choice, Risk: row.Risk, Action: row.Action,
 			Probability: row.Probability, Threshold: row.Threshold, ThresholdMet: row.ThresholdMet, Applied: row.Applied,
 			Allowlisted: row.Allowlisted, Destructive: row.Destructive, AutoApproved: row.AutoApproved,
-			Fallback: row.Fallback, FallbackReason: row.FallbackReason, SkippedReason: row.SkippedReason,
-			CostUSD: row.CostUSD, LatencyMS: row.LatencyMS, Outcome: row.Outcome, OutcomeSource: row.OutcomeSource,
-			Damaging: row.Damaging, HumanDecision: row.HumanDecision, RetryOutcome: row.RetryOutcome,
+			Fallback: row.Fallback, FallbackReason: redactAnalysisText(row.FallbackReason),
+			SkippedReason: redactAnalysisText(row.SkippedReason),
+			CostUSD:       row.CostUSD, LatencyMS: row.LatencyMS, Outcome: row.Outcome, OutcomeSource: row.OutcomeSource,
+			OutcomeNote: redactAnalysisText(row.OutcomeNote),
+			Damaging:    row.Damaging, HumanDecision: row.HumanDecision, RetryOutcome: row.RetryOutcome,
 			Attempt: row.Attempt, StepInputTokens: row.StepInputTokens, StepCacheReadTokens: row.StepCacheReadTokens,
 			StepCacheWriteTokens: row.StepCacheWriteTokens, StepOutputTokens: row.StepOutputTokens,
 			StepReasoningTokens: row.StepReasoningTokens, StepCostUSD: row.StepCostUSD,

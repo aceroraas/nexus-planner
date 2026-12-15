@@ -2,6 +2,8 @@ package runner
 
 import (
 	"context"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -145,6 +147,9 @@ func TestRunnerHumanGateWaitRecordedAsTelemetryEvent(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("no se notificó el pedido humano")
 	}
+	if attempts, _ := store.StepAttempts(ctx, run.ID); len(attempts) != 0 {
+		t.Fatalf("la fila de intento se escribió antes del gate humano: %+v", attempts)
+	}
 	time.Sleep(25 * time.Millisecond)
 	if !r.Approve(run.ID, run.Steps[0].ID, true) {
 		t.Fatal("no había aprobación pendiente")
@@ -167,5 +172,237 @@ func TestRunnerHumanGateWaitRecordedAsTelemetryEvent(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("eventos = %+v", events)
+	}
+}
+
+type varyingAttemptOC struct{ *scriptedOC }
+
+func (f *varyingAttemptOC) Session(ctx context.Context, id string) (opencode.Session, error) {
+	base, err := f.scriptedOC.Session(ctx, id)
+	if err != nil {
+		return base, err
+	}
+	if id == "ses_1" {
+		base.Tokens = opencode.Tokens{Input: 100, Output: 20, Reasoning: 7, Cache: opencode.TokensCache{Read: 30, Write: 5}}
+		base.Cost = 0.001
+	} else {
+		base.Tokens = opencode.Tokens{Input: 200, Output: 40, Reasoning: 14, Cache: opencode.TokensCache{Read: 60, Write: 10}}
+		base.Cost = 0.002
+	}
+	return base, nil
+}
+
+type timingJudge struct {
+	*featureJudge
+	store  *planner.Store
+	runID  string
+	mu     sync.Mutex
+	counts []int
+}
+
+func (j *timingJudge) JudgeStep(ctx context.Context, input jev.StepInput) (jev.Decision, error) {
+	attempts, _ := j.store.StepAttempts(ctx, j.runID)
+	j.mu.Lock()
+	j.counts = append(j.counts, len(attempts))
+	j.mu.Unlock()
+	return j.featureJudge.scriptedJudge.JudgeStep(ctx, input)
+}
+
+func TestRunnerAttemptRowAfterJudgeAndPerAttemptMetrics(t *testing.T) {
+	ctx, store, run := e3Fixture(t, planner.JevModeOn, "", []planner.Step{{Title: "Uno", Prompt: "uno"}})
+	judge := &timingJudge{
+		featureJudge: &featureJudge{scriptedJudge: &scriptedJudge{decisions: []jev.Decision{
+			decisionWithFailure(jev.StepActionRetry, 0.96, jev.FailureClassTransient, 0.97),
+			e3Decision(jev.StepActionContinue, 0.95),
+		}}},
+		store: store, runID: run.ID,
+	}
+	oc := &varyingAttemptOC{scriptedOC: &scriptedOC{failMessages: 1}}
+	r := New(store, oc, "", time.Minute, nil)
+	r.SetJev(judge)
+	r.Start(ctx, run.ID)
+	got := waitRunStatus(t, ctx, store, run.ID, planner.RunCompleted)
+	if len(judge.counts) != 2 || judge.counts[0] != 0 || judge.counts[1] != 1 {
+		t.Fatalf("fila de intento visible durante el juicio: %v", judge.counts)
+	}
+	attempts, err := store.StepAttempts(ctx, run.ID)
+	if err != nil || len(attempts) != 2 {
+		t.Fatalf("attempts = %+v, %v", attempts, err)
+	}
+	if attempts[0].Attempt != 1 || attempts[0].InputTokens != 100 || attempts[0].CostUSD != 0.001 || attempts[0].Status != planner.StepFailed {
+		t.Fatalf("attempt 1 = %+v", attempts[0])
+	}
+	if attempts[1].Attempt != 2 || attempts[1].InputTokens != 200 || attempts[1].CostUSD != 0.002 || attempts[1].Status != planner.StepCompleted {
+		t.Fatalf("attempt 2 = %+v", attempts[1])
+	}
+	plan, _ := store.GetPlan(ctx, run.PlanID)
+	rows, err := store.ListLearningDecisions(ctx, plan.ProjectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byAttempt := map[int]planner.LearningDecision{}
+	for _, row := range rows {
+		if row.Type == "step" {
+			byAttempt[row.Attempt] = row
+		}
+	}
+	if byAttempt[1].StepInputTokens != 100 || byAttempt[1].StepCostUSD != 0.001 ||
+		byAttempt[2].StepInputTokens != 200 || byAttempt[2].StepCostUSD != 0.002 {
+		t.Fatalf("decisiones no enlazadas a su intento concreto: %+v", byAttempt)
+	}
+	if got.Steps[0].InputTokens != 200 {
+		t.Fatalf("estado final del paso = %+v", got.Steps[0])
+	}
+}
+
+func TestRunnerShadowTelemetryOffDoesNotCallJevForPermissions(t *testing.T) {
+	ctx, store, run := e3Fixture(t, planner.JevModeShadow, "", []planner.Step{{Title: "Uno", Prompt: "uno"}})
+	if _, err := store.SetTelemetryPreference(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	judge := &featureJudge{
+		scriptedJudge: &scriptedJudge{},
+		permDecision:  permissionDecision(jev.PermissionRiskLow, 0.96),
+	}
+	oc := &permissionOC{scriptedOC: &scriptedOC{}}
+	r := New(store, oc, "", time.Minute, nil)
+	r.SetJev(judge)
+	rs := run.Steps[0]
+	plan, _ := store.GetPlan(ctx, run.PlanID)
+	item := opencode.PermissionRequest{ID: "perm-shadow-off", SessionID: "ses_1", Action: "bash", Resources: []string{"go test ./..."}}
+	if r.autoApprovePermission(ctx, plan.ProjectID, run.ID, &rs, item) {
+		t.Fatal("sombra apagada no debe aplicar nada")
+	}
+	if judge.permCallCount() != 0 || oc.replyCount() != 0 {
+		t.Fatalf("sombra con telemetría apagada llamó a Jev/respondió: calls=%d replies=%d", judge.permCallCount(), oc.replyCount())
+	}
+	sec, _ := store.SecurityPermissionAudits(ctx, plan.ProjectID)
+	if len(sec) != 1 || sec[0].Action != "" || len(sec[0].Resources) != 0 || sec[0].AutoApproved {
+		t.Fatalf("auditoría mínima sombra = %+v", sec)
+	}
+	if rows, _ := store.ListLearningDecisions(ctx, plan.ProjectID); len(rows) != 0 {
+		t.Fatalf("sombra apagada no debe aprender: %+v", rows)
+	}
+}
+
+type auditCheckPermissionOC struct {
+	*scriptedOC
+	store     *planner.Store
+	projectID string
+	checked   bool
+	replyErr  error
+}
+
+func (o *auditCheckPermissionOC) ReplyPermission(ctx context.Context, _, _, _, _ string) error {
+	if o.replyErr != nil {
+		return o.replyErr
+	}
+	sec, err := o.store.SecurityPermissionAudits(ctx, o.projectID)
+	if err != nil || len(sec) == 0 || !sec[0].AutoApproved {
+		return fmt.Errorf("auditoría no persistida antes de responder: %+v %v", sec, err)
+	}
+	o.checked = true
+	return nil
+}
+
+func TestRunnerAutoApprovalAuditsBeforeReplyAndRollsBackOnFailure(t *testing.T) {
+	ctx, store, run := e3Fixture(t, planner.JevModeOn, "", []planner.Step{{Title: "Uno", Prompt: "uno"}})
+	plan, _ := store.GetPlan(ctx, run.PlanID)
+	judge := &featureJudge{scriptedJudge: &scriptedJudge{}, permDecision: permissionDecision(jev.PermissionRiskLow, 0.96)}
+	oc := &auditCheckPermissionOC{scriptedOC: &scriptedOC{}, store: store, projectID: plan.ProjectID}
+	r := New(store, oc, "", time.Minute, nil)
+	r.SetJev(judge)
+	rs := run.Steps[0]
+	item := opencode.PermissionRequest{ID: "perm-audit-first", SessionID: "ses_1", Action: "bash", Resources: []string{"go test ./..."}}
+	if !r.autoApprovePermission(ctx, plan.ProjectID, run.ID, &rs, item) {
+		t.Fatal("debería auto-aprobar")
+	}
+	if !oc.checked {
+		t.Fatal("ReplyPermission no vio la auditoría persistida")
+	}
+
+	ctx2, store2, run2 := e3Fixture(t, planner.JevModeOn, "", []planner.Step{{Title: "Uno", Prompt: "uno"}})
+	plan2, _ := store2.GetPlan(ctx2, run2.PlanID)
+	judge2 := &featureJudge{scriptedJudge: &scriptedJudge{}, permDecision: permissionDecision(jev.PermissionRiskLow, 0.96)}
+	oc2 := &auditCheckPermissionOC{scriptedOC: &scriptedOC{}, store: store2, projectID: plan2.ProjectID, replyErr: fmt.Errorf("opencode caído")}
+	r2 := New(store2, oc2, "", time.Minute, nil)
+	r2.SetJev(judge2)
+	rs2 := run2.Steps[0]
+	item2 := opencode.PermissionRequest{ID: "perm-audit-fail", SessionID: "ses_1", Action: "bash", Resources: []string{"go test ./..."}}
+	if r2.autoApprovePermission(ctx2, plan2.ProjectID, run2.ID, &rs2, item2) {
+		t.Fatal("si el reply falla no debe quedar auto-aprobado")
+	}
+	sec2, _ := store2.SecurityPermissionAudits(ctx2, plan2.ProjectID)
+	if len(sec2) != 1 || sec2[0].AutoApproved || sec2[0].HumanDecision != "" {
+		t.Fatalf("auditoría tras error de reply = %+v", sec2)
+	}
+	got2, _ := store2.GetRun(ctx2, run2.ID)
+	if len(got2.Steps[0].JevPermissions) != 1 || got2.Steps[0].JevPermissions[0].AutoApproved {
+		t.Fatalf("permiso embebido tras error = %+v", got2.Steps[0].JevPermissions)
+	}
+}
+
+type waitPermissionOC struct {
+	*permissionOC
+	mu    sync.Mutex
+	calls int
+	item  opencode.PermissionRequest
+	done  chan struct{}
+}
+
+func (o *waitPermissionOC) Permissions(context.Context, string) ([]opencode.PermissionRequest, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.calls++
+	if o.calls == 1 {
+		return []opencode.PermissionRequest{o.item}, nil
+	}
+	return nil, nil
+}
+
+func (o *waitPermissionOC) ReplyPermission(_ context.Context, _, _, _, _ string) error {
+	select {
+	case <-o.done:
+	default:
+		close(o.done)
+	}
+	return nil
+}
+
+func (o *waitPermissionOC) Wait(ctx context.Context, _ string) error {
+	select {
+	case <-o.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestWaitStepAutoApprovedPermissionHasNoPollingTickSpuriousWait(t *testing.T) {
+	ctx, store, run := e3Fixture(t, planner.JevModeOn, "", []planner.Step{{Title: "Uno", Prompt: "uno"}})
+	plan, _ := store.GetPlan(ctx, run.PlanID)
+	judge := &featureJudge{scriptedJudge: &scriptedJudge{}, permDecision: permissionDecision(jev.PermissionRiskLow, 0.96)}
+	oc := &waitPermissionOC{
+		permissionOC: &permissionOC{scriptedOC: &scriptedOC{}},
+		item:         opencode.PermissionRequest{ID: "perm-tick", SessionID: "ses_1", Action: "bash", Resources: []string{"go test ./..."}},
+		done:         make(chan struct{}),
+	}
+	r := New(store, oc, "", time.Minute, nil)
+	r.SetJev(judge)
+	oldInterval := permissionPollInterval
+	permissionPollInterval = 10 * time.Millisecond
+	defer func() { permissionPollInterval = oldInterval }()
+	rs := run.Steps[0]
+	rs.Attempt = 1
+	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := r.waitStep(waitCtx, "ses_1", plan.ProjectID, plan.ProjectID, run.ID, &rs); err != nil {
+		t.Fatalf("waitStep: %v", err)
+	}
+	if rs.PermissionWaitMS != 0 {
+		t.Fatalf("espera de permiso espuria por tick: %d ms", rs.PermissionWaitMS)
+	}
+	if !rs.JevPermissions[0].AutoApproved {
+		t.Fatalf("permiso no auto-aprobado = %+v", rs.JevPermissions)
 	}
 }

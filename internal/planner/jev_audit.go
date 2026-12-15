@@ -155,7 +155,7 @@ func (s *Store) runScopes(ctx context.Context, projectID string) ([]runScope, er
 		query += ` WHERE p.project_id=?`
 		args = append(args, projectID)
 	}
-	query += ` ORDER BY r.started_at ASC LIMIT 5000`
+	query += ` ORDER BY r.started_at ASC`
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -506,16 +506,15 @@ func (s *Store) LabelJevDecision(ctx context.Context, decisionID, outcome, sourc
 		return "review", nil
 	}
 	// Security permission audit (assistant and run).
-	rows, err = s.db.QueryContext(ctx, `SELECT id,project_id,run_id,step_id,session_id,request_id,record FROM security_permission_audits`)
+	rows, err = s.db.QueryContext(ctx, `SELECT project_id,run_id,step_id,session_id,request_id,record FROM security_permission_audits`)
 	if err != nil {
 		return "", err
 	}
-	var secID, secPID, secRun, secStep, secRaw string
+	var secPID, secRun, secStep, secRaw string
 	foundSec := false
 	for rows.Next() {
-		var id, pid, runID, stepID, raw string
-		var sessionID, reqID string
-		if err := rows.Scan(&id, &pid, &runID, &stepID, &sessionID, &reqID, &raw); err != nil {
+		var pid, runID, stepID, sessionID, reqID, raw string
+		if err := rows.Scan(&pid, &runID, &stepID, &sessionID, &reqID, &raw); err != nil {
 			rows.Close()
 			return "", err
 		}
@@ -524,7 +523,7 @@ func (s *Store) LabelJevDecision(ctx context.Context, decisionID, outcome, sourc
 			continue
 		}
 		if rec.ID == decisionID {
-			secID, secPID, secRun, secStep, secRaw = id, pid, runID, stepID, raw
+			secPID, secRun, secStep, secRaw = pid, runID, stepID, raw
 			_ = sessionID
 			_ = reqID
 			foundSec = true
@@ -538,16 +537,10 @@ func (s *Store) LabelJevDecision(ctx context.Context, decisionID, outcome, sourc
 	if foundSec {
 		var rec JevPermissionDecision
 		_ = json.Unmarshal([]byte(secRaw), &rec)
-		rec.Outcome = outcome
-		rec.OutcomeSource = source
-		rec.LabeledAt = cloneTimePtr(nowTime)
-		rec.OutcomeNote = note
-		rec.Damaging = damaging
-		updated, _ := json.Marshal(rec)
-		if _, err := s.db.ExecContext(ctx, `UPDATE security_permission_audits SET record=?, updated_at=? WHERE id=?`, string(updated), stamp(nowTime), secID); err != nil {
-			return "", err
-		}
-		if err := s.UpsertLearningDecision(ctx, LearningDecision{
+		// The security audit stays minimal (no improvement outcome fields);
+		// the ground-truth label belongs to the learned layer only. Preserve
+		// the full learned metadata already saved when it exists.
+		row := LearningDecision{
 			DecisionID: rec.ID, Type: "permission", ProjectID: secPID, RunID: secRun, StepID: secStep, PlanID: "",
 			Mode: rec.Mode, Question: rec.Question, Options: rec.Options, Choice: rec.Risk, Risk: rec.Risk,
 			Action: rec.Action, Probability: rec.Probability, Threshold: rec.Threshold, ThresholdMet: rec.ThresholdMet,
@@ -555,7 +548,45 @@ func (s *Store) LabelJevDecision(ctx context.Context, decisionID, outcome, sourc
 			Fallback: rec.Fallback, FallbackReason: rec.FallbackReason, SkippedReason: rec.SkippedReason,
 			CostUSD: rec.CostUSD, LatencyMS: rec.LatencyMS, Outcome: outcome, OutcomeSource: source,
 			OutcomeNote: note, Damaging: damaging, HumanDecision: rec.HumanDecision, LabeledAt: rec.LabeledAt, CreatedAt: rec.CreatedAt,
-		}); err != nil {
+		}
+		if existing, ok, lookupErr := s.LookupLearningDecision(ctx, rec.ID); lookupErr == nil && ok {
+			if row.Mode == "" {
+				row.Mode = existing.Mode
+			}
+			if row.Question == "" {
+				row.Question = existing.Question
+			}
+			if len(row.Options) == 0 {
+				row.Options = existing.Options
+			}
+			if row.Action == "" {
+				row.Action = existing.Action
+			}
+			if row.Risk == "" {
+				row.Risk = existing.Risk
+			}
+			if row.Probability == 0 {
+				row.Probability = existing.Probability
+			}
+			if row.Threshold == 0 {
+				row.Threshold = existing.Threshold
+			}
+			if rec.ThresholdMet {
+				row.ThresholdMet = true
+			} else {
+				row.ThresholdMet = existing.ThresholdMet
+			}
+			row.Fallback = existing.Fallback
+			row.FallbackReason = existing.FallbackReason
+			row.SkippedReason = existing.SkippedReason
+			row.CostUSD = existing.CostUSD
+			row.LatencyMS = existing.LatencyMS
+			row.Allowlisted, row.Destructive, row.AutoApproved = existing.Allowlisted, existing.Destructive, existing.AutoApproved
+			if !existing.CreatedAt.IsZero() {
+				row.CreatedAt = existing.CreatedAt
+			}
+		}
+		if err := s.UpsertLearningDecision(ctx, row); err != nil {
 			return "", err
 		}
 		return "permission", nil
@@ -694,7 +725,7 @@ func (s *Store) ListJevAuditRecords(ctx context.Context, projectID string) ([]Je
 		query += ` WHERE project_id=?`
 		args = append(args, projectID)
 	}
-	query += ` ORDER BY created_at ASC LIMIT 5000`
+	query += ` ORDER BY created_at ASC`
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err

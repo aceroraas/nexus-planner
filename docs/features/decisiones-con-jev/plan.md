@@ -258,6 +258,16 @@ latencia extra.
       permisos (allowlisted, destructivo, riesgo, probabilidad, auto-aprobado),
       sin outcome/costo/tokens de mejora. Sin key o en `off` Nexus sigue como
       hoy.
+- [x] **Ventana y filtros**: al pasar de apagado a encendido se reinician los
+      agregados/fallbacks/baseline de calibración y se filtra por
+      `telemetry_window_start` (filas previas/backfill no cuentan en la ventana
+      nueva; los backfills no corren con telemetría apagada). Vaciar aprendizaje
+      borra también las decisiones embebidas en runs/steps para que un etiquetado
+      posterior no resucite el aprendizaje. La auditoría de seguridad guarda
+      solo identificación, allowlist/destructivo/riesgo/probabilidad/auto-aprobado
+      y resolución humana (sin recursos crudos, costo ni outcome), y las
+      auto-aprobaciones se auditan antes de responder a opencode. En shadow con
+      telemetría apagada no se llama a Jev.
 - [x] **Capas separadas**:
       - Aprendido: `jev_learning_outcomes` (identidad estable por decisión) +
         `jev_calibration_aggregates`/`jev_calibration_fallbacks` +
@@ -279,11 +289,13 @@ latencia extra.
       estado.
 - [x] **Captura real por paso/intento**: `opencode.Tokens` amplía
       `cache.read`/`cache.write` y `reasoning` (verificado payload opencode
-      2.5.1); `Usage` de Jev guarda `cache_read_tokens`/`cache_write_tokens`
-      si el proveedor los envía (payload real actual no los trae). `RunStep`
-      persiste tokens/caché/reasoning, intento, espera humana y espera de
-      permiso; `telemetry_step_attempts` guarda cada intento para reintentos.
-      Escritura solo al cerrar paso/intento/run, nunca en el loop del modelo.
+      2.5.1). De Jev solo se persisten `input_tokens`, `output_tokens` y `cost`
+      reales del payload; no se decodifican nombres de caché supuestos sin
+      payload real que los traiga. `RunStep` persiste tokens/caché/reasoning,
+      intento, espera humana y espera de permiso; `telemetry_step_attempts`
+      guarda cada intento al cerrar el intento (después de juzgar/gate) y las
+      decisiones aprendidas toman las métricas de su intento concreto
+      (`source_attempt`), no la suma del paso.
 - [x] **Outcomes y falsos negativos**: outcome (`correct`/`incorrect`/
       `inconclusive`/`human_gate_hit`), fuente, labeled_at, dañino y resultado
       de reintento (`worked`/`failed`). En shadow/bajo umbral/fallback/humano

@@ -48,14 +48,15 @@ type Answer struct {
 	Score         *float64           `json:"score,omitempty"`
 }
 
-// Usage is the provider-reported token and cost accounting. Cache fields are
-// optional: the OpenRouter Decisions payload currently does not send them, but
-// they are persisted whenever a provider version includes them.
+// Usage is the provider-reported token and cost accounting. The real
+// OpenRouter Decisions payload sends input_tokens/output_tokens/cost (and
+// is_byok/cost_details); it does not send cache fields, so no guessed cache
+// names are decoded from the wire. The fields stay for internal accounting.
 type Usage struct {
 	InputTokens      int     `json:"input_tokens"`
 	OutputTokens     int     `json:"output_tokens"`
-	CacheReadTokens  int     `json:"cache_read_tokens,omitempty"`
-	CacheWriteTokens int     `json:"cache_write_tokens,omitempty"`
+	CacheReadTokens  int     `json:"-"`
+	CacheWriteTokens int     `json:"-"`
 	Cost             float64 `json:"cost"`
 }
 

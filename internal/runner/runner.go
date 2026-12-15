@@ -343,7 +343,6 @@ outer:
 				}
 				attemptFailure = rs.Title + ": " + attemptErr.Error()
 			}
-			r.recordAttemptTelemetry(ctx, plan, project, run.ID, rs)
 
 			outcome := r.judgeStep(ctx, rs)
 			dec := outcome.Decision
@@ -380,7 +379,6 @@ outer:
 						dec.Applied = true
 						stepReruns[rs.ID]++
 						retriesRun++
-						resetStepForRerun(rs)
 						attemptFailure = ""
 						rerun = true
 					}
@@ -401,7 +399,6 @@ outer:
 						activeModel = target
 						stepReruns[rs.ID]++
 						retriesRun++
-						resetStepForRerun(rs)
 						attemptFailure = ""
 						rerun = true
 					}
@@ -440,11 +437,16 @@ outer:
 				}
 			}
 			if stopRun {
+				r.recordAttemptTelemetry(ctx, plan, project, run.ID, rs)
 				break outer
 			}
 			if rerun {
+				r.recordAttemptTelemetry(ctx, plan, project, run.ID, rs)
+				resetStepForRerun(rs)
+				_ = r.store.UpdateRunStep(ctx, *rs)
 				continue attempts
 			}
+			r.recordAttemptTelemetry(ctx, plan, project, run.ID, rs)
 			if attemptFailure != "" {
 				failure = attemptFailure
 				break outer
@@ -911,6 +913,8 @@ type permissionLister interface {
 	Permissions(context.Context, string) ([]opencode.PermissionRequest, error)
 }
 
+var permissionPollInterval = 2 * time.Second
+
 // waitStep waits for opencode and, while waiting, polls pending tool
 // permissions so the person can be warned in Telegram even if the web UI is
 // closed. In mode on, low-risk permissions may be auto-approved by Jev after
@@ -926,15 +930,19 @@ func (r *Runner) waitStep(ctx context.Context, sessionID, directory, projectID, 
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- r.oc.Wait(waitCtx, sessionID) }()
-	ticker := time.NewTicker(2 * time.Second)
+	ticker := time.NewTicker(permissionPollInterval)
 	defer ticker.Stop()
 	telemetryOn := r.store.TelemetryEnabled(ctx)
 	seen := map[string]bool{}
-	eventIDs := map[string]string{}
-	pendingSince := time.Time{}
+	eventIDs := []string{}
 	finishWait := func() {
-		if telemetryOn && !pendingSince.IsZero() {
-			wait := int(time.Since(pendingSince).Milliseconds())
+		if !telemetryOn {
+			return
+		}
+		for _, id := range eventIDs {
+			qctx, qcancel := context.WithTimeout(context.Background(), 2*time.Second)
+			wait := r.store.TelemetryEventWaitMS(qctx, id)
+			qcancel()
 			if wait > 0 {
 				rs.PermissionWaitMS += wait
 			}
@@ -954,48 +962,30 @@ func (r *Runner) waitStep(ctx context.Context, sessionID, directory, projectID, 
 				continue
 			}
 			nowTime := time.Now()
-			pending := false
 			for _, item := range items {
-				if item.SessionID != sessionID {
-					continue
-				}
-				pending = true
-				if seen[item.ID] {
+				if item.SessionID != sessionID || seen[item.ID] {
 					continue
 				}
 				seen[item.ID] = true
+				eventID := ""
 				if telemetryOn {
-					id, _ := r.store.OpenTelemetryEventID(ctx, planner.TelemetryEvent{
+					id, err := r.store.OpenTelemetryEventID(ctx, planner.TelemetryEvent{
 						ProjectID: projectID, RunID: runID, StepID: rs.ID, SessionID: sessionID,
 						Kind: "permission", RefID: item.ID, CreatedAt: nowTime.UTC(),
 					})
-					if id != "" {
-						eventIDs[item.ID] = id
+					if err == nil && id != "" {
+						eventID = id
+						eventIDs = append(eventIDs, id)
 					}
 				}
 				if r.autoApprovePermission(ctx, directory, runID, rs, item) {
-					if telemetryOn {
-						if id := eventIDs[item.ID]; id != "" {
-							_ = r.store.ResolveTelemetryEventID(ctx, id, "jev", "once", nowTime.UTC(), 0)
-						}
+					if telemetryOn && eventID != "" {
+						_ = r.store.ResolveTelemetryEventID(ctx, eventID, "jev", "once", nowTime.UTC(), 0)
 					}
 					continue
 				}
 				if r.onPermission != nil {
 					go r.onPermission(context.Background(), projectID, runID, rs.ID, rs.Title, item)
-				}
-			}
-			if telemetryOn {
-				if pending {
-					if pendingSince.IsZero() {
-						pendingSince = nowTime
-					}
-				} else if !pendingSince.IsZero() {
-					wait := int(nowTime.Sub(pendingSince).Milliseconds())
-					if wait > 0 {
-						rs.PermissionWaitMS += wait
-					}
-					pendingSince = time.Time{}
 				}
 			}
 		}
@@ -1096,6 +1086,18 @@ func (r *Runner) appendPermissionDecision(ctx context.Context, projectID, runID 
 		record.ID = uuid.NewString()
 	}
 	if !r.store.TelemetryEnabled(ctx) {
+		// Minimal security audit when telemetry is off: only classification,
+		// risk/probability and auto-approval; never raw resources or improvement
+		// metrics/outcome.
+		record.Question = ""
+		record.Options = nil
+		record.Action = ""
+		record.Resources = nil
+		record.Probabilities = nil
+		record.SkippedReason = ""
+		record.FallbackReason = ""
+		record.Model = ""
+		record.ModelUsed = ""
 		record.InputTokens, record.OutputTokens = 0, 0
 		record.CacheReadTokens, record.CacheWriteTokens = 0, 0
 		record.CostUSD = 0
@@ -1105,7 +1107,19 @@ func (r *Runner) appendPermissionDecision(ctx context.Context, projectID, runID 
 		record.Damaging = false
 		record.WaitMS, record.ResolvedAt = 0, nil
 	}
-	rs.JevPermissions = append(rs.JevPermissions, record)
+	idx := -1
+	for i := range rs.JevPermissions {
+		if (record.ID != "" && rs.JevPermissions[i].ID == record.ID) ||
+			(record.RequestID != "" && rs.JevPermissions[i].RequestID == record.RequestID) {
+			idx = i
+			break
+		}
+	}
+	if idx >= 0 {
+		rs.JevPermissions[idx] = record
+	} else {
+		rs.JevPermissions = append(rs.JevPermissions, record)
+	}
 	if err := r.store.UpdateRunStep(ctx, *rs); err != nil {
 		r.logger.Warn("run.jev_permission_save", "step", rs.ID, "err", err)
 	}
@@ -1148,7 +1162,7 @@ func (r *Runner) autoApprovePermission(ctx context.Context, projectRoot, runID s
 	allowlisted := classification.Allowlisted
 	destructive := classification.Destructive
 	record := planner.JevPermissionDecision{
-		RequestID: item.ID, SessionID: item.SessionID, Mode: mode, Question: jev.PermissionQuestion, Options: jev.PermissionCriteria(),
+		ID: uuid.NewString(), RequestID: item.ID, SessionID: item.SessionID, Mode: mode, Question: jev.PermissionQuestion, Options: jev.PermissionCriteria(),
 		Action: item.Action, Resources: append([]string(nil), item.Resources...),
 		Threshold: r.jev.Threshold(), Allowlisted: allowlisted, Destructive: destructive, CreatedAt: now, Attempt: rs.Attempt,
 	}
@@ -1169,6 +1183,13 @@ func (r *Runner) autoApprovePermission(ctx context.Context, projectRoot, runID s
 	// and never sent to Jev for a verdict.
 	if mode == planner.JevModeOn && !allowlisted {
 		record.SkippedReason = "fuera de allowlist segura: siempre requiere humano"
+		r.appendPermissionDecision(ctx, projectID, runID, rs, record)
+		return false
+	}
+	// Shadow is a pure improvement measurement. With telemetry off it must not
+	// call Jev at all; keep only the deterministic minimal security audit.
+	if mode == planner.JevModeShadow && !r.store.TelemetryEnabled(ctx) {
+		record.SkippedReason = "telemetría apagada: sombra no consulta Jev"
 		r.appendPermissionDecision(ctx, projectID, runID, rs, record)
 		return false
 	}
@@ -1218,18 +1239,21 @@ func (r *Runner) autoApprovePermission(ctx context.Context, projectRoot, runID s
 		r.appendPermissionDecision(ctx, projectID, runID, rs, record)
 		return false
 	}
+	// Persist the audit before replying to opencode: a crash after the reply
+	// must never leave an auto-approval without a record.
+	record.AutoApproved = true
+	r.appendPermissionDecision(ctx, projectID, runID, rs, record)
 	replyCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	err = replier.ReplyPermission(replyCtx, item.SessionID, item.ID, "once", "")
 	cancel()
 	if err != nil {
+		record.AutoApproved = false
 		record.SkippedReason = "no se pudo responder a opencode: " + err.Error()
 		record.Fallback = true
 		record.FallbackReason = err.Error()
 		r.appendPermissionDecision(ctx, projectID, runID, rs, record)
 		return false
 	}
-	record.AutoApproved = true
-	r.appendPermissionDecision(ctx, projectID, runID, rs, record)
 	r.logger.Info("jev.permission_auto_approved", "run", runID, "step", rs.ID, "action", item.Action, "probability", decision.Probability)
 	return true
 }

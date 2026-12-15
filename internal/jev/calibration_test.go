@@ -70,8 +70,8 @@ func TestCalibrationBucketsWilsonAndActivationCriterion(t *testing.T) {
 		t.Fatalf("Wilson sin muestra = %f", WilsonUpper95(0, 0))
 	}
 	step := byType["step"]
-	if step.Total != 102 || step.Hits != 100 || step.FalseNegatives != 1 || step.Fallbacks != 1 ||
-		step.Labeled != 101 || step.Buckets[0].Total != 1 || step.Buckets[3].Hits != 100 ||
+	if step.Total != 101 || step.Hits != 100 || step.FalseNegatives != 1 || step.Fallbacks != 1 ||
+		step.Labeled != 101 || step.Buckets[0].Total != 0 || step.Buckets[3].Hits != 100 ||
 		step.Buckets[4].FalseNegatives != 1 {
 		t.Fatalf("step = %+v", step)
 	}
@@ -142,5 +142,51 @@ func TestCalibrationJSONLExportHasNoRawText(t *testing.T) {
 	}
 	if decoded["decision_id"] != "d1" || decoded["outcome"] != "correct" || decoded["action"] != "shell" {
 		t.Fatalf("decoded = %v", decoded)
+	}
+}
+
+func TestCalibrationExcludesPermissionsWithoutVerdictAndProbabilityZeroFallbacks(t *testing.T) {
+	records := []planner.JevAuditRecord{
+		{DecisionID: "manual-1", Type: "permission", Choice: "high", Risk: "high", Probability: 0, Outcome: planner.JevOutcomeIncorrect, OutcomeSource: planner.JevOutcomeSourceHuman},
+		{DecisionID: "manual-2", Type: "permission", Choice: "low", Risk: "low", Probability: 0, Outcome: planner.JevOutcomeCorrect, OutcomeSource: planner.JevOutcomeSourceHuman},
+		{DecisionID: "destructive", Type: "permission", Choice: "high", Risk: "high", Probability: 0, Outcome: planner.JevOutcomeIncorrect},
+		{DecisionID: "fallback", Type: "step", Fallback: true, FallbackReason: "api_key=secreto-123", Probability: 0},
+		{DecisionID: "real", Type: "permission", Choice: "low", Risk: "low", Probability: 0.95, Applied: true, AutoApproved: true, Allowlisted: true, Outcome: planner.JevOutcomeCorrect},
+	}
+	report := Calibrate("p1", records)
+	for _, typ := range report.Types {
+		if typ.Type == "step" && (typ.Total != 0 || typ.Buckets[0].Total != 0 || typ.Fallbacks != 1) {
+			t.Fatalf("step fallback prob0 contaminó buckets: %+v", typ)
+		}
+		if typ.Type == "permission" {
+			if typ.Total != 1 || typ.Labeled != 1 || typ.Hits != 1 || typ.FalsePositives != 0 || typ.FalseNegatives != 0 {
+				t.Fatalf("permisos sin veredicto contaminaron FP/FN/buckets: %+v", typ)
+			}
+			for _, b := range typ.Buckets {
+				if b.Label == "<0.70" && b.Total != 0 {
+					t.Fatalf("bucket <0.70 con permiso sin veredicto: %+v", b)
+				}
+			}
+		}
+	}
+}
+
+func TestLearningJSONLRedactsFallbackReason(t *testing.T) {
+	rows := []planner.LearningDecision{{
+		DecisionID: "d1", Type: "step", ProjectID: "p1", Probability: 0, Fallback: true,
+		FallbackReason: "fallo con api_key=secreto-123 en /home/alice/proyecto",
+	}}
+	raw, err := EncodeLearningJSONL(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	for _, forbidden := range []string{"secreto-123", "/home/alice"} {
+		if strings.Contains(text, forbidden) {
+			t.Fatalf("export filtró %q: %s", forbidden, text)
+		}
+	}
+	if !strings.Contains(text, "REDACTADO") {
+		t.Fatalf("export no redactó fallback_reason: %s", text)
 	}
 }

@@ -467,8 +467,6 @@ func (a *App) jevView(st state) {
 
 		ui.Text(fmt.Sprintf("Proveedor %s · modelo %s · umbral %.2f. La API key se cifra y nunca se muestra de vuelta.",
 			st.jev.ProviderLabel, st.jev.Model, st.jev.Threshold)).Style(muted)
-		a.jevTelemetryView(st)
-		a.jevCalibrationView(st)
 
 		if !st.jev.KeySet {
 			ui.Column().Style(card).Children(func() {
@@ -483,6 +481,8 @@ func (a *App) jevView(st state) {
 					})
 				})
 			})
+			a.jevTelemetryView(st)
+			a.jevCalibrationView(st)
 			return
 		}
 
@@ -534,6 +534,8 @@ func (a *App) jevView(st state) {
 				})
 			})
 		}
+		a.jevTelemetryView(st)
+		a.jevCalibrationView(st)
 	})
 }
 

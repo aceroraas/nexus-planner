@@ -403,3 +403,105 @@ func TestAssistantHumanPermissionReplyLinksSecurityOutcomeAndEvent(t *testing.T)
 		t.Fatalf("events = %+v", events)
 	}
 }
+
+func TestAssistantShadowTelemetryOffDoesNotCallJevForPermissions(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/reply") {
+			t.Error("sombra apagada no debe responder permisos")
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	store, _ := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	defer store.Close()
+	if _, err := store.SetTelemetryPreference(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	project, _ := store.CreateProject(ctx, planner.Project{Name: "Demo", Path: root, JevMode: planner.JevModeShadow})
+	fake := &fakeAssistantJev{configured: true, decision: assistantLowDecision(0.97)}
+	svc := New(store, opencode.NewClient(server.URL, ""), nil, nil)
+	svc.SetJev(fake)
+	item := opencode.PermissionRequest{ID: "req-shadow-off", SessionID: "ses-global", Action: "bash", Resources: []string{"go test ./..."}}
+	if svc.handleAssistantPermission(ctx, project.ID, root, planner.JevModeShadow, item) {
+		t.Fatal("shadow apagado no debe autoaprobar")
+	}
+	if fake.callCount() != 0 {
+		t.Fatalf("shadow con telemetría apagada llamó a Jev: %d", fake.callCount())
+	}
+	sec, err := store.SecurityPermissionAudits(ctx, project.ID)
+	if err != nil || len(sec) != 1 || sec[0].AutoApproved || sec[0].Action != "" || len(sec[0].Resources) != 0 {
+		t.Fatalf("auditoría mínima shadow = %+v, %v", sec, err)
+	}
+	if rows, _ := store.ListLearningDecisions(ctx, project.ID); len(rows) != 0 {
+		t.Fatalf("shadow apagado no debe aprender: %+v", rows)
+	}
+	if events, _ := store.TelemetryEvents(ctx, project.ID, ""); len(events) != 0 {
+		t.Fatalf("shadow apagado no debe guardar eventos: %+v", events)
+	}
+}
+
+func TestAssistantAutoApprovalAuditsBeforeReplyAndRollsBackOnFailure(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	store, _ := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	defer store.Close()
+	if _, err := store.SetTelemetryPreference(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	project, _ := store.CreateProject(ctx, planner.Project{Name: "Demo", Path: root, JevMode: planner.JevModeOn})
+	var mu sync.Mutex
+	checkedBeforeReply := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/reply") {
+			sec, _ := store.SecurityPermissionAudits(ctx, project.ID)
+			mu.Lock()
+			checkedBeforeReply = len(sec) == 1 && sec[0].AutoApproved
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	fake := &fakeAssistantJev{configured: true, decision: assistantLowDecision(0.97)}
+	svc := New(store, opencode.NewClient(server.URL, ""), nil, nil)
+	svc.SetJev(fake)
+	item := opencode.PermissionRequest{ID: "req-audit-before", SessionID: "ses-global", Action: "bash", Resources: []string{"go test ./..."}}
+	if !svc.handleAssistantPermission(ctx, project.ID, root, planner.JevModeOn, item) {
+		t.Fatal("debería autoaprobar")
+	}
+	mu.Lock()
+	checked := checkedBeforeReply
+	mu.Unlock()
+	if !checked {
+		t.Fatal("ReplyPermission no encontró la auditoría auto-aprobada persistida")
+	}
+
+	// If the reply fails, the pre-reply audit must be rolled back to not auto-approved.
+	store2, _ := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	defer store2.Close()
+	if _, err := store2.SetTelemetryPreference(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	project2, _ := store2.CreateProject(ctx, planner.Project{Name: "Demo2", Path: root, JevMode: planner.JevModeOn})
+	server2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/reply") {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server2.Close()
+	svc2 := New(store2, opencode.NewClient(server2.URL, ""), nil, nil)
+	svc2.SetJev(&fakeAssistantJev{configured: true, decision: assistantLowDecision(0.97)})
+	item2 := opencode.PermissionRequest{ID: "req-audit-fail", SessionID: "ses-global", Action: "bash", Resources: []string{"go test ./..."}}
+	if svc2.handleAssistantPermission(ctx, project2.ID, root, planner.JevModeOn, item2) {
+		t.Fatal("si falla el reply no debe quedar autoaprobado")
+	}
+	sec2, _ := store2.SecurityPermissionAudits(ctx, project2.ID)
+	if len(sec2) != 1 || sec2[0].AutoApproved {
+		t.Fatalf("auditoría tras fallo de reply = %+v", sec2)
+	}
+}

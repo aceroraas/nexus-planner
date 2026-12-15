@@ -449,8 +449,8 @@ En **Decisiones con Jev** (barra lateral):
     50.000 filas sin perder agregados.
   - **Métricas**: por paso/intento se guardan tokens entrada/salida, caché
     leída/escrita de opencode 2.5.1, razonamiento, costo, duración, espera
-    humana y espera de permiso; Jev guarda caché si su payload lo trae (el
-    payload real actual no lo envía). Outcomes enlazados al resultado real,
+    humana y espera de permiso; Jev solo persiste tokens/costo reales del
+    payload (no inventa campos de caché). Outcomes enlazados al intento real,
     reintento (`worked`/`failed`), decisiones humanas y aprobaciones.
   - **Calibración**: `GET /api/jev/calibration` (solo lectura, funciona sin key
     sobre agregados guardados) con buckets `<0.70`, `0.70-0.85`, `0.85-0.90`,

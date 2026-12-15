@@ -283,8 +283,9 @@ encima de 50.000 filas) y **auditoría de seguridad** de permisos
 
 Por paso/intento se guardan tokens de entrada/salida, caché leída/escrita de
 opencode (`tokens.cache.read`/`write`), razonamiento, costo, duración, espera
-humana y espera de permiso; los usages de Jev guardan caché solo si el payload
-del proveedor lo trae (hoy OpenRouter no lo envía). Cada decisión auditada se
+humana y espera de permiso; de Jev solo se persisten tokens de entrada/salida y
+costo reales (el payload actual de OpenRouter no envía campos de caché y no se
+inventan nombres). Cada decisión auditada se
 enlaza a su resultado real (completado/fallido, aprobado/rechazado humano,
 reintento funcionó o no); en shadow/bajo umbral/fallback/humano una propuesta
 correcta que no se aplicó es falso negativo. Permisos: `low` aprobado por
