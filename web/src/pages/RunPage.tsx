@@ -547,6 +547,9 @@ function StepDetail({
 }) {
   const [deciding, setDeciding] = useState(false)
   const [decideError, setDecideError] = useState<string | null>(null)
+  const decisions = step.jev_decisions?.length ? step.jev_decisions : step.jev_decision ? [step.jev_decision] : []
+  const lastDecision = decisions[decisions.length - 1]
+  const humanGate = step.status === 'waiting_approval' && lastDecision?.mode === 'on' && lastDecision?.choice === 'human' && lastDecision?.applied
   const decide = async (approved: boolean) => {
     if (deciding) return
     setDeciding(true)
@@ -578,15 +581,22 @@ function StepDetail({
       {step.status === 'waiting_approval' && (
         <div className="approval-bar">
           <div>
-            <strong>Este paso espera tu aprobación</strong>
-            <small>Revisá la instrucción y decidí si opencode puede ejecutarlo.</small>
+            <strong>{humanGate ? 'Jev pidió una decisión humana' : 'Este paso espera tu aprobación'}</strong>
+            <small>{humanGate ? 'Aprobá para continuar con el siguiente paso o rechazá para detener el run.' : 'Revisá la instrucción y decidí si opencode puede ejecutarlo.'}</small>
           </div>
-          <button className="btn btn-accent" disabled={deciding} onClick={() => void decide(true)}>Aprobar y ejecutar</button>
+          <button className="btn btn-accent" disabled={deciding} onClick={() => void decide(true)}>{humanGate ? 'Aprobar y continuar' : 'Aprobar y ejecutar'}</button>
           <button className="btn btn-ghost danger" disabled={deciding} onClick={() => void decide(false)}>Rechazar</button>
         </div>
       )}
       {decideError && <div className="error-box" role="alert">{decideError}</div>}
-      {step.jev_decision && <JevDecisionBox decision={step.jev_decision} />}
+      {decisions.map((decision, index) => (
+        <JevDecisionBox
+          key={`${decision.created_at}-${index}`}
+          decision={decision}
+          attempt={index + 1}
+          total={decisions.length}
+        />
+      ))}
       <div className="step-cite-row">
         <button className="btn btn-ghost" onClick={onCite}>Citar este paso en el chat</button>
         {canRetry && (step.status === 'failed' || step.status === 'pending') && (
@@ -628,15 +638,17 @@ function StepDetail({
   )
 }
 
-function JevDecisionBox({ decision }: { decision: JevDecision }) {
+function JevDecisionBox({ decision, attempt, total }: { decision: JevDecision; attempt: number; total: number }) {
   const percent = Math.round((decision.probability ?? 0) * 100)
   const thresholdPercent = Math.round((decision.threshold ?? 0) * 100)
+  const attemptBadge = total > 1 ? <span className="mini-badge">intento {attempt} de {total}</span> : null
   if (decision.fallback) {
     return (
       <div className="jev-decision fallback">
         <div className="jev-decision-head">
           <Brain size={14} aria-hidden="true" />
           <strong>Jev no disponible (fallback)</strong>
+          {attemptBadge}
           <span className="mini-badge">modo {jevModeLabel(decision.mode)}</span>
         </div>
         <p>
@@ -649,12 +661,14 @@ function JevDecisionBox({ decision }: { decision: JevDecision }) {
       </div>
     )
   }
-  const appliedLabel = decision.applied ? 'aplicada' : 'no aplicada (sombra)'
+  const appliedLabel = decision.mode === 'shadow' ? 'no aplicada (sombra)' : decision.applied ? 'aplicada' : 'no aplicada'
+  const verb = decision.applied ? 'eligió y se aplicó' : 'habría elegido'
   return (
     <div className="jev-decision">
       <div className="jev-decision-head">
         <Brain size={14} aria-hidden="true" />
         <strong>Decisión de Jev</strong>
+        {attemptBadge}
         <span className={`mini-badge ${decision.threshold_met ? 'jev-active' : 'jev-inactive'}`}>
           probabilidad {percent}% · {decision.threshold_met ? 'supera' : 'debajo del'} umbral {thresholdPercent}%
         </span>
@@ -662,8 +676,11 @@ function JevDecisionBox({ decision }: { decision: JevDecision }) {
       </div>
       <p>
         <strong>{decision.question || '¿Cumplió el objetivo del paso?'}</strong>{' '}
-        — habría elegido <strong>{jevActionLabel(decision.would_action || decision.choice)}</strong>.
+        — {verb} <strong>{jevActionLabel(decision.would_action || decision.choice)}</strong>.
       </p>
+      {decision.skipped_reason && (
+        <p className="jev-decision-meta">No aplicada: {decision.skipped_reason}.</p>
+      )}
       {decision.probabilities && Object.keys(decision.probabilities).length > 0 && (
         <div className="jev-decision-probs">
           {Object.entries(decision.probabilities).map(([key, value]) => (
@@ -815,7 +832,7 @@ function sameRun(a: Run, b: Run): boolean {
       step.cost_usd === other.cost_usd &&
       step.finished_at === other.finished_at &&
       step.session_id === other.session_id &&
-      JSON.stringify(step.jev_decision ?? null) === JSON.stringify(other.jev_decision ?? null)
+      JSON.stringify(step.jev_decisions ?? step.jev_decision ?? null) === JSON.stringify(other.jev_decisions ?? other.jev_decision ?? null)
     )
   })
 }

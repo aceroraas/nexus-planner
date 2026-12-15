@@ -38,11 +38,25 @@ type OpenCode interface {
 	Interrupt(ctx context.Context, sessionID string) error
 }
 
+const (
+	// MaxJevRetriesPerStep and MaxJevRetriesPerRun are hard caps independent
+	// of Jev: they stop retry/escalate loops even if Jev keeps asking again.
+	MaxJevRetriesPerStep = 2
+	MaxJevRetriesPerRun  = 5
+)
+
+var (
+	errRunCanceled   = errors.New("cancelado")
+	errStepRejected  = errors.New("paso rechazado")
+	errSessionFailed = errors.New("la sesión terminó con error")
+)
+
 type Runner struct {
 	store        *planner.Store
 	oc           OpenCode
 	logger       *slog.Logger
 	defaultModel string
+	strongModel  string
 	stepTimeout  time.Duration
 
 	mu           sync.Mutex
@@ -61,6 +75,11 @@ type Runner struct {
 
 // SetJev wires the optional Jev decision service for shadow/audit judgments.
 func (r *Runner) SetJev(j JevJudge) { r.jev = j }
+
+// SetStrongModel configures the escalation target used when Jev chooses
+// "escalate" in mode on. Empty means no explicit strong model: the runner
+// falls back to plan/default model only when it differs from the active one.
+func (r *Runner) SetStrongModel(model string) { r.strongModel = strings.TrimSpace(model) }
 
 func New(store *planner.Store, oc OpenCode, defaultModel string, stepTimeout time.Duration, logger *slog.Logger) *Runner {
 	if logger == nil {
@@ -223,7 +242,12 @@ func (r *Runner) execute(ctx context.Context, runID string) {
 	}
 
 	lastOutput := ""
-	var failure string
+	failure := ""
+	retriesRun := 0
+	stepReruns := map[string]int{}
+	escalatedSteps := map[string]bool{}
+
+outer:
 	for i := range run.Steps {
 		rs := &run.Steps[i]
 		if i < startAt {
@@ -241,172 +265,148 @@ func (r *Runner) execute(ctx context.Context, runID string) {
 			failure = "cancelado"
 			break
 		}
-		rs.Status = planner.StepRunning
-		now := time.Now().UTC()
-		rs.StartedAt = &now
-		_ = r.store.UpdateRunStep(ctx, *rs)
-		r.emitStep(plan.ProjectID, run.ID, run.Title, rs.Title, i+1, len(run.Steps), "running", "")
-
-		dir, derr := resolveDir(project.Path, rs.Directory)
-		if derr != nil {
-			r.failStep(rs, derr)
-			r.judgeStep(ctx, rs)
-			failure = rs.Title + ": " + derr.Error()
-			break
+		baseModel := strings.TrimSpace(rs.Model)
+		if baseModel == "" {
+			baseModel = strings.TrimSpace(plan.Model)
 		}
-		model := strings.TrimSpace(rs.Model)
-		if model == "" {
-			model = strings.TrimSpace(plan.Model)
-		}
-		if model == "" {
-			model = r.defaultModel
+		if baseModel == "" {
+			baseModel = r.defaultModel
 		}
 		effort := strings.TrimSpace(rs.Effort)
 		if effort == "" {
 			effort = strings.TrimSpace(plan.Effort)
 		}
+		activeModel := baseModel
 
-		if rs.Approval {
-			rs.Status = planner.StepWaiting
-			_ = r.store.UpdateRunStep(ctx, *rs)
-			run.Status = planner.RunWaiting
-			if err := r.store.UpdateRun(ctx, run); err != nil {
-				r.failStep(rs, err)
-				r.judgeStep(ctx, rs)
-				failure = rs.Title + ": " + err.Error()
-				break
+	attempts:
+		for {
+			if ctx.Err() != nil {
+				r.finishStepCanceled(ctx, rs)
+				failure = "cancelado"
+				break outer
 			}
-			if r.notify != nil {
-				go r.notify(context.Background(), plan.ProjectID, run.ID, rs.ID, rs.Title)
-			}
-			ch := make(chan bool, 1)
-			key := run.ID + "/" + rs.ID
-			r.mu.Lock()
-			r.approvals[key] = ch
-			r.mu.Unlock()
-			var approved bool
-			select {
-			case <-ctx.Done():
-				approved = false
-			case approved = <-ch:
-			}
-			r.mu.Lock()
-			delete(r.approvals, key)
-			r.mu.Unlock()
-			if !approved {
-				r.failStep(rs, fmt.Errorf("paso rechazado"))
-				r.judgeStep(ctx, rs)
-				failure = rs.Title + ": rechazado"
-				break
-			}
-			run.Status = planner.RunRunning
-			_ = r.store.UpdateRun(ctx, run)
 			rs.Status = planner.StepRunning
+			now := time.Now().UTC()
+			rs.StartedAt = &now
 			_ = r.store.UpdateRunStep(ctx, *rs)
-		}
+			r.emitStep(plan.ProjectID, run.ID, run.Title, rs.Title, i+1, len(run.Steps), "running", "")
 
-		title := fmt.Sprintf("%s · %s", plan.Name, rs.Title)
-		// Reload per step: "permitir siempre" en un paso aplica a los siguientes.
-		policies, _ := r.store.ToolPolicies(ctx, plan.ProjectID)
-		callCtx, callCancel := context.WithTimeout(ctx, 2*time.Minute)
-		session, serr := r.oc.CreateSession(callCtx, title, dir, model, effort, policies)
-		callCancel()
-		if serr != nil {
-			r.failStep(rs, fmt.Errorf("crear sesión opencode: %w", serr))
-			r.judgeStep(ctx, rs)
-			failure = rs.Title + ": " + serr.Error()
-			break
-		}
-		rs.SessionID = session.ID
-		_ = r.store.UpdateRunStep(ctx, *rs)
-
-		files, notes, cleanup, secErr := r.materializeSecrets(ctx, plan.ProjectID, run.ID, rs.ID, rs.Secrets)
-		if secErr != nil {
-			r.failStep(rs, secErr)
-			r.judgeStep(ctx, rs)
-			failure = rs.Title + ": " + secErr.Error()
-			break
-		}
-		if task != nil {
-			for _, a := range task.Attachments {
-				if a.ID == "" {
-					continue
-				}
-				path := r.store.AttachmentPath(a.ID)
-				if _, statErr := os.Stat(path); statErr == nil {
-					files = append(files, opencode.PromptFile{URI: "file://" + path, Name: a.Name})
+			attemptErr := r.runStepAttempt(ctx, plan, project, &run, task, rs, i, len(run.Steps), lastOutput, activeModel, effort)
+			if errors.Is(attemptErr, errRunCanceled) {
+				failure = "cancelado"
+				break outer
+			}
+			attemptFailure := ""
+			if attemptErr != nil {
+				if errors.Is(attemptErr, errStepRejected) {
+					r.failStep(rs, errStepRejected)
+					attemptFailure = rs.Title + ": rechazado"
+				} else {
+					if rs.Status != planner.StepFailed || rs.Error != attemptErr.Error() {
+						r.failStep(rs, attemptErr)
+					}
+					attemptFailure = rs.Title + ": " + attemptErr.Error()
 				}
 			}
-		}
-		prompt := composePrompt(plan, project, *rs, i, len(run.Steps), lastOutput, notes, task)
-		promptCtx, promptCancel := context.WithTimeout(ctx, 2*time.Minute)
-		perr := r.oc.Prompt(promptCtx, session.ID, prompt, rs.Skills, files)
-		promptCancel()
-		if perr != nil {
-			cleanup()
-			r.failStep(rs, fmt.Errorf("enviar prompt: %w", perr))
-			r.judgeStep(ctx, rs)
-			failure = rs.Title + ": " + perr.Error()
-			break
-		}
 
-		werr := r.waitStep(ctx, session.ID, project.Path, plan.ProjectID, run.ID, rs.ID, rs.Title)
-		cleanup()
-		if ctx.Err() != nil {
-			r.finishStepCanceled(ctx, rs)
-			failure = "cancelado"
-			break
-		}
-		if werr != nil {
-			_ = r.oc.Interrupt(context.Background(), session.ID)
-			r.failStep(rs, fmt.Errorf("esperar la sesión: %w", werr))
-			r.judgeStep(ctx, rs)
-			failure = rs.Title + ": " + werr.Error()
-			break
-		}
-
-		readCtx, readCancel := context.WithTimeout(ctx, 30*time.Second)
-		info, ierr := r.oc.Session(readCtx, session.ID)
-		readCancel()
-		if ierr == nil {
-			rs.InputTokens = info.Tokens.Input
-			rs.OutputTokens = info.Tokens.Output
-			rs.CostUSD = info.Cost
-			if info.Model != nil {
-				rs.ModelUsed = info.Model.ProviderID + "/" + info.Model.ID
-				if info.Model.Variant != "" {
-					rs.ModelUsed += "#" + info.Model.Variant
+			outcome := r.judgeStep(ctx, rs)
+			dec := outcome.Decision
+			rerun := false
+			stopRun := false
+			if dec != nil && outcome.Mode == planner.JevModeOn {
+				switch {
+				case dec.Fallback:
+					// Fallback: keep current behavior below.
+				case !dec.ThresholdMet:
+					dec.SkippedReason = fmt.Sprintf("probabilidad debajo del umbral %.2f", dec.Threshold)
+				case dec.Choice == jev.StepActionContinue:
+					dec.Applied = true
+					if rs.Status != planner.StepCompleted {
+						rs.Status = planner.StepCompleted
+						rs.Error = ""
+						finished := time.Now().UTC()
+						rs.FinishedAt = &finished
+						_ = r.store.UpdateRunStep(ctx, *rs)
+					}
+					attemptFailure = ""
+				case dec.Choice == jev.StepActionRetry:
+					if r.canRerun(rs.ID, stepReruns, retriesRun) {
+						dec.Applied = true
+						stepReruns[rs.ID]++
+						retriesRun++
+						resetStepForRerun(rs)
+						attemptFailure = ""
+						rerun = true
+					} else {
+						dec.SkippedReason = retryCapReason(rs.ID, retriesRun, stepReruns)
+					}
+				case dec.Choice == jev.StepActionEscalate:
+					target := r.escalationTarget(plan, activeModel)
+					if !escalatedSteps[rs.ID] && r.canRerun(rs.ID, stepReruns, retriesRun) && target != "" {
+						dec.Applied = true
+						escalatedSteps[rs.ID] = true
+						activeModel = target
+						stepReruns[rs.ID]++
+						retriesRun++
+						resetStepForRerun(rs)
+						attemptFailure = ""
+						rerun = true
+					} else {
+						switch {
+						case escalatedSteps[rs.ID]:
+							dec.SkippedReason = "este paso ya fue escalado una vez"
+						case target == "":
+							dec.SkippedReason = "no hay un modelo más fuerte configurado (NEXUS_JEV_STRONG_MODEL)"
+						default:
+							dec.SkippedReason = retryCapReason(rs.ID, retriesRun, stepReruns)
+						}
+					}
+				case dec.Choice == jev.StepActionHuman:
+					dec.Applied = true
+					r.syncLastDecision(rs)
+					_ = r.store.UpdateRunStep(ctx, *rs)
+					gateErr := r.gateStep(ctx, plan, &run, rs)
+					if gateErr != nil {
+						if errors.Is(gateErr, errStepRejected) {
+							r.failStep(rs, errStepRejected)
+							failure = rs.Title + ": rechazado"
+						} else {
+							r.failStep(rs, gateErr)
+							failure = rs.Title + ": " + gateErr.Error()
+						}
+						stopRun = true
+					} else {
+						rs.Status = planner.StepCompleted
+						rs.Error = ""
+						finished := time.Now().UTC()
+						rs.FinishedAt = &finished
+						attemptFailure = ""
+					}
+				default:
+					dec.SkippedReason = "opción desconocida: " + dec.Choice
 				}
 			}
+			r.syncLastDecision(rs)
+			if dec != nil {
+				if err := r.store.UpdateRunStep(ctx, *rs); err != nil {
+					r.logger.Warn("run.jev_decision_save", "step", rs.ID, "err", err)
+				}
+			}
+			if stopRun {
+				break outer
+			}
+			if rerun {
+				continue attempts
+			}
+			if attemptFailure != "" {
+				failure = attemptFailure
+				break outer
+			}
+			if rs.Status == planner.StepCompleted {
+				lastOutput = rs.Output
+			}
+			break attempts
 		}
-		readCtx, readCancel = context.WithTimeout(ctx, 30*time.Second)
-		msgs, merr := r.oc.Messages(readCtx, session.ID)
-		readCancel()
-		if merr != nil {
-			r.failStep(rs, fmt.Errorf("leer la sesión: %w", merr))
-			r.judgeStep(ctx, rs)
-			failure = rs.Title + ": " + merr.Error()
-			break
-		}
-		output := opencode.Output(msgs)
-		rs.Output = truncate(output, 64<<10)
-		if failedMessage(msgs) {
-			rs.Status = planner.StepFailed
-			rs.Error = "la sesión terminó con error"
-			finished := time.Now().UTC()
-			rs.FinishedAt = &finished
-			_ = r.store.UpdateRunStep(ctx, *rs)
-			r.judgeStep(ctx, rs)
-			failure = rs.Title + ": la sesión terminó con error"
-			break
-		}
-
-		rs.Status = planner.StepCompleted
-		finished := time.Now().UTC()
-		rs.FinishedAt = &finished
-		_ = r.store.UpdateRunStep(ctx, *rs)
-		r.judgeStep(ctx, rs)
-		lastOutput = output
 	}
 
 	status := planner.RunCompleted
@@ -433,17 +433,206 @@ func (r *Runner) execute(ctx context.Context, runID string) {
 	}
 }
 
-// judgeStep records Jev's judgment when the snapshot mode is shadow or on.
-// In Entrega 2 the judgment is never applied (Applied=false): the run keeps
-// its existing result. A provider error is recorded as a fallback; no key
-// configured means no trace at all.
-func (r *Runner) judgeStep(ctx context.Context, rs *planner.RunStep) {
-	if r.jev == nil || ctx.Err() != nil {
+func (r *Runner) runStepAttempt(ctx context.Context, plan planner.Plan, project planner.Project, run *planner.Run, task *planner.Task, rs *planner.RunStep, index, total int, lastOutput, model, effort string) error {
+	dir, err := resolveDir(project.Path, rs.Directory)
+	if err != nil {
+		return err
+	}
+	if rs.Approval {
+		if err := r.gateStep(ctx, plan, run, rs); err != nil {
+			return err
+		}
+		rs.Status = planner.StepRunning
+		_ = r.store.UpdateRunStep(ctx, *rs)
+	}
+
+	title := fmt.Sprintf("%s · %s", plan.Name, rs.Title)
+	// Reload per step: "permitir siempre" en un paso aplica a los siguientes.
+	policies, _ := r.store.ToolPolicies(ctx, plan.ProjectID)
+	callCtx, callCancel := context.WithTimeout(ctx, 2*time.Minute)
+	session, serr := r.oc.CreateSession(callCtx, title, dir, model, effort, policies)
+	callCancel()
+	if serr != nil {
+		return fmt.Errorf("crear sesión opencode: %w", serr)
+	}
+	rs.SessionID = session.ID
+	_ = r.store.UpdateRunStep(ctx, *rs)
+
+	files, notes, cleanup, secErr := r.materializeSecrets(ctx, plan.ProjectID, run.ID, rs.ID, rs.Secrets)
+	if secErr != nil {
+		return secErr
+	}
+	if task != nil {
+		for _, a := range task.Attachments {
+			if a.ID == "" {
+				continue
+			}
+			path := r.store.AttachmentPath(a.ID)
+			if _, statErr := os.Stat(path); statErr == nil {
+				files = append(files, opencode.PromptFile{URI: "file://" + path, Name: a.Name})
+			}
+		}
+	}
+	prompt := composePrompt(plan, project, *rs, index, total, lastOutput, notes, task)
+	promptCtx, promptCancel := context.WithTimeout(ctx, 2*time.Minute)
+	perr := r.oc.Prompt(promptCtx, session.ID, prompt, rs.Skills, files)
+	promptCancel()
+	if perr != nil {
+		cleanup()
+		return fmt.Errorf("enviar prompt: %w", perr)
+	}
+
+	werr := r.waitStep(ctx, session.ID, project.Path, plan.ProjectID, run.ID, rs.ID, rs.Title)
+	cleanup()
+	if ctx.Err() != nil {
+		r.finishStepCanceled(ctx, rs)
+		return errRunCanceled
+	}
+	if werr != nil {
+		_ = r.oc.Interrupt(context.Background(), session.ID)
+		return fmt.Errorf("esperar la sesión: %w", werr)
+	}
+
+	readCtx, readCancel := context.WithTimeout(ctx, 30*time.Second)
+	info, ierr := r.oc.Session(readCtx, session.ID)
+	readCancel()
+	if ierr == nil {
+		rs.InputTokens = info.Tokens.Input
+		rs.OutputTokens = info.Tokens.Output
+		rs.CostUSD = info.Cost
+		if info.Model != nil {
+			rs.ModelUsed = info.Model.ProviderID + "/" + info.Model.ID
+			if info.Model.Variant != "" {
+				rs.ModelUsed += "#" + info.Model.Variant
+			}
+		}
+	}
+	readCtx, readCancel = context.WithTimeout(ctx, 30*time.Second)
+	msgs, merr := r.oc.Messages(readCtx, session.ID)
+	readCancel()
+	if merr != nil {
+		return fmt.Errorf("leer la sesión: %w", merr)
+	}
+	output := opencode.Output(msgs)
+	rs.Output = truncate(output, 64<<10)
+	if failedMessage(msgs) {
+		rs.Status = planner.StepFailed
+		rs.Error = errSessionFailed.Error()
+		finished := time.Now().UTC()
+		rs.FinishedAt = &finished
+		_ = r.store.UpdateRunStep(ctx, *rs)
+		return errSessionFailed
+	}
+
+	rs.Status = planner.StepCompleted
+	finished := time.Now().UTC()
+	rs.FinishedAt = &finished
+	_ = r.store.UpdateRunStep(ctx, *rs)
+	return nil
+}
+
+func (r *Runner) gateStep(ctx context.Context, plan planner.Plan, run *planner.Run, rs *planner.RunStep) error {
+	rs.Status = planner.StepWaiting
+	_ = r.store.UpdateRunStep(ctx, *rs)
+	run.Status = planner.RunWaiting
+	if err := r.store.UpdateRun(ctx, *run); err != nil {
+		return err
+	}
+	if r.notify != nil {
+		go r.notify(context.Background(), plan.ProjectID, run.ID, rs.ID, rs.Title)
+	}
+	ch := make(chan bool, 1)
+	key := run.ID + "/" + rs.ID
+	r.mu.Lock()
+	r.approvals[key] = ch
+	r.mu.Unlock()
+	var approved bool
+	select {
+	case <-ctx.Done():
+		approved = false
+	case approved = <-ch:
+	}
+	r.mu.Lock()
+	delete(r.approvals, key)
+	r.mu.Unlock()
+	if !approved {
+		return errStepRejected
+	}
+	run.Status = planner.RunRunning
+	if err := r.store.UpdateRun(ctx, *run); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (r *Runner) canRerun(stepID string, stepReruns map[string]int, retriesRun int) bool {
+	return stepReruns[stepID] < MaxJevRetriesPerStep && retriesRun < MaxJevRetriesPerRun
+}
+
+func retryCapReason(stepID string, retriesRun int, stepReruns map[string]int) string {
+	if stepReruns[stepID] >= MaxJevRetriesPerStep {
+		return fmt.Sprintf("tope de %d reintentos por paso alcanzado", MaxJevRetriesPerStep)
+	}
+	if retriesRun >= MaxJevRetriesPerRun {
+		return fmt.Sprintf("tope de %d reintentos por run alcanzado", MaxJevRetriesPerRun)
+	}
+	return "no se puede reintentar"
+}
+
+func resetStepForRerun(rs *planner.RunStep) {
+	rs.PriorInputTokens += rs.InputTokens
+	rs.PriorOutputTokens += rs.OutputTokens
+	rs.PriorCostUSD += rs.CostUSD
+	if rs.SessionID != "" {
+		rs.PriorSessionIDs = append(rs.PriorSessionIDs, rs.SessionID)
+	}
+	rs.Status = planner.StepPending
+	rs.SessionID = ""
+	rs.Output = ""
+	rs.Error = ""
+	rs.ModelUsed = ""
+	rs.InputTokens = 0
+	rs.OutputTokens = 0
+	rs.CostUSD = 0
+	rs.StartedAt = nil
+	rs.FinishedAt = nil
+}
+
+func (r *Runner) escalationTarget(plan planner.Plan, current string) string {
+	current = strings.TrimSpace(current)
+	for _, candidate := range []string{r.strongModel, plan.Model, r.defaultModel} {
+		candidate = strings.TrimSpace(candidate)
+		if candidate != "" && candidate != current {
+			return candidate
+		}
+	}
+	return ""
+}
+
+type judgeOutcome struct {
+	Mode     string
+	Decision *planner.JevDecision
+}
+
+func (r *Runner) syncLastDecision(rs *planner.RunStep) {
+	if len(rs.JevDecisions) == 0 {
 		return
+	}
+	last := rs.JevDecisions[len(rs.JevDecisions)-1]
+	rs.JevDecision = &last
+}
+
+// judgeStep records Jev's judgment when the snapshot mode is shadow or on.
+// Shadow never applies it. Mode on may apply it in execute after honoring the
+// threshold, retry caps and human gate. A provider error is recorded as a
+// fallback; no key configured means no trace at all.
+func (r *Runner) judgeStep(ctx context.Context, rs *planner.RunStep) judgeOutcome {
+	if r.jev == nil || ctx.Err() != nil {
+		return judgeOutcome{}
 	}
 	mode := strings.TrimSpace(rs.JevMode)
 	if mode != planner.JevModeShadow && mode != planner.JevModeOn {
-		return
+		return judgeOutcome{}
 	}
 	decision, err := r.jev.JudgeStep(ctx, jev.StepInput{
 		Title:        rs.Title,
@@ -455,11 +644,12 @@ func (r *Runner) judgeStep(ctx context.Context, rs *planner.RunStep) {
 		CostUSD:      rs.CostUSD,
 	})
 	now := time.Now().UTC()
+	var record planner.JevDecision
 	if err != nil {
 		if errors.Is(err, jev.ErrNotConfigured) {
-			return
+			return judgeOutcome{}
 		}
-		rs.JevDecision = &planner.JevDecision{
+		record = planner.JevDecision{
 			Mode:           mode,
 			Question:       jev.StepQuestion,
 			Options:        jev.StepCriteria(),
@@ -470,7 +660,7 @@ func (r *Runner) judgeStep(ctx context.Context, rs *planner.RunStep) {
 			CreatedAt:      now,
 		}
 	} else {
-		rs.JevDecision = &planner.JevDecision{
+		record = planner.JevDecision{
 			Mode:          mode,
 			Question:      decision.Question,
 			Options:       decision.Options,
@@ -491,9 +681,9 @@ func (r *Runner) judgeStep(ctx context.Context, rs *planner.RunStep) {
 			CreatedAt:     now,
 		}
 	}
-	if updateErr := r.store.UpdateRunStep(context.Background(), *rs); updateErr != nil {
-		r.logger.Warn("run.jev_decision_save", "step", rs.ID, "err", updateErr)
-	}
+	rs.JevDecisions = append(rs.JevDecisions, record)
+	r.syncLastDecision(rs)
+	return judgeOutcome{Mode: mode, Decision: &rs.JevDecisions[len(rs.JevDecisions)-1]}
 }
 
 type permissionLister interface {

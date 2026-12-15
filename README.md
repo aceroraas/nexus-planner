@@ -262,6 +262,7 @@ make test       # Go -race + build de la UI
 | `NEXUS_OPENCODE_BIN` | `opencode` | Binario de opencode a lanzar |
 | `NEXUS_LOG_LEVEL` | `info` | `debug`, `info`, `warn` o `error` |
 | `NEXUS_DEFAULT_MODEL` | — | Modelo por defecto de los pasos |
+| `NEXUS_JEV_STRONG_MODEL` | — | Modelo fuerte al que escala Jev en modo `on` (si falta, usa plan/default solo si es distinto) |
 | `NEXUS_STEP_TIMEOUT` | `1800` | Timeout por paso, en segundos |
 | `NEXUS_AUTH_USER` | `nexus` | Usuario de Basic Auth |
 | `NEXUS_AUTH_PASSWORD` | — | Password de Basic Auth; vacío desactiva auth |
@@ -319,8 +320,23 @@ En **Decisiones con Jev** (barra lateral):
   habría tomado, modelo usado, latencia y costo del juicio; no cambia el
   resultado del run. Si Jev falla o no responde (timeout 2 s, sin reintentos),
   se registra el fallback y el run sigue normal; sin key no se registra nada.
-- **Actuación sobre el run** (`on`): llega en la entrega siguiente; por ahora
-  guarda y audita el juicio sin aplicarlo igual que sombra.
+- **Actuación sobre el run** (`on`): si la probabilidad de la opción elegida
+  alcanza el umbral **0.90**, aplica la acción de Jev:
+  - **continuar**: acepta el resultado del paso y sigue con el siguiente (también
+    si opencode había marcado error).
+  - **reintentar**: vuelve a ejecutar el mismo paso con tope duro de **2
+    reintentos por paso** y **5 por run** (`MaxJevRetriesPerStep`,
+    `MaxJevRetriesPerRun`); al tocar el tope sigue el comportamiento actual y lo
+    audita con el motivo.
+  - **escalar**: reintenta el paso con el modelo fuerte configurado en
+    `NEXUS_JEV_STRONG_MODEL` (o plan/default si difiere del actual), una vez por
+    paso y respetando los topes.
+  - **pedir humano**: pausa el run en `waiting_approval`, notifica por el canal
+    de aprobación existente (Telegram/web) y espera; aprobar continúa, rechazar
+    detiene el run.
+  - Si Jev falla o queda debajo del umbral, no actúa: fallback al comportamiento
+    actual con el motivo auditado. Cada intento queda en `jev_decisions` con la
+    acción aplicada o salteada, manteniendo la historia completa del paso.
 
 ## Seguridad
 

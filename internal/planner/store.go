@@ -952,12 +952,22 @@ func (s *Store) ListRunSteps(ctx context.Context, runID string) ([]RunStep, erro
 		rs.Approval = approval == 1
 		rs.StartedAt = parseStampPtr(started)
 		rs.FinishedAt = parseStampPtr(finished)
-		if strings.TrimSpace(jevDecision) != "" {
-			var d JevDecision
-			if err := json.Unmarshal([]byte(jevDecision), &d); err != nil {
-				return nil, fmt.Errorf("decode jev_decision: %w", err)
+		if raw := strings.TrimSpace(jevDecision); raw != "" {
+			if strings.HasPrefix(raw, "[") {
+				if err := json.Unmarshal([]byte(raw), &rs.JevDecisions); err != nil {
+					return nil, fmt.Errorf("decode jev_decisions: %w", err)
+				}
+			} else {
+				var d JevDecision
+				if err := json.Unmarshal([]byte(raw), &d); err != nil {
+					return nil, fmt.Errorf("decode jev_decision: %w", err)
+				}
+				rs.JevDecisions = []JevDecision{d}
 			}
-			rs.JevDecision = &d
+			if len(rs.JevDecisions) > 0 {
+				last := rs.JevDecisions[len(rs.JevDecisions)-1]
+				rs.JevDecision = &last
+			}
 		}
 		out = append(out, rs)
 	}
@@ -1098,15 +1108,23 @@ func (s *Store) UpdateRunStep(ctx context.Context, rs RunStep) error {
 		finished = stamp(*rs.FinishedAt)
 	}
 	decision := ""
-	if rs.JevDecision != nil {
+	if len(rs.JevDecisions) > 0 {
+		raw, err := json.Marshal(rs.JevDecisions)
+		if err != nil {
+			return err
+		}
+		decision = string(raw)
+	} else if rs.JevDecision != nil {
 		raw, err := json.Marshal(rs.JevDecision)
 		if err != nil {
 			return err
 		}
 		decision = string(raw)
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE run_steps SET status=?,session_id=?,output=?,error=?,model_used=?,input_tokens=?,output_tokens=?,cost_usd=?,started_at=?,finished_at=?,jev_decision=? WHERE id=?`,
-		rs.Status, rs.SessionID, rs.Output, rs.Error, rs.ModelUsed, rs.InputTokens, rs.OutputTokens, rs.CostUSD, started, finished, decision, rs.ID)
+	_, err := s.db.ExecContext(ctx, `UPDATE run_steps SET status=?,session_id=?,output=?,error=?,model_used=?,input_tokens=?,output_tokens=?,cost_usd=?,prior_input_tokens=?,prior_output_tokens=?,prior_cost_usd=?,prior_session_ids=?,started_at=?,finished_at=?,jev_decision=? WHERE id=?`,
+		rs.Status, rs.SessionID, rs.Output, rs.Error, rs.ModelUsed, rs.InputTokens, rs.OutputTokens, rs.CostUSD,
+		rs.PriorInputTokens, rs.PriorOutputTokens, rs.PriorCostUSD, encodeSkills(rs.PriorSessionIDs),
+		started, finished, decision, rs.ID)
 	return err
 }
 

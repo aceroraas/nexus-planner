@@ -419,7 +419,13 @@ Proyecto, y en plan y paso con herencia visible; el runner en sombra pide el
 juicio al terminar cada paso y lo muestra en el run (probabilidad, umbral 0.90,
 acción propuesta, modo y fallback si Jev falla) sin alterar el resultado.
 
-**Prioridad:** P1 (siguiente: actuación real con umbral, reintentos y Telegram).
+**Hecho (Entrega 3):** modo `on` aplica la decisión si supera el umbral 0.90:
+continuar, reintentar con topes duros (2 por paso, 5 por run), escalar a modelo
+fuerte (`NEXUS_JEV_STRONG_MODEL`) o pedir humano (pausa `waiting_approval`,
+botones de continuar/rechazar y notificación por Telegram). El run muestra el
+historial de intentos y decisiones aplicadas o salteadas con su motivo.
+
+**Prioridad:** P1 (siguiente: fallos/permisos en Entrega 4).
 
 ---
 

@@ -1,10 +1,13 @@
 # Decisiones con Jev (Jev Ready) — plan de entregas
 
 Fecha: 2026-12-14
-Estado: Entrega 1 en PR #29 (`feat/decisiones-con-jev-entrega-1`); Entrega 2
-implementada en `feat/decisiones-con-jev-entrega-2` (pendiente de PR tras el
-merge de la Entrega 1); Entregas 3–5 pendientes, cada una en su propia rama/PR
-contra `main`.
+Estado: Entregas 1 y 2 mergeadas en `development` (PR #29 y #30). Entrega 3
+implementada en `feat/decisiones-con-jev-entrega-3` (sale de `development`); Entregas 4–5 pendientes, cada una en su propia rama/PR contra `development`.
+
+Flujo acordado: features nuevas salen de `main`, las entregas continuas salen
+de `development`. Las PR se revisan contra `development`; cuando todo
+`development` está en verde y aprobado pasa a `main`. Si una PR toca código de
+la suite, sube `VERSION` según el guard del CI.
 
 ## Intención
 
@@ -87,17 +90,26 @@ latencia extra.
 - Aceptación: una semana de runs en sombra comparables contra decisiones
   humanas.
 
-### Entrega 3 — Activación con umbral
+### Entrega 3 — Activación con umbral (implementada en `feat/decisiones-con-jev-entrega-3`)
 
-- [ ] Modo `on`: continuar/reintentar/escalar/pedir humano según probabilidad y
-      umbral 0.90.
-- [ ] Tope duro de reintentos por nodo y por run (independiente de Jev).
-- [ ] Notificación Telegram cuando Jev pide humano, reusando el canal existente.
-- [ ] Fallback total ante error/timeout/umbral bajo, auditado.
-- [ ] Tests: umbral sobre `probabilities[choice]`, bucle de reintentos cortado,
-      fallback, auditoría completa.
+- [x] Modo `on`: continuar/reintentar/escalar/pedir humano según probabilidad y
+      umbral 0.90 sobre `probabilities[choice]`.
+- [x] Tope duro de reintentos por nodo (2) y por run (5), independientes de Jev;
+      al tocar el tope sigue el comportamiento actual con motivo auditado.
+- [x] Escalar a modelo fuerte con `NEXUS_JEV_STRONG_MODEL` (o plan/default si
+      difiere del activo), una vez por paso y respetando los topes.
+- [x] Pedir humano pausa en `waiting_approval`, reusa el canal de aprobación
+      existente (UI + Telegram) y al aprobar continúa / al rechazar falla.
+- [x] Fallback total ante error/timeout/umbral bajo, auditado; sin key no hay
+      rastro.
+- [x] Historial completo de decisiones por paso (`jev_decisions`) con acción
+      aplicada o salteada y motivo; UI web y desktop muestran todos los intentos.
+- [x] Tests: umbral, ramas continue/retry/escalate/human, tope por paso, tope
+      por run, fallback, sin key, auditoría/costos/tokens previos.
 - Aceptación: el mismo plan corre con Jev apagado, en sombra y activo, con
   resultados auditables.
+- Nota de implementación: `VERSION` sube a `0.4.0` por el guard de CI del flujo
+  `development`.
 
 ### Entrega 4 — Fallos y permisos
 
@@ -138,6 +150,6 @@ cd web && npm run build
 cd desktop && GOTOOLCHAIN=go1.27.3 go test -race ./... && GOTOOLCHAIN=go1.27.3 go vet ./...
 ```
 
-Cada entrega va en su propia rama y PR chico contra `main`, con tests y
+Cada entrega va en su propia rama y PR chico contra `development`, con tests y
 documentación actualizados en el mismo PR. Sin commit, push ni merge sin ok de
 RAAS.

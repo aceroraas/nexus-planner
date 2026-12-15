@@ -1045,7 +1045,7 @@ function ProjectEditModal({
         </label>
         <p className="hint">
           Requiere la API key configurada en <strong>Decisiones con Jev</strong>. El plan y los pasos heredan este modo
-          salvo que lo sobrescriban. En modo sombra Jev registra su juicio en el run sin actuar.
+          salvo que lo sobrescriban. En sombra Jev registra su juicio sin actuar; activo decide con umbral 0.90 y topes de reintentos.
         </p>
         <label>
           Detalle / objetivo

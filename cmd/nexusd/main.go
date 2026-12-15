@@ -97,6 +97,7 @@ func main() {
 	mcpStore := mcpconfig.NewGlobal()
 	jevSvc := jev.NewService(store, secVault, jev.Options{Logger: logger})
 	run.SetJev(jevSvc)
+	run.SetStrongModel(cfg.JevStrongModel)
 	// Una sola comprobación cacheada al arrancar; sin key no llama a nadie.
 	go jevSvc.Startup(ctx)
 	assistantSvc := assistant.New(store, oc.Client(), run, logger)

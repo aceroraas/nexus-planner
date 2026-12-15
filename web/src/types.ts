@@ -69,6 +69,7 @@ export type JevDecision = {
   threshold_met: boolean
   would_action?: string
   applied: boolean
+  skipped_reason?: string
   fallback: boolean
   fallback_reason?: string
   model?: string
@@ -130,6 +131,7 @@ export type RunStep = {
   started_at?: string | null
   finished_at?: string | null
   jev_decision?: JevDecision
+  jev_decisions?: JevDecision[]
 }
 
 export type Run = {
