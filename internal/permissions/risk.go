@@ -187,7 +187,10 @@ func resolvedExistingPath(raw, root string, wantDir bool) bool {
 	if wantDir {
 		return info.IsDir()
 	}
-	return info.Mode().IsRegular()
+	if !info.Mode().IsRegular() {
+		return false
+	}
+	return !hardlinked(info)
 }
 
 func allowlistedWrite(resources []string, projectRoot string) bool {
@@ -231,6 +234,9 @@ func allowlistedWrite(resources []string, projectRoot string) bool {
 		// If the target already exists, reject symlinks and directories.
 		if info, err := os.Lstat(abs); err == nil {
 			if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
+				return false
+			}
+			if info.Mode().IsRegular() && hardlinked(info) {
 				return false
 			}
 			resolvedTarget, err := filepath.EvalSymlinks(abs)
@@ -355,36 +361,104 @@ func allowlistedCommand(resources []string, projectRoot string) bool {
 	}
 }
 
+func gitSafeArg(arg, projectRoot string) bool {
+	low := strings.ToLower(arg)
+	if strings.HasPrefix(arg, "-O") {
+		return false
+	}
+	for _, blocked := range []string{"--output", "-o", "--ext-diff", "--textconv", "--open-files-in-pager", "--exec-path", "--pager", "--upload-pack"} {
+		if low == blocked || strings.HasPrefix(low, blocked+"=") {
+			return false
+		}
+	}
+	if strings.HasPrefix(low, "--open-files-in-pager") {
+		return false
+	}
+	return tokenPathSafe(arg, projectRoot)
+}
+
+func gitCountFlag(arg string) bool {
+	if len(arg) < 2 || arg[0] != '-' {
+		return false
+	}
+	rest := arg[1:]
+	if strings.HasPrefix(rest, "n") {
+		rest = rest[1:]
+	}
+	if rest == "" {
+		return false
+	}
+	for _, r := range rest {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func allowlistedGit(args []string, projectRoot string) bool {
 	if len(args) == 0 {
 		return false
 	}
 	sub := args[0]
-	switch sub {
-	case "status", "diff", "log", "show", "rev-parse", "grep", "ls-files":
-	default:
-		return false
-	}
 	rest := args[1:]
-	for _, arg := range rest {
-		low := strings.ToLower(arg)
-		// -O<cmd> (attached pager command) and variants must be rejected.
-		if strings.HasPrefix(arg, "-O") {
-			return false
-		}
-		for _, blocked := range []string{"--output", "-o", "--ext-diff", "--textconv", "--open-files-in-pager", "--exec-path", "--pager", "--upload-pack"} {
-			if low == blocked || strings.HasPrefix(low, blocked+"=") {
+	switch sub {
+	case "status", "rev-parse", "ls-files":
+		for _, arg := range rest {
+			if !gitSafeArg(arg, projectRoot) {
 				return false
 			}
 		}
-		if strings.HasPrefix(low, "--open-files-in-pager") {
-			return false
+		return true
+	case "log":
+		// Solo metadatos: sin parches ni salida de contenido.
+		for i := 0; i < len(rest); i++ {
+			arg := rest[i]
+			switch {
+			case arg == "--oneline" || arg == "--stat" || arg == "--name-only" || arg == "--name-status":
+				continue
+			case arg == "-n":
+				if i+1 >= len(rest) || !gitCountFlag("-"+rest[i+1]) {
+					return false
+				}
+				i++
+			case gitCountFlag(arg):
+				continue
+			case strings.HasPrefix(arg, "--max-count="):
+				if !gitCountFlag("-" + strings.TrimPrefix(arg, "--max-count=")) {
+					return false
+				}
+			case strings.HasPrefix(arg, "-"):
+				return false
+			default:
+				if !gitSafeArg(arg, projectRoot) {
+					return false
+				}
+			}
 		}
-		if !tokenPathSafe(arg, projectRoot) {
-			return false
+		return true
+	case "diff":
+		// diff sin flag de metadatos imprime parches; exigir al menos una.
+		hasMetadata := false
+		for _, arg := range rest {
+			switch arg {
+			case "--stat", "--name-only", "--name-status":
+				hasMetadata = true
+			default:
+				if strings.HasPrefix(arg, "-") {
+					return false
+				}
+				if !gitSafeArg(arg, projectRoot) {
+					return false
+				}
+			}
 		}
+		return hasMetadata
+	default:
+		// show, grep y cualquier otro subcomando quedan fuera: pueden
+		// imprimir contenido versionado (incluido .env) sin nombrarlo.
+		return false
 	}
-	return true
 }
 
 func allowlistedGo(args []string, projectRoot string) bool {
@@ -416,6 +490,9 @@ func allowlistedGo(args []string, projectRoot string) bool {
 			default:
 				return false
 			}
+		}
+		if !strings.HasPrefix(arg, ".") {
+			return false
 		}
 		if !tokenPathSafe(arg, projectRoot) {
 			return false

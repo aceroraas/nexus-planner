@@ -71,10 +71,14 @@ func TestCanAutoApproveAllowlist(t *testing.T) {
 		{"bash", "make test"},
 		{"bash", "git status"},
 		{"bash", "git diff --stat"},
-		{"bash", "git log -5"},
-		{"bash", "git show HEAD"},
+		{"bash", "git log --oneline"},
+		{"bash", "git log --stat -5"},
+		{"bash", "git log --max-count=5 --name-only"},
 		{"bash", "git rev-parse HEAD"},
-		{"bash", "git grep foo"},
+		{"bash", "git ls-files"},
+		{"bash", "git diff --stat"},
+		{"bash", "git diff --name-only HEAD"},
+		{"bash", "git diff --name-status"},
 		{"bash", "ls -l"},
 		{"bash", "cat README.md"},
 		{"bash", "rg foo internal/foo.go"},
@@ -206,6 +210,19 @@ func TestCanAutoApproveAllowlist(t *testing.T) {
 	} {
 		if CanAutoApprove(req, root) {
 			t.Fatalf("symlink no debe estar en allowlist: %+v", req)
+		}
+	}
+	// Hardlink dentro del proyecto a un archivo de fuera: siempre humano.
+	hard := filepath.Join(root, "hardlink_secret.txt")
+	if err := os.Link(outsideFile, hard); err == nil {
+		for _, req := range []opencode.PermissionRequest{
+			{Action: "write", Resources: []string{"hardlink_secret.txt"}},
+			{Action: "edit", Resources: []string{hard}},
+			{Action: "bash", Resources: []string{"cat hardlink_secret.txt"}},
+		} {
+			if CanAutoApprove(req, root) {
+				t.Fatalf("hardlink no debe estar en allowlist: %+v", req)
+			}
 		}
 	}
 	// Un symlink que apunta dentro del proyecto a un archivo normal puede leerse.

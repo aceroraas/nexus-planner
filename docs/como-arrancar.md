@@ -207,9 +207,12 @@ permisos es una **allowlist determinística local primero**: solo comandos
 conocidos seguros (tests/builds, git de lectura, lectura acotada) y
 `edit`/`write` dentro del proyecto sin `.git`/`.github`/`.env`/credenciales,
 sin globs, sin recursión/hidden en `grep`/`rg`, con flags allowlisted en
-`pytest`/`grep`/`rg` y resolviendo symlinks para que no escapen del proyecto ni
-apunten a secretos (`cat`/`edit`/`write` y también `git show HEAD:.env`), pueden
-consultarse con Jev; todo lo demás va directo a humano sin preguntar a Jev. Si
+`pytest`/`grep`/`rg`, paquetes Go solo relativos al módulo, sin hardlinks y
+resolviendo symlinks para que no escapen del proyecto ni apunten a secretos,
+pueden consultarse con Jev. Git queda en metadatos (`status`/`rev-parse`/
+`ls-files`; `log` con `--oneline/--stat/--name-only/--name-status`; `diff` solo
+con `--stat/--name-only/--name-status`): `show`, `grep`, parches y diff de
+contenido van a humano. Todo lo demás va directo a humano sin preguntar a Jev. Si
 pasa la allowlist, en modo `on` Jev debe decir riesgo bajo ≥ 0.90 para responder
 `once`; dudoso, alto, debajo de umbral o fallback van a humano. En `shadow` los
 permisos se clasifican y auditan sin aplicar. Tras 3 fallos seguidos del
