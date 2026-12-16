@@ -134,6 +134,8 @@ func New(d Deps) *Server {
 	mux.HandleFunc("DELETE /api/channels/{id}", s.deleteChannel)
 	mux.HandleFunc("GET /api/assistant/global/messages", s.globalAssistantMessages)
 	mux.HandleFunc("POST /api/assistant/global/messages", s.globalAssistantSend)
+	mux.HandleFunc("POST /api/assistant/global/messages/{id}/resend", s.resendGlobalAssistantMessage)
+	mux.HandleFunc("POST /api/assistant/global/messages/{id}/undo", s.undoGlobalAssistantMessage)
 	mux.HandleFunc("GET /api/assistant/global/job", s.globalAssistantJob)
 	mux.HandleFunc("GET /api/assistant/global/permissions", s.globalAssistantPermissions)
 	mux.HandleFunc("POST /api/assistant/global/permissions/{requestID}", s.replyGlobalAssistantPermission)
@@ -238,6 +240,25 @@ func attachmentIDs(items []planner.Attachment) []string {
 		}
 	}
 	return ids
+}
+
+func validatePromptFiles(files []opencode.PromptFile) error {
+	if len(files) > 6 {
+		return errors.New("hasta 6 imágenes por mensaje")
+	}
+	for _, f := range files {
+		if !strings.HasPrefix(strings.TrimSpace(f.URI), "data:") {
+			return errors.New("adjunto inválido: URI no permitida")
+		}
+		mime, data, err := decodeImageDataURL(strings.TrimSpace(f.URI))
+		if err != nil {
+			return err
+		}
+		if err := planner.ValidateImageAttachment(f.Name, mime, data); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func decodeImageDataURL(uri string) (string, []byte, error) {
@@ -750,6 +771,10 @@ func (s *Server) assistantSend(w http.ResponseWriter, r *http.Request) {
 		Files []opencode.PromptFile `json:"files"`
 	}
 	if !decode(w, r, &in) {
+		return
+	}
+	if err := validatePromptFiles(in.Files); err != nil {
+		writeError(w, http.StatusBadRequest, "adjunto inválido", err.Error())
 		return
 	}
 	user, reply, err := s.assistant.ReplyWithFiles(r.Context(), r.PathValue("projectID"), in.Text, in.Files)
@@ -2307,6 +2332,10 @@ func (s *Server) globalAssistantSend(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "mensaje vacío", "")
 		return
 	}
+	if err := validatePromptFiles(in.Files); err != nil {
+		writeError(w, http.StatusBadRequest, "adjunto inválido", err.Error())
+		return
+	}
 	user, job, err := s.assistant.StartGlobalReply(r.Context(), in.Text, in.Files, in.Context)
 	if err != nil {
 		if errors.Is(err, assistant.ErrBusy) {
@@ -2317,6 +2346,70 @@ func (s *Server) globalAssistantSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"user": user, "job": job})
+}
+
+func (s *Server) resendGlobalAssistantMessage(w http.ResponseWriter, r *http.Request) {
+	if s.assistant == nil {
+		writeError(w, http.StatusServiceUnavailable, "asistente no disponible", "")
+		return
+	}
+	var in struct {
+		Context *assistant.PageContext `json:"context"`
+	}
+	if r.ContentLength != 0 && !decode(w, r, &in) {
+		return
+	}
+	user, job, err := s.assistant.ResendGlobalMessage(r.Context(), r.PathValue("id"), in.Context)
+	if err != nil {
+		if errors.Is(err, assistant.ErrBusy) {
+			writeError(w, http.StatusConflict, "asistente ocupado", err.Error())
+			return
+		}
+		if errors.Is(err, assistant.ErrNotLatestMessage) {
+			writeError(w, http.StatusConflict, "el mensaje no es el último turno", err.Error())
+			return
+		}
+		if errors.Is(err, assistant.ErrRewindBoundary) {
+			writeError(w, http.StatusConflict, "no se puede rebobinar la sesión de opencode", err.Error())
+			return
+		}
+		if errors.Is(err, assistant.ErrNotUserMessage) || errors.Is(err, planner.ErrNotFound) {
+			writeError(w, http.StatusBadRequest, "mensaje inválido", err.Error())
+			return
+		}
+		s.fail(w, assistantFailure(err))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"user": user, "job": job})
+}
+
+func (s *Server) undoGlobalAssistantMessage(w http.ResponseWriter, r *http.Request) {
+	if s.assistant == nil {
+		writeError(w, http.StatusServiceUnavailable, "asistente no disponible", "")
+		return
+	}
+	err := s.assistant.UndoGlobalMessagesFrom(r.Context(), r.PathValue("id"))
+	if err != nil {
+		if errors.Is(err, assistant.ErrBusy) {
+			writeError(w, http.StatusConflict, "asistente ocupado", err.Error())
+			return
+		}
+		if errors.Is(err, assistant.ErrNotLatestMessage) {
+			writeError(w, http.StatusConflict, "el mensaje no es el último turno", err.Error())
+			return
+		}
+		if errors.Is(err, assistant.ErrRewindBoundary) {
+			writeError(w, http.StatusConflict, "no se puede rebobinar la sesión de opencode", err.Error())
+			return
+		}
+		if errors.Is(err, assistant.ErrNotUserMessage) || errors.Is(err, planner.ErrNotFound) {
+			writeError(w, http.StatusBadRequest, "mensaje inválido", err.Error())
+			return
+		}
+		s.fail(w, assistantFailure(err))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) assistantSettings(w http.ResponseWriter, r *http.Request) {
@@ -2367,6 +2460,10 @@ func (s *Server) runChatSend(w http.ResponseWriter, r *http.Request) {
 		Files []opencode.PromptFile `json:"files"`
 	}
 	if !decode(w, r, &in) {
+		return
+	}
+	if err := validatePromptFiles(in.Files); err != nil {
+		writeError(w, http.StatusBadRequest, "adjunto inválido", err.Error())
 		return
 	}
 	user, reply, err := s.assistant.DiscussRunWithFiles(r.Context(), r.PathValue("id"), in.Text, in.Files)

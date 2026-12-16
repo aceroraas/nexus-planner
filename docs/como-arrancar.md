@@ -497,6 +497,44 @@ lo pedís, pregunta y devuelve un botón **Ir a decidir** que abre la pestaña
 correcta y resalta el elemento. La confirmación y el borrado los hacés vos en la
 UI.
 
+En el último turno del chat aparecen **Reenviar** y **Deshacer**; ambas piden
+confirmación indicando cuántos mensajes se descartan, el contexto de opencode y
+que no se deshacen archivos del proyecto ni acciones ya aplicadas. **Reenviar**
+vuelve el contexto de opencode al inicio de ese turno, reenvía el texto y sus
+imágenes y descarta las respuestas posteriores del chat. **Deshacer** elimina
+ese mensaje y lo posterior del chat, usa el revert nativo de opencode
+(`/api/session/{id}/revert/stage` con `files: false` + `/revert/commit`) y
+devuelve el texto al composer si está vacío. Nexus guarda el ID del mensaje de
+opencode al enviar el prompt; en chats anteriores al enlace se empareja de
+forma estricta por el texto del prompt. Antes de rebobinar se verifica que el
+boundary sea el último turno de la sesión de opencode —también al recuperar un
+intento pendiente— y que no haya un turno externo activo, permisos o
+formularios pendientes (`409`). Todo chequeo de estado falla cerrado: un 404 en
+activo, permisos o formularios bloquea, cualquier tipo de entrada en active
+bloquea, y un 500 cuyo texto diga `not found` no se confunde con un 404. El
+revert guarda un intento persistente antes del commit externo y lo reconcilia
+ante una respuesta perdida o un reinicio; idle y último turno se re-verifican
+inmediatamente antes de cada stage/commit, un boundary ausente o intent corrupto
+solo finaliza si el último turno restante es verificablemente anterior, y una
+respuesta recuperada solo se acepta con sesión ociosa y `finish` terminado (nunca
+registra ni ejecuta acciones de texto parcial o externo). Un receipt sin link
+consulta opencode antes de repostear y el atajo local-only también verifica si el
+prompt llegó a aplicarse; el emparejamiento exige coincidencia única, dentro de
+una ventana acotada y con los mismos adjuntos (por contenido), y falla cerrado
+ante ambigüedad o fuera de ventana. Los adjuntos se validan por MIME, tamaño y
+magic bytes antes de insertar el mensaje o de cualquier operación destructiva.
+Solo se permite el último mensaje de la persona (`409` si es anterior), y si el
+asistente está respondiendo ambas operaciones también responden `409` hasta que
+termine el turno. Cada sesión de proyecto/run serializa sus turnos para que dos
+pollers no cancelen o peguen el mismo formulario. Los formularios interactivos
+(`question`) propios del turno se cancelan e interrumpen la sesión —los
+preexistentes o de sesión hija no se tocan—, hay un poll final tras Wait para no
+perder un formulario tardío, un error al enviar el prompt interrumpe la sesión, y
+la pregunta queda registrada también en cancelación/timeout, fallos posteriores
+de Messages y cancelación del runner; el formulario vacío falla con marca, y en
+un paso de run el paso falla para revisión humana incluso si el formulario no
+tiene texto y un Forms caído aborta antes del prompt con backoff.
+
 El modelo se elige en **Asistente → Modelo**. Tiene buscador y filtros:
 
 - free

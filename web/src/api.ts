@@ -163,6 +163,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ text, files, ...(context ? { context } : {}) }),
     }),
+  globalAssistantResend: (messageID: string, context?: PageContext) =>
+    request<{ user: AssistantMessage; job: AssistantJob }>(`/api/assistant/global/messages/${encodeURIComponent(messageID)}/resend`, {
+      method: 'POST',
+      body: JSON.stringify({ ...(context ? { context } : {}) }),
+    }),
+  globalAssistantUndo: (messageID: string) =>
+    request<{ ok: boolean }>(`/api/assistant/global/messages/${encodeURIComponent(messageID)}/undo`, {
+      method: 'POST',
+    }),
   assistantMessages: (projectId: string) =>
     request<{ data: AssistantMessage[] }>(`/api/assistant/${projectId}/messages`),
   assistantSend: (projectId: string, text: string, files: PromptFile[] = []) =>

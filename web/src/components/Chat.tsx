@@ -6,7 +6,19 @@ import remarkGfm from 'remark-gfm'
 import type { AssistantActionResult, AssistantMessage } from '../types'
 import { attachmentURL } from '../api'
 
-export const ChatMessage = memo(function ChatMessage({ message, compact = false }: { message: AssistantMessage; compact?: boolean }) {
+export const ChatMessage = memo(function ChatMessage({
+  message,
+  compact = false,
+  onResend,
+  onUndo,
+  actionsDisabled = false,
+}: {
+  message: AssistantMessage
+  compact?: boolean
+  onResend?: () => void
+  onUndo?: () => void
+  actionsDisabled?: boolean
+}) {
   const actions = parseActions(message.actions)
   const isUser = message.role === 'user'
   return (
@@ -32,6 +44,20 @@ export const ChatMessage = memo(function ChatMessage({ message, compact = false 
         {!compact && actions.length > 0 && (
           <div className="chat-actions">
             {actions.map((action, index) => <ActionCard key={index} action={action} />)}
+          </div>
+        )}
+        {(onResend || onUndo) && (
+          <div className="chat-msg-actions">
+            {onResend && (
+              <button type="button" className="chat-msg-action" disabled={actionsDisabled} onClick={onResend}>
+                Reenviar
+              </button>
+            )}
+            {onUndo && (
+              <button type="button" className="chat-msg-action" disabled={actionsDisabled} onClick={onUndo}>
+                Deshacer
+              </button>
+            )}
           </div>
         )}
       </div>

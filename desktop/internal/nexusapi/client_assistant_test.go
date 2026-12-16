@@ -13,8 +13,10 @@ import (
 // (internal/api/server.go + tipos planner/assistant/opencode).
 func TestClientGlobalAssistant(t *testing.T) {
 	var sentBody map[string]any
+	var resendBody map[string]any
 	var replyDecision string
 	var presenceBody map[string]any
+	undoCalled := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.EscapedPath() {
 		case "GET /api/assistant/global/messages":
@@ -35,6 +37,15 @@ func TestClientGlobalAssistant(t *testing.T) {
 			})
 		case "DELETE /api/assistant/global/messages":
 			w.WriteHeader(http.StatusNoContent)
+		case "POST /api/assistant/global/messages/m1/resend":
+			_ = json.NewDecoder(r.Body).Decode(&resendBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"user": map[string]any{"id": "m5", "role": "user", "content": "hola", "actions": "[]", "created_at": "2026-12-13T10:02:00Z"},
+				"job":  map[string]any{"id": "j2", "status": "running", "started_at": "2026-12-13T10:02:00Z"},
+			})
+		case "POST /api/assistant/global/messages/m1/undo":
+			undoCalled = true
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 		case "GET /api/assistant/global/job":
 			_ = json.NewEncoder(w).Encode(map[string]any{"job": map[string]any{
 				"id": "j1", "status": "completed", "started_at": "2026-12-13T10:01:00Z", "finished_at": "2026-12-13T10:01:20Z",
@@ -106,6 +117,16 @@ func TestClientGlobalAssistant(t *testing.T) {
 		t.Fatalf("decision = %q", replyDecision)
 	}
 
+	resendUser, resendJob, err := client.ResendGlobalAssistant(ctx, "m1")
+	if err != nil || resendUser.ID != "m5" || !resendJob.Running() {
+		t.Fatalf("resend user=%+v job=%+v err=%v", resendUser, resendJob, err)
+	}
+	if ctxBody, _ := resendBody["context"].(map[string]any); ctxBody["route"] != "/assistant" {
+		t.Fatalf("resend context = %+v", resendBody["context"])
+	}
+	if err := client.UndoGlobalAssistant(ctx, "m1"); err != nil || !undoCalled {
+		t.Fatalf("undo called=%v err=%v", undoCalled, err)
+	}
 	if err := client.ClearGlobalAssistant(ctx); err != nil {
 		t.Fatalf("clear (204): %v", err)
 	}

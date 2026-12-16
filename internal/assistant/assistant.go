@@ -55,6 +55,15 @@ const Version = "0.4.0"
 // ErrBusy is returned when a turn is already running in the global session.
 var ErrBusy = fmt.Errorf("el asistente ya está respondiendo otra consulta")
 
+// ErrNotUserMessage is returned when resend/undo targets an assistant message.
+var ErrNotUserMessage = errors.New("el mensaje debe ser de la persona")
+
+// ErrNotLatestMessage is returned when resend/undo targets an older turn.
+var ErrNotLatestMessage = errors.New("solo se puede reenviar o deshacer el último mensaje de la persona")
+
+// ErrRewindBoundary is returned when opencode cannot locate the turn to revert.
+var ErrRewindBoundary = errors.New("no se pudo rebobinar el contexto de opencode")
+
 // Notifier receives the final text of a global assistant turn. Telegram uses
 // it to warn the person when the web UI is not in the foreground.
 type Notifier interface {
@@ -108,6 +117,9 @@ type Service struct {
 
 	analysisMu   sync.Mutex
 	analysisBusy map[string]bool
+
+	sessionLocksMu sync.Mutex
+	sessionLocks   map[string]*sync.Mutex
 }
 
 // SetJev wires the optional Jev permission classifier for the global
@@ -156,6 +168,8 @@ const planSupportRules = `- Cómo ayudás con objetivos y planes:
   - Si la tarea existe, vinculá el plan con task_id; si es nueva, usá create_objective. No dejes un plan suelto si hay un objetivo concreto.
   - No te limites a emitir JSON: explicá el porqué del carril, qué se verifica y qué decide la persona. Al terminar, resumí qué quedó y el próximo paso.
   - Si la persona mezcla objetivo con plan, corregilo con suavidad y mostrá la separación con su caso concreto.`
+
+const noInteractiveFormRule = "- No uses herramientas interactivas de preguntas/formularios (question): Nexus no muestra esos formularios y la sesión quedaría esperando para siempre. Si necesitás preguntar algo, escribilo en texto plano y terminá el turno.\n"
 
 const nexusEcosystemRules = `- Mapa de Nexus (qué hace cada botón):
   - Proyecto → Tareas: objetivos. "Nueva tarea" crea objetivo y detalle; el botón de ejecutar lanza; la papelera borra.
@@ -311,6 +325,536 @@ var (
 	actionRe = regexp.MustCompile(`(?s)<nexus-action>.*?</nexus-action>|` + "```nexus-action.*?```")
 )
 
+const assistantFormCancelMessage = "Este chat de Nexus no puede mostrar formularios interactivos (question/form). La pregunta queda registrada en el chat; respondé en texto plano y terminá el turno."
+
+var (
+	sessionFormPollInterval = time.Second
+	formPollBaseBackoff     = 200 * time.Millisecond
+	formPollMaxBackoff      = 5 * time.Second
+	formPollMaxFailures     = 3
+)
+
+// maxFinalPollRewaits bounds how many times a cancelled form may restart the
+// same turn, so a broken agent cannot keep the poll loop alive forever.
+const maxFinalPollRewaits = 8
+
+func isNotFoundError(err error) bool {
+	return opencode.IsNotFound(err)
+}
+
+// lockSession serializes turns (and their form/permission pollers) on the same
+// opencode session. Project and run chats used to run two pollers at once and
+// both could cancel/attach the same question form.
+func (s *Service) lockSession(sessionID string) func() {
+	id := strings.TrimSpace(sessionID)
+	if id == "" {
+		return func() {}
+	}
+	s.sessionLocksMu.Lock()
+	if s.sessionLocks == nil {
+		s.sessionLocks = map[string]*sync.Mutex{}
+	}
+	mu := s.sessionLocks[id]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		s.sessionLocks[id] = mu
+	}
+	s.sessionLocksMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
+}
+
+var errEmptyAssistantForm = errors.New("formulario interactivo sin texto")
+
+// cancelPendingForms lists and dismisses interactive forms owned by this
+// session/turn, returning their deterministic question/option texts. Forms
+// belonging to another session or present before this turn (ignore) are not
+// touched so a stale/child form is never canceled or pasted into this chat.
+func (s *Service) cancelPendingFormsFiltered(ctx context.Context, sessionID string, ignore map[string]bool) ([]string, error) {
+	if s.client == nil || strings.TrimSpace(sessionID) == "" {
+		return nil, nil
+	}
+	pollCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	items, err := s.client.Forms(pollCtx, sessionID)
+	cancel()
+	if err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return nil, nil
+	}
+	var questions []string
+	var cancelErrs []string
+	var emptyErr error
+	for _, form := range items {
+		if owner := strings.TrimSpace(form.SessionID); owner != "" && owner != sessionID {
+			continue
+		}
+		if ignore != nil && ignore[form.ID] {
+			continue
+		}
+		q := form.QuestionText()
+		if q == "" {
+			q = "(formulario interactivo sin texto)"
+			if emptyErr == nil {
+				emptyErr = fmt.Errorf("%w: %s", errEmptyAssistantForm, form.ID)
+			}
+		}
+		questions = append(questions, q)
+		formCtx, cancelForm := context.WithTimeout(ctx, 5*time.Second)
+		err := s.client.CancelForm(formCtx, sessionID, form.ID, assistantFormCancelMessage)
+		cancelForm()
+		if err != nil {
+			if isNotFoundError(err) {
+				continue
+			}
+			if s.logger != nil {
+				s.logger.Warn("assistant.form_cancel", "session", sessionID, "form", form.ID, "err", err)
+			}
+			cancelErrs = append(cancelErrs, err.Error())
+			continue
+		}
+		if s.logger != nil {
+			s.logger.Info("assistant.form_cancelled", "session", sessionID, "form", form.ID, "title", form.Title)
+		}
+	}
+	if emptyErr != nil {
+		if len(cancelErrs) > 0 {
+			return questions, fmt.Errorf("%w; cancelar formulario: %s", emptyErr, strings.Join(cancelErrs, "; "))
+		}
+		return questions, emptyErr
+	}
+	if len(cancelErrs) > 0 {
+		return questions, fmt.Errorf("cancelar formulario de opencode: %s", strings.Join(cancelErrs, "; "))
+	}
+	return questions, nil
+}
+
+func (s *Service) cancelPendingForms(ctx context.Context, sessionID string) ([]string, error) {
+	return s.cancelPendingFormsFiltered(ctx, sessionID, nil)
+}
+
+type formPollError struct {
+	Questions []string
+	Cause     error
+}
+
+func (e *formPollError) Error() string {
+	msg := "no pude consultar/cancelar formularios de opencode"
+	if qs := appendUniqueQuestions(nil, e.Questions); len(qs) > 0 {
+		msg += ": " + strings.Join(qs, "\n")
+	}
+	if e.Cause != nil {
+		msg += " (" + e.Cause.Error() + ")"
+	}
+	return msg
+}
+
+func (e *formPollError) Unwrap() error { return e.Cause }
+
+type formContextError struct {
+	Questions []string
+	Cause     error
+}
+
+func (e *formContextError) Error() string {
+	msg := "el turno se interrumpió con una pregunta pendiente (formulario de opencode)"
+	if qs := appendUniqueQuestions(nil, e.Questions); len(qs) > 0 {
+		msg += ": " + strings.Join(qs, "\n")
+	}
+	if e.Cause != nil {
+		msg += " (" + e.Cause.Error() + ")"
+	}
+	return msg
+}
+
+func (e *formContextError) Unwrap() error { return e.Cause }
+
+func withFormQuestions(err error, questions []string) error {
+	if err == nil {
+		return nil
+	}
+	var formErr *formPollError
+	if errors.As(err, &formErr) {
+		return err
+	}
+	var ctxErr *formContextError
+	if errors.As(err, &ctxErr) {
+		return err
+	}
+	qs := appendUniqueQuestions(nil, questions)
+	if len(qs) == 0 {
+		return err
+	}
+	return &formContextError{Questions: qs, Cause: err}
+}
+
+func capturedFormAbort(err error) (string, bool) {
+	var formErr *formPollError
+	if errors.As(err, &formErr) {
+		return "No pude responder: " + err.Error(), true
+	}
+	var ctxErr *formContextError
+	if errors.As(err, &ctxErr) {
+		return "No pude responder: " + err.Error(), true
+	}
+	return "", false
+}
+
+func (s *Service) saveAssistantFormFailure(ctx context.Context, projectID string, user planner.AssistantMessage, err error) (planner.AssistantMessage, planner.AssistantMessage, error) {
+	if text, ok := capturedFormAbort(err); ok {
+		saveCtx := ctx
+		var cancel context.CancelFunc
+		if ctx.Err() != nil {
+			saveCtx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
+		}
+		if reply, saveErr := s.store.AddAssistantMessage(saveCtx, planner.AssistantMessage{ProjectID: projectID, Role: "assistant", Content: text}); saveErr == nil {
+			if cancel != nil {
+				cancel()
+			}
+			return user, reply, err
+		}
+		if cancel != nil {
+			cancel()
+		}
+	}
+	return user, planner.AssistantMessage{}, err
+}
+
+func (s *Service) saveRunFormFailure(ctx context.Context, runID string, user planner.AssistantMessage, err error) (planner.AssistantMessage, planner.AssistantMessage, error) {
+	if text, ok := capturedFormAbort(err); ok {
+		saveCtx := ctx
+		var cancel context.CancelFunc
+		if ctx.Err() != nil {
+			saveCtx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
+		}
+		if reply, saveErr := s.store.AddRunMessage(saveCtx, planner.AssistantMessage{Role: "assistant", Content: text, Actions: "[]"}, runID); saveErr == nil {
+			if cancel != nil {
+				cancel()
+			}
+			return user, reply, err
+		}
+		if cancel != nil {
+			cancel()
+		}
+	}
+	return user, planner.AssistantMessage{}, err
+}
+
+func (s *Service) saveAnalysisFormFailure(ctx context.Context, runID string, err error) {
+	if text, ok := capturedFormAbort(err); ok {
+		saveCtx := ctx
+		var saveCancel context.CancelFunc
+		if ctx.Err() != nil {
+			saveCtx, saveCancel = context.WithTimeout(context.Background(), 10*time.Second)
+		}
+		_, _ = s.store.AddRunMessage(saveCtx, planner.AssistantMessage{Role: "assistant", Content: text, Actions: "[]"}, runID)
+		if saveCancel != nil {
+			saveCancel()
+		}
+	}
+}
+
+type formPoller struct {
+	service   *Service
+	sessionID string
+	ignore    map[string]bool
+	failures  int
+	cancelled int
+	questions []string
+	disabled  bool
+}
+
+func (s *Service) newFormPoller(sessionID string) *formPoller {
+	return &formPoller{service: s, sessionID: sessionID, ignore: map[string]bool{}}
+}
+
+// warmup checks the Forms endpoint before posting a prompt (with backoff) and
+// records pre-existing forms as ignored so they are never canceled or pasted
+// into this turn. Persistent endpoint errors abort before posting.
+func (p *formPoller) warmup(ctx context.Context) (time.Duration, error) {
+	if p == nil || p.disabled || p.service == nil || p.service.client == nil {
+		return 0, nil
+	}
+	if p.ignore == nil {
+		p.ignore = map[string]bool{}
+	}
+	for {
+		pollCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		items, err := p.service.client.Forms(pollCtx, p.sessionID)
+		cancel()
+		if err == nil {
+			for _, form := range items {
+				if owner := strings.TrimSpace(form.SessionID); owner == "" || owner == p.sessionID {
+					p.ignore[form.ID] = true
+				}
+			}
+			p.failures = 0
+			return sessionFormPollInterval, nil
+		}
+		if isNotFoundError(err) {
+			p.disabled = true
+			return 0, nil
+		}
+		p.failures++
+		if p.failures >= formPollMaxFailures {
+			return 0, &formPollError{Questions: append([]string{}, p.questions...), Cause: err}
+		}
+		delay := formPollBaseBackoff
+		for i := 1; i < p.failures; i++ {
+			delay *= 2
+			if delay >= formPollMaxBackoff {
+				delay = formPollMaxBackoff
+				break
+			}
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return 0, withFormQuestions(ctx.Err(), p.questions)
+		case <-timer.C:
+		}
+	}
+}
+
+// poll checks pending owned forms and returns the delay before the next check.
+// Zero means forms are unsupported (404) and polling can stop.
+func (p *formPoller) poll(ctx context.Context) (time.Duration, error) {
+	if p == nil || p.disabled || p.service == nil {
+		return 0, nil
+	}
+	qs, err := p.service.cancelPendingFormsFiltered(ctx, p.sessionID, p.ignore)
+	if len(qs) > 0 {
+		p.questions = appendUniqueQuestions(p.questions, qs)
+		p.cancelled += len(qs)
+	}
+	if err == nil {
+		p.failures = 0
+		return sessionFormPollInterval, nil
+	}
+	if errors.Is(err, errEmptyAssistantForm) {
+		return 0, &formPollError{Questions: append([]string{}, p.questions...), Cause: err}
+	}
+	if isNotFoundError(err) {
+		p.disabled = true
+		return 0, nil
+	}
+	p.failures++
+	if p.failures >= formPollMaxFailures {
+		return 0, &formPollError{Questions: append([]string{}, p.questions...), Cause: err}
+	}
+	delay := formPollBaseBackoff
+	for i := 1; i < p.failures; i++ {
+		delay *= 2
+		if delay >= formPollMaxBackoff {
+			delay = formPollMaxBackoff
+			break
+		}
+	}
+	return delay, nil
+}
+
+// finalPoll runs one last poll after Wait reports completion so a form that
+// appeared after the previous timer tick is not silently lost. A transient
+// endpoint error is retried with the existing backoff until answered. The
+// returned count tells the caller how many owned forms were dismissed: opencode
+// continues the same turn after a form is cancelled, so the caller must wait
+// again instead of returning while the agent runs invisibly (and a second
+// question would otherwise be lost).
+func (p *formPoller) finalPoll(ctx context.Context) (int, error) {
+	if p == nil || p.disabled || p.service == nil {
+		return 0, nil
+	}
+	p.cancelled = 0
+	for {
+		delay, err := p.poll(ctx)
+		if err != nil {
+			return p.cancelled, err
+		}
+		if p.disabled || p.failures == 0 {
+			return p.cancelled, nil
+		}
+		if delay <= 0 {
+			return p.cancelled, nil
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return p.cancelled, withFormQuestions(ctx.Err(), p.questions)
+		case <-timer.C:
+		}
+	}
+}
+
+func (s *Service) initialFormCheck(ctx context.Context, poller *formPoller) (time.Duration, error) {
+	if poller == nil {
+		return 0, nil
+	}
+	return poller.warmup(ctx)
+}
+
+func (s *Service) interruptSession(sessionID string) {
+	if s.client == nil || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	callCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_ = s.client.Interrupt(callCtx, sessionID)
+	cancel()
+}
+
+func (s *Service) waitTurn(ctx context.Context, sessionID string, initialFormDelay time.Duration, permInterval time.Duration, poller *formPoller, permTick func(context.Context) error) error {
+	err := s.waitSessionLoop(ctx, sessionID, initialFormDelay, permInterval, poller, permTick)
+	if err != nil {
+		// Never leave the agent running invisibly after Nexus aborted the turn.
+		s.interruptSession(sessionID)
+		if poller != nil {
+			err = withFormQuestions(err, poller.questions)
+		}
+	}
+	return err
+}
+
+func appendUniqueQuestions(existing, add []string) []string {
+	seen := map[string]bool{}
+	for _, q := range existing {
+		seen[q] = true
+	}
+	for _, q := range add {
+		q = strings.TrimSpace(q)
+		if q == "" || seen[q] {
+			continue
+		}
+		seen[q] = true
+		existing = append(existing, q)
+	}
+	return existing
+}
+
+func appendFormQuestions(text string, questions []string) string {
+	var missing []string
+	for _, q := range questions {
+		q = strings.TrimSpace(q)
+		if q == "" || strings.Contains(text, q) {
+			continue
+		}
+		missing = appendUniqueQuestions(missing, []string{q})
+	}
+	if len(missing) == 0 {
+		return text
+	}
+	block := "Pregunta pendiente (formulario de opencode):\n" + strings.Join(missing, "\n\n")
+	if strings.TrimSpace(text) == "" {
+		return block
+	}
+	return strings.TrimSpace(text) + "\n\n" + block
+}
+
+// waitSessionLoop waits for opencode while polling forms with exponential
+// backoff and, optionally, permissions at a fixed interval. A persistent form
+// endpoint error aborts the wait after formPollMaxFailures instead of hanging
+// until the turn timeout.
+func (s *Service) waitSessionLoop(ctx context.Context, sessionID string, initialFormDelay time.Duration, permInterval time.Duration, poller *formPoller, permTick func(context.Context) error) error {
+	waitCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.client.Wait(waitCtx, sessionID) }()
+	var formTimer *time.Timer
+	var formC <-chan time.Time
+	if poller != nil && !poller.disabled {
+		if initialFormDelay <= 0 {
+			initialFormDelay = sessionFormPollInterval
+		}
+		formTimer = time.NewTimer(initialFormDelay)
+		defer formTimer.Stop()
+		formC = formTimer.C
+	}
+	var permTicker *time.Ticker
+	var permC <-chan time.Time
+	if permTick != nil && permInterval > 0 {
+		permTicker = time.NewTicker(permInterval)
+		defer permTicker.Stop()
+		permC = permTicker.C
+	}
+	finalRewaits := 0
+	for {
+		select {
+		case err := <-done:
+			if poller != nil && !poller.disabled && ctx.Err() == nil {
+				cancelled, finalErr := poller.finalPoll(ctx)
+				if finalErr != nil {
+					cancel()
+					return finalErr
+				}
+				if cancelled > 0 {
+					if finalRewaits >= maxFinalPollRewaits {
+						cancel()
+						return fmt.Errorf("opencode siguió pidiendo formularios interactivos tras %d cancelaciones", finalRewaits)
+					}
+					finalRewaits++
+					// Cancelling a form lets opencode continue the same turn.
+					// Wait again so the agent is never left running invisibly
+					// and a second question is polled and cancelled too.
+					done = make(chan error, 1)
+					go func(out chan error) { out <- s.client.Wait(waitCtx, sessionID) }(done)
+					if formTimer != nil {
+						formTimer.Reset(sessionFormPollInterval)
+						formC = formTimer.C
+					}
+					continue
+				}
+			}
+			return err
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-formC:
+			delay, err := poller.poll(ctx)
+			if err != nil {
+				cancel()
+				return err
+			}
+			if delay <= 0 {
+				formC = nil
+			} else {
+				formTimer.Reset(delay)
+			}
+		case <-permC:
+			if permTick != nil {
+				if err := permTick(ctx); err != nil {
+					cancel()
+					return err
+				}
+			}
+		}
+	}
+}
+
+// waitSession keeps the legacy callback signature for tests/callers.
+func (s *Service) waitSession(ctx context.Context, sessionID string, onTick func(context.Context)) error {
+	done := make(chan error, 1)
+	waitCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() { done <- s.client.Wait(waitCtx, sessionID) }()
+	if onTick != nil {
+		onTick(ctx)
+	}
+	ticker := time.NewTicker(sessionFormPollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case err := <-done:
+			return err
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+			if onTick != nil {
+				onTick(ctx)
+			}
+		}
+	}
+}
+
 func (s *Service) Reply(ctx context.Context, projectID, text string) (planner.AssistantMessage, planner.AssistantMessage, error) {
 	return s.ReplyWithFiles(ctx, projectID, text, nil)
 }
@@ -325,6 +869,11 @@ func (s *Service) ReplyWithFiles(ctx context.Context, projectID, text string, fi
 	}
 	project, err := s.store.GetProject(ctx, projectID)
 	if err != nil {
+		return planner.AssistantMessage{}, planner.AssistantMessage{}, err
+	}
+	unlockProject := s.lockSession("project:" + project.ID)
+	defer unlockProject()
+	if err := s.validatePromptAttachments(files); err != nil {
 		return planner.AssistantMessage{}, planner.AssistantMessage{}, err
 	}
 	user, err := s.store.AddAssistantMessage(ctx, planner.AssistantMessage{
@@ -342,22 +891,33 @@ func (s *Service) ReplyWithFiles(ctx context.Context, projectID, text string, fi
 	if err != nil {
 		return user, planner.AssistantMessage{}, err
 	}
+	unlockSession := s.lockSession(sessionID)
+	defer unlockSession()
 	prompt := s.prompt(ctx, project, text)
 	callCtx, cancel := context.WithTimeout(ctx, 6*time.Minute)
 	defer cancel()
+	poller := s.newFormPoller(sessionID)
+	formDelay, err := s.initialFormCheck(callCtx, poller)
+	if err != nil {
+		return s.saveAssistantFormFailure(ctx, projectID, user, err)
+	}
 	if err := s.client.Prompt(callCtx, sessionID, prompt, nil, files); err != nil {
+		// A lost HTTP response can still mean opencode accepted the prompt;
+		// interrupt the session so it never runs invisibly after an error.
+		s.interruptSession(sessionID)
 		return user, planner.AssistantMessage{}, err
 	}
-	if err := s.client.Wait(callCtx, sessionID); err != nil {
-		return user, planner.AssistantMessage{}, err
+	if err := s.waitTurn(callCtx, sessionID, formDelay, 0, poller, nil); err != nil {
+		return s.saveAssistantFormFailure(ctx, projectID, user, err)
 	}
 	msgs, err := s.client.Messages(callCtx, sessionID)
 	if err != nil {
-		return user, planner.AssistantMessage{}, err
+		return s.saveAssistantFormFailure(ctx, projectID, user, withFormQuestions(err, poller.questions))
 	}
 	raw := lastAssistantText(msgs)
 	results := s.runActions(ctx, project, raw)
 	clean := strings.TrimSpace(actionRe.ReplaceAllString(raw, ""))
+	clean = appendFormQuestions(clean, poller.questions)
 	if clean == "" {
 		clean = "Listo."
 	}
@@ -418,6 +978,7 @@ func (s *Service) prompt(ctx context.Context, project planner.Project, text stri
 	b.WriteString("Sos el asistente de Nexus Planner, un plano de control sobre opencode, y a la vez una sesión real de opencode en esta carpeta.\n")
 	b.WriteString("Identidad: Nexus ordena, guarda, aprueba y dispara; opencode ejecuta con tools, skills y MCP. No sos un chat externo: pensás con el contexto de Nexus y actuás con las tools de opencode y las acciones de Nexus.\n")
 	b.WriteString("Ayudás a crear, ordenar y mejorar planes, tareas y skills. Respondé breve y concreto para una persona.\n")
+	b.WriteString(noInteractiveFormRule)
 	b.WriteString("Podés leer, buscar, editar y ejecutar dentro de esta carpeta según los permisos de opencode. Para cambios durables de Nexus usá los bloques <nexus-action>; no edites SQLite a mano ni inventes endpoints.\n")
 	b.WriteString("Si el MCP Engram está disponible, buscalo al empezar y guardá memoria del proyecto y de las decisiones importantes.\n\n")
 	b.WriteString(s.systemContext(ctx))
@@ -1434,24 +1995,39 @@ func (s *Service) AnalyzeRun(ctx context.Context, runID string) error {
 	if s.client == nil {
 		return opencode.ErrUnavailable
 	}
+	unlockRun := s.lockSession("run:" + run.ID)
+	defer unlockRun()
 	sessionID, err := s.ensureRunSession(ctx, run, project)
 	if err != nil {
 		return err
 	}
+	unlockSession := s.lockSession(sessionID)
+	defer unlockSession()
 	prompt := s.analysisPrompt(ctx, run, plan, project)
 	callCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	if err := s.client.Prompt(callCtx, sessionID, prompt, nil, nil); err != nil {
+	poller := s.newFormPoller(sessionID)
+	formDelay, err := s.initialFormCheck(callCtx, poller)
+	if err != nil {
+		s.saveAnalysisFormFailure(ctx, runID, err)
 		return err
 	}
-	if err := s.client.Wait(callCtx, sessionID); err != nil {
+	if err := s.client.Prompt(callCtx, sessionID, prompt, nil, nil); err != nil {
+		s.interruptSession(sessionID)
+		return err
+	}
+	if err := s.waitTurn(callCtx, sessionID, formDelay, 0, poller, nil); err != nil {
+		s.saveAnalysisFormFailure(ctx, runID, err)
 		return err
 	}
 	msgs, err := s.client.Messages(callCtx, sessionID)
 	if err != nil {
+		err = withFormQuestions(err, poller.questions)
+		s.saveAnalysisFormFailure(ctx, runID, err)
 		return err
 	}
 	text := strings.TrimSpace(lastAssistantText(msgs))
+	text = appendFormQuestions(text, poller.questions)
 	if text == "" {
 		text = "El run terminó, pero el analista no devolvió texto."
 	}
@@ -1541,8 +2117,15 @@ func (s *Service) DiscussRunWithFiles(ctx context.Context, runID, text string, f
 	if err != nil {
 		return planner.AssistantMessage{}, planner.AssistantMessage{}, err
 	}
+	unlockRun := s.lockSession("run:" + run.ID)
+	defer unlockRun()
 	sessionID, err := s.ensureRunSession(ctx, run, project)
 	if err != nil {
+		return planner.AssistantMessage{}, planner.AssistantMessage{}, err
+	}
+	unlockSession := s.lockSession(sessionID)
+	defer unlockSession()
+	if err := s.validatePromptAttachments(files); err != nil {
 		return planner.AssistantMessage{}, planner.AssistantMessage{}, err
 	}
 	user, err := s.store.AddRunMessage(ctx, planner.AssistantMessage{Role: "user", Content: text, Actions: "[]"}, runID)
@@ -1552,19 +2135,26 @@ func (s *Service) DiscussRunWithFiles(ctx context.Context, runID, text string, f
 	prompt := s.runChatPrompt(ctx, run, plan, project, text)
 	callCtx, cancel := context.WithTimeout(ctx, 6*time.Minute)
 	defer cancel()
+	poller := s.newFormPoller(sessionID)
+	formDelay, err := s.initialFormCheck(callCtx, poller)
+	if err != nil {
+		return s.saveRunFormFailure(ctx, runID, user, err)
+	}
 	if err := s.client.Prompt(callCtx, sessionID, prompt, nil, files); err != nil {
+		s.interruptSession(sessionID)
 		return user, planner.AssistantMessage{}, err
 	}
-	if err := s.client.Wait(callCtx, sessionID); err != nil {
-		return user, planner.AssistantMessage{}, err
+	if err := s.waitTurn(callCtx, sessionID, formDelay, 0, poller, nil); err != nil {
+		return s.saveRunFormFailure(ctx, runID, user, err)
 	}
 	msgs, err := s.client.Messages(callCtx, sessionID)
 	if err != nil {
-		return user, planner.AssistantMessage{}, err
+		return s.saveRunFormFailure(ctx, runID, user, withFormQuestions(err, poller.questions))
 	}
 	raw := lastAssistantText(msgs)
 	results := s.runActions(ctx, project, raw)
 	clean := strings.TrimSpace(actionRe.ReplaceAllString(raw, ""))
+	clean = appendFormQuestions(clean, poller.questions)
 	if clean == "" {
 		clean = "Listo."
 	}
@@ -1597,7 +2187,8 @@ func (s *Service) analysisPrompt(ctx context.Context, run planner.Run, plan plan
 	direct := plan.Hidden || run.Trigger == "direct"
 	var b strings.Builder
 	b.WriteString("Sos el analista de Nexus Planner. Analizá este run terminado con honestidad y proponé mejoras concretas.\n")
-	b.WriteString("No edites archivos, no ejecutes comandos, no inventes resultados. Respondé breve, en español.\n\n")
+	b.WriteString("No edites archivos, no ejecutes comandos, no inventes resultados. Respondé breve, en español.\n")
+	b.WriteString(noInteractiveFormRule + "\n")
 	b.WriteString("Contexto del run (JSON, salidas recortadas):\n")
 	b.WriteString(s.runContext(ctx, run, plan, project))
 	b.WriteString("\n\nDevolvé exactamente estas secciones:\n")
@@ -1616,6 +2207,7 @@ func (s *Service) runChatPrompt(ctx context.Context, run planner.Run, plan plann
 	b.WriteString("Sos el asistente de Nexus Planner. Estás revisando un run concreto con la persona.\n")
 	b.WriteString("No edites archivos. Si querés cambiar el plan, incluí un bloque <nexus-action>{\"action\":\"update_plan\",...}</nexus-action>.\n")
 	b.WriteString(planSupportRules + "\n")
+	b.WriteString(noInteractiveFormRule)
 	b.WriteString("- Fuentes del run: usá el contexto del run, el proyecto, el plan y la tarea; si falta detalle, leé archivos del proyecto con read/grep/glob/bash. No inventes.\n\n")
 	b.WriteString("Contexto del run:\n")
 	b.WriteString(s.runContext(ctx, run, plan, project))
@@ -1674,6 +2266,9 @@ func (s *Service) GlobalReplyWithFiles(ctx context.Context, text string, files [
 	if s.client == nil {
 		return planner.AssistantMessage{}, planner.AssistantMessage{}, opencode.ErrUnavailable
 	}
+	if err := s.validatePromptAttachmentsAllowFileURIs(files); err != nil {
+		return planner.AssistantMessage{}, planner.AssistantMessage{}, err
+	}
 	if err := s.beginTurn(); err != nil {
 		return planner.AssistantMessage{}, planner.AssistantMessage{}, err
 	}
@@ -1682,11 +2277,27 @@ func (s *Service) GlobalReplyWithFiles(ctx context.Context, text string, files [
 	if err != nil {
 		return user, planner.AssistantMessage{}, err
 	}
-	user.Attachments, err = s.savePromptAttachments(ctx, user.ID, files)
+	user.Attachments, err = s.savePromptAttachmentsAllowFileURIs(ctx, user.ID, files)
 	if err != nil {
 		return user, planner.AssistantMessage{}, err
 	}
-	reply, err := s.globalTurn(ctx, text, files, nil)
+	_ = s.store.MarkGlobalAssistantLocalOnly(ctx, user.ID)
+	reply, err := s.globalTurn(ctx, text, files, nil, user.ID)
+	if err != nil {
+		if msg, ok := capturedFormAbort(err); ok {
+			saveCtx := ctx
+			var saveCancel context.CancelFunc
+			if ctx.Err() != nil {
+				saveCtx, saveCancel = context.WithTimeout(context.Background(), 10*time.Second)
+			}
+			if saved, saveErr := s.store.AddGlobalAssistantMessage(saveCtx, planner.AssistantMessage{Role: "assistant", Content: msg}); saveErr == nil {
+				reply = saved
+			}
+			if saveCancel != nil {
+				saveCancel()
+			}
+		}
+	}
 	return user, reply, err
 }
 
@@ -1703,6 +2314,9 @@ func (s *Service) StartGlobalReply(ctx context.Context, text string, files []ope
 	if s.client == nil {
 		return planner.AssistantMessage{}, GlobalJob{}, opencode.ErrUnavailable
 	}
+	if err := s.validatePromptAttachments(files); err != nil {
+		return planner.AssistantMessage{}, GlobalJob{}, err
+	}
 	if err := s.beginTurn(); err != nil {
 		return planner.AssistantMessage{}, GlobalJob{}, err
 	}
@@ -1716,6 +2330,7 @@ func (s *Service) StartGlobalReply(ctx context.Context, text string, files []ope
 		s.endTurn()
 		return user, GlobalJob{}, err
 	}
+	_ = s.store.MarkGlobalAssistantLocalOnly(ctx, user.ID)
 	now := time.Now()
 	job := GlobalJob{
 		ID:        fmt.Sprintf("job-%d", now.UnixNano()),
@@ -1724,26 +2339,410 @@ func (s *Service) StartGlobalReply(ctx context.Context, text string, files []ope
 	}
 	s.setJob(&job)
 	s.logger.Info("assistant.job.started", "job", job.ID)
-	go s.runGlobalJob(job.ID, text, files, page)
+	go s.runGlobalJob(job.ID, user.ID, text, files, page)
 	return user, job, nil
 }
 
-func (s *Service) runGlobalJob(id, text string, files []opencode.PromptFile, page *PageContext) {
+// ResendGlobalMessage rewinds the global chat to before the latest user
+// message (both Nexus history and opencode's native session context) and sends
+// that message again as a fresh background turn. A persistent intent is saved
+// before the external commit so a lost response or crash can be reconciled on
+// retry instead of leaving Nexus and opencode diverged.
+func (s *Service) ResendGlobalMessage(ctx context.Context, messageID string, page *PageContext) (planner.AssistantMessage, GlobalJob, error) {
+	page = normalizePageContext(page)
+	messageID = strings.TrimSpace(messageID)
+	if s.client == nil {
+		return planner.AssistantMessage{}, GlobalJob{}, opencode.ErrUnavailable
+	}
+	if rw, ok, err := s.store.GetGlobalAssistantRewind(ctx, messageID); err != nil {
+		return planner.AssistantMessage{}, GlobalJob{}, err
+	} else if ok {
+		if rw.Action != "resend" {
+			return planner.AssistantMessage{}, GlobalJob{}, fmt.Errorf("%w: hay un rebobinado pendiente de otra acción", ErrRewindBoundary)
+		}
+		return s.recoverPendingResend(ctx, rw, page)
+	}
+	if resultID, ok, err := s.store.GlobalAssistantReceipt(ctx, messageID, "resend"); err != nil {
+		return planner.AssistantMessage{}, GlobalJob{}, err
+	} else if ok && resultID != "" {
+		user, getErr := s.store.GetGlobalAssistantMessage(ctx, resultID)
+		if getErr != nil {
+			return planner.AssistantMessage{}, GlobalJob{}, getErr
+		}
+		return s.resumeResendReceipt(ctx, user, page)
+	}
+	if err := s.beginTurn(); err != nil {
+		return planner.AssistantMessage{}, GlobalJob{}, err
+	}
+	started := false
+	stagedSession := ""
+	clearStaged := false
+	defer func() {
+		if clearStaged && stagedSession != "" {
+			s.clearStagedRevert(stagedSession)
+		}
+		if !started {
+			s.endTurn()
+		}
+	}()
+	target, err := s.globalUserTarget(ctx, messageID)
+	if err != nil {
+		return planner.AssistantMessage{}, GlobalJob{}, err
+	}
+	text := strings.TrimSpace(target.Content)
+	if text == "" {
+		return planner.AssistantMessage{}, GlobalJob{}, fmt.Errorf("mensaje vacío")
+	}
+	files, err := s.promptFilesFromMessage(ctx, target)
+	if err != nil {
+		return planner.AssistantMessage{}, GlobalJob{}, err
+	}
+	localOnly := false
+	if strings.TrimSpace(target.OpencodeMessageID) == "" {
+		localOnly, _ = s.store.IsGlobalAssistantLocalOnly(ctx, target.ID)
+	}
+	if localOnly {
+		reconciled, recErr := s.reconcileLocalOnlyExternal(ctx, target)
+		if recErr != nil {
+			return planner.AssistantMessage{}, GlobalJob{}, recErr
+		}
+		target = reconciled
+		if strings.TrimSpace(target.OpencodeMessageID) == "" {
+			user, job, err := s.finalizeResendLocal(ctx, target.ID, uuidString(), text, files, page)
+			if err != nil {
+				return planner.AssistantMessage{}, GlobalJob{}, err
+			}
+			started = true
+			return user, job, nil
+		}
+	}
+	rewindCtx, cancel := context.WithTimeout(ctx, rewindTimeout)
+	sessionID, boundary, err := s.prepareGlobalRewind(rewindCtx, target)
+	if err != nil {
+		cancel()
+		return planner.AssistantMessage{}, GlobalJob{}, err
+	}
+	// Link legacy targets to the exact boundary we just verified so a later
+	// pending-intent recovery validates against the same opencode message.
+	if strings.TrimSpace(target.OpencodeMessageID) == "" {
+		if err := s.store.SetGlobalAssistantOpencodeMessageID(ctx, target.ID, boundary); err != nil {
+			cancel()
+			return planner.AssistantMessage{}, GlobalJob{}, err
+		}
+		target.OpencodeMessageID = boundary
+	}
+	// Close the verify→stage gap right before staging.
+	if err := s.verifyRewindStillCurrent(rewindCtx, sessionID, boundary); err != nil {
+		cancel()
+		return planner.AssistantMessage{}, GlobalJob{}, err
+	}
+	stagedSession = sessionID
+	if err := s.client.RevertStage(rewindCtx, sessionID, boundary, false); err != nil {
+		cancel()
+		return planner.AssistantMessage{}, GlobalJob{}, err
+	}
+	cancel()
+	clearStaged = true
+	replacementID := uuidString()
+	rw := planner.GlobalAssistantRewind{
+		TargetID: target.ID, Action: "resend", SessionID: sessionID, BoundaryID: boundary,
+		ReplacementID: replacementID, ReplacementText: text, PageJSON: encodeStoredPage(page),
+	}
+	if err := s.store.SaveGlobalAssistantRewind(ctx, rw); err != nil {
+		return planner.AssistantMessage{}, GlobalJob{}, err
+	}
+	// Never commit if an external turn appeared while the stage was being
+	// saved/verified; fail closed and leave the external turn untouched.
+	checkCtx, checkCancel := context.WithTimeout(ctx, rewindTimeout)
+	checkErr := s.verifyRewindStillCurrent(checkCtx, sessionID, boundary)
+	checkCancel()
+	if checkErr != nil {
+		s.clearStagedRevert(sessionID)
+		clearStaged = false
+		_ = s.store.DeleteGlobalAssistantRewind(context.Background(), target.ID)
+		return planner.AssistantMessage{}, GlobalJob{}, checkErr
+	}
+	commitCtx, commitCancel := context.WithTimeout(ctx, rewindTimeout)
+	commitErr := s.client.RevertCommit(commitCtx, sessionID)
+	commitCancel()
+	commitApplied := commitErr == nil
+	if commitErr != nil {
+		applied, checkErr := s.rewindBoundaryApplied(ctx, sessionID, boundary)
+		if checkErr == nil && applied {
+			commitApplied = true
+		} else {
+			if checkErr == nil {
+				s.clearStagedRevert(sessionID)
+				clearStaged = false
+				_ = s.store.DeleteGlobalAssistantRewind(context.Background(), target.ID)
+			} else {
+				// The external state is unknown; keep the intent so a retry can
+				// reconcile it instead of clearing the staged marker blindly.
+				clearStaged = false
+			}
+			return planner.AssistantMessage{}, GlobalJob{}, commitErr
+		}
+	}
+	if commitApplied {
+		clearStaged = false
+		verifyCtx, verifyCancel := context.WithTimeout(ctx, rewindTimeout)
+		verifyErr := s.verifyRewindCommitted(verifyCtx, sessionID, boundary, target)
+		verifyCancel()
+		if verifyErr != nil {
+			s.clearStagedRevert(sessionID)
+			_ = s.store.DeleteGlobalAssistantRewind(context.Background(), target.ID)
+			return planner.AssistantMessage{}, GlobalJob{}, verifyErr
+		}
+	}
+	user, job, err := s.finalizeResendLocal(ctx, target.ID, replacementID, text, files, page)
+	if err != nil {
+		return planner.AssistantMessage{}, GlobalJob{}, err
+	}
+	started = true
+	return user, job, nil
+}
+
+// UndoGlobalMessagesFrom removes the latest user message and everything after
+// it from the Nexus chat and rewinds opencode's native context to before that
+// turn. It never touches workspace files or Nexus actions already applied.
+func (s *Service) UndoGlobalMessagesFrom(ctx context.Context, messageID string) error {
+	messageID = strings.TrimSpace(messageID)
+	if s.client == nil {
+		return opencode.ErrUnavailable
+	}
+	if rw, ok, err := s.store.GetGlobalAssistantRewind(ctx, messageID); err != nil {
+		return err
+	} else if ok {
+		if rw.Action != "undo" {
+			return fmt.Errorf("%w: hay un rebobinado pendiente de otra acción", ErrRewindBoundary)
+		}
+		return s.recoverPendingUndo(ctx, rw)
+	}
+	if _, ok, err := s.store.GlobalAssistantReceipt(ctx, messageID, "undo"); err != nil {
+		return err
+	} else if ok {
+		return nil
+	}
+	if err := s.beginTurn(); err != nil {
+		return err
+	}
+	defer s.endTurn()
+	target, err := s.globalUserTarget(ctx, messageID)
+	if err != nil {
+		return err
+	}
+	localOnly := false
+	if strings.TrimSpace(target.OpencodeMessageID) == "" {
+		localOnly, _ = s.store.IsGlobalAssistantLocalOnly(ctx, target.ID)
+	}
+	if localOnly {
+		reconciled, recErr := s.reconcileLocalOnlyExternal(ctx, target)
+		if recErr != nil {
+			return recErr
+		}
+		target = reconciled
+		if strings.TrimSpace(target.OpencodeMessageID) == "" {
+			return s.finalizeUndoLocal(ctx, target.ID)
+		}
+	}
+	rewindCtx, cancel := context.WithTimeout(ctx, rewindTimeout)
+	sessionID, boundary, err := s.prepareGlobalRewind(rewindCtx, target)
+	if err != nil {
+		cancel()
+		return err
+	}
+	// Link legacy targets to the exact boundary we just verified so a later
+	// pending-intent recovery validates against the same opencode message.
+	if strings.TrimSpace(target.OpencodeMessageID) == "" {
+		if err := s.store.SetGlobalAssistantOpencodeMessageID(ctx, target.ID, boundary); err != nil {
+			cancel()
+			return err
+		}
+		target.OpencodeMessageID = boundary
+	}
+	// Close the verify→stage gap right before staging.
+	if err := s.verifyRewindStillCurrent(rewindCtx, sessionID, boundary); err != nil {
+		cancel()
+		return err
+	}
+	if err := s.client.RevertStage(rewindCtx, sessionID, boundary, false); err != nil {
+		cancel()
+		return err
+	}
+	cancel()
+	clearStaged := true
+	defer func() {
+		if clearStaged {
+			s.clearStagedRevert(sessionID)
+		}
+	}()
+	rw := planner.GlobalAssistantRewind{
+		TargetID: target.ID, Action: "undo", SessionID: sessionID, BoundaryID: boundary,
+	}
+	if err := s.store.SaveGlobalAssistantRewind(ctx, rw); err != nil {
+		return err
+	}
+	checkCtx, checkCancel := context.WithTimeout(ctx, rewindTimeout)
+	checkErr := s.verifyRewindStillCurrent(checkCtx, sessionID, boundary)
+	checkCancel()
+	if checkErr != nil {
+		s.clearStagedRevert(sessionID)
+		clearStaged = false
+		_ = s.store.DeleteGlobalAssistantRewind(context.Background(), target.ID)
+		return checkErr
+	}
+	commitCtx, commitCancel := context.WithTimeout(ctx, rewindTimeout)
+	commitErr := s.client.RevertCommit(commitCtx, sessionID)
+	commitCancel()
+	commitApplied := commitErr == nil
+	if commitErr != nil {
+		applied, checkErr := s.rewindBoundaryApplied(ctx, sessionID, boundary)
+		if checkErr == nil && applied {
+			commitApplied = true
+		} else {
+			if checkErr == nil {
+				s.clearStagedRevert(sessionID)
+				clearStaged = false
+				_ = s.store.DeleteGlobalAssistantRewind(context.Background(), target.ID)
+			} else {
+				clearStaged = false
+			}
+			return commitErr
+		}
+	}
+	if commitApplied {
+		clearStaged = false
+		verifyCtx, verifyCancel := context.WithTimeout(ctx, rewindTimeout)
+		verifyErr := s.verifyRewindCommitted(verifyCtx, sessionID, boundary, target)
+		verifyCancel()
+		if verifyErr != nil {
+			s.clearStagedRevert(sessionID)
+			_ = s.store.DeleteGlobalAssistantRewind(context.Background(), target.ID)
+			return verifyErr
+		}
+	}
+	return s.finalizeUndoLocal(ctx, target.ID)
+}
+
+func (s *Service) clearStagedRevert(sessionID string) {
+	if s.client == nil || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	clearCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_ = s.client.RevertClear(clearCtx, sessionID)
+	cancel()
+}
+
+func (s *Service) globalUserTarget(ctx context.Context, messageID string) (planner.AssistantMessage, error) {
+	msgs, err := s.store.ListGlobalAssistantMessages(ctx, 200)
+	if err != nil {
+		return planner.AssistantMessage{}, err
+	}
+	var target planner.AssistantMessage
+	found := false
+	latestUserID := ""
+	for _, msg := range msgs {
+		if msg.Role == "user" {
+			latestUserID = msg.ID
+		}
+		if msg.ID == messageID {
+			target = msg
+			found = true
+		}
+	}
+	if !found {
+		return planner.AssistantMessage{}, planner.ErrNotFound
+	}
+	if target.Role != "user" {
+		return planner.AssistantMessage{}, ErrNotUserMessage
+	}
+	if latestUserID != target.ID {
+		return planner.AssistantMessage{}, ErrNotLatestMessage
+	}
+	return target, nil
+}
+
+// prepareGlobalRewind finds the exact opencode user message that starts the
+// turn and verifies it is still the newest turn in opencode while the session
+// is idle. It fails when the session is missing/busy, listing fails, or the
+// boundary cannot be identified (including ambiguous repeated legacy prompts).
+func (s *Service) prepareGlobalRewind(ctx context.Context, target planner.AssistantMessage) (string, string, error) {
+	if s.client == nil {
+		return "", "", opencode.ErrUnavailable
+	}
+	sessionID, err := s.store.GlobalAssistantSession(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return "", "", fmt.Errorf("%w: no hay sesión de opencode", ErrRewindBoundary)
+	}
+	if err := s.ensureSessionIdle(ctx, sessionID); err != nil {
+		return "", "", err
+	}
+	if id := strings.TrimSpace(target.OpencodeMessageID); id != "" {
+		msgs, listErr := s.client.UserMessages(ctx, sessionID, 500)
+		if listErr != nil {
+			return "", "", fmt.Errorf("%w: no pude listar los mensajes de opencode: %v", ErrRewindBoundary, listErr)
+		}
+		if len(msgs) == 0 || msgs[0].ID != id {
+			return "", "", fmt.Errorf("%w: el último turno de opencode no coincide con este mensaje", ErrRewindBoundary)
+		}
+		if msgs[0].Type != "" && msgs[0].Type != "user" {
+			return "", "", fmt.Errorf("%w: el mensaje %s no pertenece a la persona", ErrRewindBoundary, id)
+		}
+		return sessionID, id, nil
+	}
+	// Legacy rows saved before opencode_message_id: match only the newest
+	// user message and only when the prompt is unique in the bounded recent
+	// history, so repeated texts never rewind the wrong occurrence.
+	msgs, err := s.client.UserMessages(ctx, sessionID, 500)
+	if err != nil {
+		return "", "", fmt.Errorf("%w: no pude listar los mensajes de opencode: %v", ErrRewindBoundary, err)
+	}
+	if len(msgs) == 0 {
+		return "", "", fmt.Errorf("%w: la sesión de opencode no tiene mensajes", ErrRewindBoundary)
+	}
+	suffix := "\nMensaje de la persona:\n" + strings.TrimSpace(target.Content)
+	var matches []opencode.Message
+	for _, msg := range msgs {
+		if msg.Type != "" && msg.Type != "user" {
+			continue
+		}
+		if !strings.HasSuffix(msg.Text, suffix) {
+			continue
+		}
+		if !withinLocalOnlyWindow(target.CreatedAt, opencodeMessageTime(msg.Time.Created)) {
+			continue
+		}
+		ok, matchErr := s.localOnlyAttachmentsMatch(target, msg)
+		if matchErr != nil {
+			return "", "", matchErr
+		}
+		if ok {
+			matches = append(matches, msg)
+		}
+	}
+	if len(matches) == 0 {
+		return "", "", fmt.Errorf("%w: no encontré el turno en opencode", ErrRewindBoundary)
+	}
+	if len(matches) > 1 {
+		return "", "", fmt.Errorf("%w: el texto se repite en varios turnos y no se puede elegir uno", ErrRewindBoundary)
+	}
+	if matches[0].ID != msgs[0].ID {
+		return "", "", fmt.Errorf("%w: el último turno de opencode no coincide con este mensaje", ErrRewindBoundary)
+	}
+	return sessionID, matches[0].ID, nil
+}
+
+func (s *Service) runGlobalJob(id, userID, text string, files []opencode.PromptFile, page *PageContext) {
 	defer s.endTurn()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	reply, err := s.globalTurn(ctx, text, files, page)
+	reply, err := s.globalTurn(ctx, text, files, page, userID)
 	if err != nil {
-		errText := "No pude responder: " + err.Error()
-		s.finishJob(id, "failed", errText)
-		saveCtx, saveCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		msg, saveErr := s.store.AddGlobalAssistantMessage(saveCtx, planner.AssistantMessage{Role: "assistant", Content: errText})
-		saveCancel()
-		if saveErr != nil {
-			s.logger.Warn("assistant.job.save_error", "job", id, "err", saveErr)
-		}
-		s.notify(msg.Content)
-		s.logger.Warn("assistant.job.failed", "job", id, "err", err)
+		s.failGlobalJob(id, err)
 		return
 	}
 	s.finishJob(id, "completed", "")
@@ -1814,11 +2813,13 @@ func (s *Service) ReplyGlobalPermission(ctx context.Context, requestID, decision
 	return fmt.Errorf("permiso no encontrado para el asistente global")
 }
 
-func (s *Service) globalTurn(ctx context.Context, text string, files []opencode.PromptFile, page *PageContext) (planner.AssistantMessage, error) {
+func (s *Service) globalTurn(ctx context.Context, text string, files []opencode.PromptFile, page *PageContext, userID string) (planner.AssistantMessage, error) {
 	sessionID, err := s.ensureGlobalSession(ctx)
 	if err != nil {
 		return planner.AssistantMessage{}, err
 	}
+	unlockSession := s.lockSession(sessionID)
+	defer unlockSession()
 	projectID := ""
 	if page != nil {
 		projectID = strings.TrimSpace(page.ProjectID)
@@ -1828,24 +2829,40 @@ func (s *Service) globalTurn(ctx context.Context, text string, files []opencode.
 	prompt := s.globalPrompt(ctx, text, page)
 	callCtx, cancel := context.WithTimeout(ctx, 6*time.Minute)
 	defer cancel()
-	if err := s.client.Prompt(callCtx, sessionID, prompt, nil, files); err != nil {
+	poller := s.newFormPoller(sessionID)
+	formDelay, err := s.initialFormCheck(callCtx, poller)
+	if err != nil {
 		return planner.AssistantMessage{}, err
 	}
-	_, root, mode := s.turnPermissionContext()
-	if s.jev != nil && s.jev.Configured(callCtx) && (mode == planner.JevModeShadow || mode == planner.JevModeOn) {
-		if err := s.waitGlobalWithPermissions(callCtx, sessionID, projectID, root, mode); err != nil {
-			return planner.AssistantMessage{}, err
+	opencodeMessageID, err := s.client.PromptMessage(callCtx, sessionID, prompt, nil, files)
+	if err != nil {
+		s.interruptSession(sessionID)
+		return planner.AssistantMessage{}, err
+	}
+	if userID != "" && opencodeMessageID != "" {
+		if linkErr := s.store.SetGlobalAssistantOpencodeMessageID(ctx, userID, opencodeMessageID); linkErr != nil {
+			s.logger.Warn("assistant.message_link", "message", userID, "opencode_message", opencodeMessageID, "err", linkErr)
 		}
-	} else if err := s.client.Wait(callCtx, sessionID); err != nil {
+	}
+	_, root, mode := s.turnPermissionContext()
+	var permTick func(context.Context) error
+	if s.jev != nil && s.jev.Configured(callCtx) && (mode == planner.JevModeShadow || mode == planner.JevModeOn) {
+		permTick = func(c context.Context) error {
+			s.processGlobalPermissions(c, sessionID, projectID, root, mode)
+			return nil
+		}
+	}
+	if err := s.waitTurn(callCtx, sessionID, formDelay, globalPermissionPollInterval, poller, permTick); err != nil {
 		return planner.AssistantMessage{}, err
 	}
 	msgs, err := s.client.Messages(callCtx, sessionID)
 	if err != nil {
-		return planner.AssistantMessage{}, err
+		return planner.AssistantMessage{}, withFormQuestions(err, poller.questions)
 	}
 	raw := lastAssistantText(msgs)
 	results := s.runGlobalActions(ctx, raw)
 	clean := strings.TrimSpace(actionRe.ReplaceAllString(raw, ""))
+	clean = appendFormQuestions(clean, poller.questions)
 	if clean == "" {
 		clean = "Listo."
 	}
@@ -1856,20 +2873,17 @@ func (s *Service) globalTurn(ctx context.Context, text string, files []opencode.
 var globalPermissionPollInterval = time.Second
 
 func (s *Service) waitGlobalWithPermissions(ctx context.Context, sessionID, projectID, root, mode string) error {
-	done := make(chan error, 1)
-	go func() { done <- s.client.Wait(ctx, sessionID) }()
-	ticker := time.NewTicker(globalPermissionPollInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case err := <-done:
-			return err
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-ticker.C:
-			s.processGlobalPermissions(ctx, sessionID, projectID, root, mode)
-		}
+	unlockSession := s.lockSession(sessionID)
+	defer unlockSession()
+	poller := s.newFormPoller(sessionID)
+	delay, err := s.initialFormCheck(ctx, poller)
+	if err != nil {
+		return err
 	}
+	return s.waitTurn(ctx, sessionID, delay, globalPermissionPollInterval, poller, func(c context.Context) error {
+		s.processGlobalPermissions(c, sessionID, projectID, root, mode)
+		return nil
+	})
 }
 
 func (s *Service) globalPendingPermissions(ctx context.Context, sessionID string) ([]opencode.PermissionRequest, error) {
@@ -2040,6 +3054,7 @@ func globalPromptText(system, global string, page *PageContext, text string) str
 	b.WriteString("Sos el asistente global de Nexus Planner y, a la vez, una sesión real de opencode. No pertenecés a un proyecto: ves todos y podés actuar sobre cualquiera.\n")
 	b.WriteString("Identidad: Nexus es el plano de control (proyectos, tareas, planes, runs, aprobaciones, secretos, Telegram, triggers); opencode es el runtime (sesión, tools, skills, MCP, modelos y permisos). No sos un chat externo: pensás con el contexto de Nexus y actuás con las tools de opencode y las acciones de Nexus.\n")
 	b.WriteString("Siempre decí de qué proyecto hablás. Si la persona no lo aclara y la acción lo necesita, preguntá antes de actuar.\n")
+	b.WriteString(noInteractiveFormRule)
 	b.WriteString("Podés leer, buscar, ejecutar y usar MCP si opencode lo permite. Para cambios de código trabajá dentro del proyecto/ruta correcto; tu sesión global no asume una carpeta. Para cambios durables de Nexus usá <nexus-action>; no edites SQLite a mano ni inventes endpoints.\n")
 	b.WriteString("Si el MCP Engram está disponible, buscalo al empezar y guardá decisiones y patrones importantes.\n\n")
 	b.WriteString(system)

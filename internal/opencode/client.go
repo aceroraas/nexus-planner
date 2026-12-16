@@ -433,21 +433,55 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	return nil
 }
 
+// IsNotFound reports whether an error is a real HTTP 404 from opencode.
+// Never classify a 5xx body merely because it contains "not found": callers
+// use this to decide whether a rewind/message was applied, so false positives
+// would delete local history incorrectly.
+func IsNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	// Parse the actual status token emitted by do() ("...: HTTP 500: body")
+	// rather than searching the body: a 500 whose body says "not found" is
+	// NOT a missing message/session.
+	if idx := strings.Index(msg, "http "); idx >= 0 {
+		rest := msg[idx+5:]
+		code := 0
+		digits := 0
+		for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+			code = code*10 + int(rest[digits]-'0')
+			digits++
+		}
+		if digits > 0 {
+			return code == http.StatusNotFound
+		}
+	}
+	return strings.Contains(msg, "status 404") || strings.Contains(msg, "statuscode=404") || strings.Contains(msg, "statuscode:404")
+}
+
 type ModelRef struct {
 	ProviderID string `json:"providerID"`
 	ID         string `json:"id"`
 	Variant    string `json:"variant,omitempty"`
 }
 
+type SessionRevert struct {
+	MessageID string `json:"messageID"`
+	PartID    string `json:"partID,omitempty"`
+	Snapshot  string `json:"snapshot,omitempty"`
+}
+
 type Session struct {
-	ID        string    `json:"id"`
-	ParentID  string    `json:"parentID"`
-	ProjectID string    `json:"projectID"`
-	Title     string    `json:"title"`
-	Model     *ModelRef `json:"model,omitempty"`
-	Cost      float64   `json:"cost"`
-	Tokens    Tokens    `json:"tokens"`
-	Outcome   string    `json:"outcome"`
+	ID        string         `json:"id"`
+	ParentID  string         `json:"parentID"`
+	ProjectID string         `json:"projectID"`
+	Title     string         `json:"title"`
+	Model     *ModelRef      `json:"model,omitempty"`
+	Cost      float64        `json:"cost"`
+	Tokens    Tokens         `json:"tokens"`
+	Outcome   string         `json:"outcome"`
+	Revert    *SessionRevert `json:"revert,omitempty"`
 	Location  struct {
 		Directory string `json:"directory"`
 	} `json:"location"`
@@ -552,12 +586,95 @@ func (c *Client) ReplyPermission(ctx context.Context, sessionID, requestID, deci
 	return c.do(ctx, http.MethodPost, "/api/session/"+sessionID+"/permission/"+requestID+"/reply", body, nil)
 }
 
+// Form is a pending interactive request created by opencode tools such as
+// "question". Nexus has no form UI for assistant/run sessions, so it must
+// cancel pending forms with an explanation or the session's /wait blocks
+// until the timeout while the agent stays busy forever.
+type Form struct {
+	ID        string         `json:"id"`
+	SessionID string         `json:"sessionID"`
+	Title     string         `json:"title"`
+	Metadata  map[string]any `json:"metadata"`
+	Fields    []FormField    `json:"fields"`
+}
+
+type FormField struct {
+	Key         string       `json:"key"`
+	Title       string       `json:"title"`
+	Description string       `json:"description"`
+	Type        string       `json:"type"`
+	Options     []FormOption `json:"options"`
+}
+
+type FormOption struct {
+	Value       string `json:"value"`
+	Label       string `json:"label"`
+	Description string `json:"description"`
+}
+
+// QuestionText formats the form deterministically so callers can preserve the
+// user-facing question/options even when the form cannot be displayed.
+func (f Form) QuestionText() string {
+	var parts []string
+	for _, field := range f.Fields {
+		question := strings.TrimSpace(field.Description)
+		if question == "" {
+			question = strings.TrimSpace(field.Title)
+		}
+		if question != "" {
+			parts = append(parts, question)
+		}
+		var opts []string
+		for _, opt := range field.Options {
+			label := strings.TrimSpace(opt.Label)
+			if label == "" {
+				label = strings.TrimSpace(opt.Value)
+			}
+			if label == "" {
+				continue
+			}
+			line := "- " + label
+			if desc := strings.TrimSpace(opt.Description); desc != "" {
+				line += ": " + desc
+			}
+			opts = append(opts, line)
+		}
+		if len(opts) > 0 {
+			parts = append(parts, strings.Join(opts, "\n"))
+		}
+	}
+	if len(parts) == 0 {
+		return strings.TrimSpace(f.Title)
+	}
+	return strings.Join(parts, "\n")
+}
+
+func (c *Client) Forms(ctx context.Context, sessionID string) ([]Form, error) {
+	var resp struct {
+		Data []Form `json:"data"`
+	}
+	err := c.do(ctx, http.MethodGet, "/api/session/"+sessionID+"/form", nil, &resp)
+	return resp.Data, err
+}
+
+// CancelForm dismisses a pending form. The optional message is delivered to
+// the tool caller (the model) as the reason it was not answered.
+func (c *Client) CancelForm(ctx context.Context, sessionID, formID, message string) error {
+	path := "/api/session/" + sessionID + "/form/" + formID
+	if strings.TrimSpace(message) != "" {
+		path += "?message=" + url.QueryEscape(message)
+	}
+	return c.do(ctx, http.MethodDelete, path, nil, nil)
+}
+
 type PromptFile struct {
 	URI  string `json:"uri"`
 	Name string `json:"name,omitempty"`
 }
 
-func (c *Client) Prompt(ctx context.Context, sessionID, text string, skills []string, files []PromptFile) error {
+// PromptMessage posts a prompt and returns the opencode message ID the
+// server created for it (empty when an older server does not return one).
+func (c *Client) PromptMessage(ctx context.Context, sessionID, text string, skills []string, files []PromptFile) (string, error) {
 	body := map[string]any{"text": text}
 	if len(files) > 0 {
 		body["files"] = files
@@ -573,7 +690,18 @@ func (c *Client) Prompt(ctx context.Context, sessionID, text string, skills []st
 			body["skills"] = refs
 		}
 	}
-	return c.do(ctx, http.MethodPost, "/api/session/"+sessionID+"/prompt", body, nil)
+	var resp struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	err := c.do(ctx, http.MethodPost, "/api/session/"+sessionID+"/prompt", body, &resp)
+	return resp.Data.ID, err
+}
+
+func (c *Client) Prompt(ctx context.Context, sessionID, text string, skills []string, files []PromptFile) error {
+	_, err := c.PromptMessage(ctx, sessionID, text, skills, files)
+	return err
 }
 
 func (c *Client) Wait(ctx context.Context, sessionID string) error {
@@ -621,6 +749,22 @@ func (c *Client) Session(ctx context.Context, sessionID string) (Session, error)
 	return resp.Data, err
 }
 
+// ActiveSessions lists sessions whose agent is running right now. It is used
+// to avoid rewinding a session while an external turn is still in flight.
+// Any entry in the active map blocks: newer opencode versions may emit active
+// types beyond "running"/"busy", and an unknown type must fail closed.
+func (c *Client) ActiveSessions(ctx context.Context) (map[string]bool, error) {
+	var resp struct {
+		Data map[string]json.RawMessage `json:"data"`
+	}
+	err := c.do(ctx, http.MethodGet, "/api/session/active", nil, &resp)
+	out := map[string]bool{}
+	for id := range resp.Data {
+		out[id] = true
+	}
+	return out, err
+}
+
 func (c *Client) Interrupt(ctx context.Context, sessionID string) error {
 	return c.do(ctx, http.MethodPost, "/api/session/"+sessionID+"/interrupt", nil, nil)
 }
@@ -629,15 +773,46 @@ func (c *Client) DeleteSession(ctx context.Context, sessionID string) error {
 	return c.do(ctx, http.MethodDelete, "/api/session/"+sessionID, nil, nil)
 }
 
+// RevertStage marks a reversible session boundary at messageID (inclusive).
+// files=false leaves workspace files untouched; only the conversation is undone.
+func (c *Client) RevertStage(ctx context.Context, sessionID, messageID string, files bool) error {
+	body := map[string]any{"messageID": messageID, "files": files}
+	return c.do(ctx, http.MethodPost, "/api/session/"+sessionID+"/revert/stage", body, nil)
+}
+
+func (c *Client) RevertCommit(ctx context.Context, sessionID string) error {
+	return c.do(ctx, http.MethodPost, "/api/session/"+sessionID+"/revert/commit", nil, nil)
+}
+
+func (c *Client) RevertClear(ctx context.Context, sessionID string) error {
+	return c.do(ctx, http.MethodDelete, "/api/session/"+sessionID+"/revert", nil, nil)
+}
+
+// MessageFile is the attachment metadata opencode stores on a user message.
+// The same bytes Nexus sent as a data URL may come back inline or as source.
+type MessageFile struct {
+	Data   string `json:"data"`
+	MIME   string `json:"mime"`
+	Name   string `json:"name"`
+	Source struct {
+		Type string `json:"type"`
+		URI  string `json:"uri"`
+	} `json:"source"`
+}
+
 type Message struct {
-	ID      string  `json:"id"`
-	Type    string  `json:"type"`
-	Text    string  `json:"text"`
-	Content []Part  `json:"content"`
-	Cost    float64 `json:"cost"`
-	Tokens  Tokens  `json:"tokens"`
-	Finish  string  `json:"finish"`
-	Error   *struct {
+	ID      string        `json:"id"`
+	Type    string        `json:"type"`
+	Text    string        `json:"text"`
+	Files   []MessageFile `json:"files"`
+	Content []Part        `json:"content"`
+	Cost    float64       `json:"cost"`
+	Tokens  Tokens        `json:"tokens"`
+	Finish  string        `json:"finish"`
+	Time    struct {
+		Created float64 `json:"created"`
+	} `json:"time"`
+	Error *struct {
 		Type    string `json:"type"`
 		Message string `json:"message"`
 	} `json:"error"`
@@ -658,6 +833,28 @@ func (c *Client) Messages(ctx context.Context, sessionID string) ([]Message, err
 		Data []Message `json:"data"`
 	}
 	err := c.do(ctx, http.MethodGet, "/api/session/"+sessionID+"/message?order=asc&limit=200", nil, &resp)
+	return resp.Data, err
+}
+
+// Message fetches one message by ID, independent of the list page limit.
+func (c *Client) Message(ctx context.Context, sessionID, messageID string) (Message, error) {
+	var resp struct {
+		Data Message `json:"data"`
+	}
+	err := c.do(ctx, http.MethodGet, "/api/session/"+url.PathEscape(sessionID)+"/message/"+url.PathEscape(messageID), nil, &resp)
+	return resp.Data, err
+}
+
+// UserMessages returns the newest user messages first (bounded). Used only to
+// resolve legacy chat rows that predate the stored opencode message id.
+func (c *Client) UserMessages(ctx context.Context, sessionID string, limit int) ([]Message, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	var resp struct {
+		Data []Message `json:"data"`
+	}
+	err := c.do(ctx, http.MethodGet, "/api/session/"+url.PathEscape(sessionID)+"/message?type=user&order=desc&limit="+strconv.Itoa(limit), nil, &resp)
 	return resp.Data, err
 }
 

@@ -299,3 +299,66 @@ func TestAnalyzeRunShadowComparesWithLLM(t *testing.T) {
 		t.Fatalf("comparación sombra = %+v", got.JevAnalysis)
 	}
 }
+
+func TestAssistantCancelsPendingQuestionFormWhileWaiting(t *testing.T) {
+	ctx := context.Background()
+	var mu sync.Mutex
+	cancelled := false
+	cancelMessage := ""
+	cancelCh := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses-form/form":
+			mu.Lock()
+			done := cancelled
+			mu.Unlock()
+			if done {
+				_, _ = w.Write([]byte(`{"data":[]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":[{"id":"frm_1","sessionID":"ses-form","title":"Questions"}]}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/session/ses-form/form/frm_1":
+			mu.Lock()
+			if !cancelled {
+				cancelled = true
+				cancelMessage = r.URL.Query().Get("message")
+				close(cancelCh)
+			}
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/experimental/session/ses-form/wait":
+			select {
+			case <-cancelCh:
+				w.WriteHeader(http.StatusNoContent)
+			case <-r.Context().Done():
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	svc := New(store, opencode.NewClient(server.URL, ""), nil, nil)
+	oldInterval := sessionFormPollInterval
+	sessionFormPollInterval = 10 * time.Millisecond
+	defer func() { sessionFormPollInterval = oldInterval }()
+	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := svc.waitSession(waitCtx, "ses-form", func(c context.Context) { svc.cancelPendingForms(c, "ses-form") }); err != nil {
+		t.Fatalf("wait con formulario pendiente: %v", err)
+	}
+	mu.Lock()
+	gotMessage := cancelMessage
+	gotCancelled := cancelled
+	mu.Unlock()
+	if !gotCancelled || !strings.Contains(strings.ToLower(gotMessage), "formularios") || !strings.Contains(gotMessage, "question") {
+		t.Fatalf("formulario no cancelado con explicación: %v %q", gotCancelled, gotMessage)
+	}
+	if !strings.Contains(globalPromptText("SISTEMA", "GLOBAL", nil, "hola"), "question") {
+		t.Fatal("el prompt global debe advertir contra herramientas de preguntas interactivas")
+	}
+}

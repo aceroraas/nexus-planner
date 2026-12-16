@@ -1,6 +1,7 @@
 package planner
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -247,18 +248,68 @@ func (s *Store) DeleteMessageAttachments(ctx context.Context, messageIDs []strin
 	return s.DeleteAttachments(ctx, ids)
 }
 
-// validateImageAttachment validates the input a client sent.
+// validateImageAttachment validates the input a client sent, including the
+// declared MIME and the file signature (magic bytes). A corrupt or disguised
+// file must be rejected before it can be attached or used in a destructive
+// resend/undo operation.
 func ValidateImageAttachment(name, mime string, data []byte) error {
 	if len(data) > MaxAttachmentBytes {
 		return fmt.Errorf("cada imagen puede pesar hasta %d MB", MaxAttachmentBytes>>20)
 	}
-	if !strings.HasPrefix(strings.ToLower(mime), "image/") {
+	if len(data) == 0 {
+		return errors.New("la imagen está vacía")
+	}
+	declared := strings.ToLower(strings.TrimSpace(mime))
+	if semi := strings.IndexByte(declared, ';'); semi >= 0 {
+		declared = strings.TrimSpace(declared[:semi])
+	}
+	if declared == "image/jpg" {
+		declared = "image/jpeg"
+	}
+	if !strings.HasPrefix(declared, "image/") {
 		return fmt.Errorf("solo se aceptan imágenes (image/*)")
 	}
 	if strings.TrimSpace(name) == "" {
 		return errors.New("la imagen necesita un nombre")
 	}
+	detected := detectImageMIME(data)
+	if detected == "" {
+		return fmt.Errorf("el contenido de %q no es una imagen válida", name)
+	}
+	if detected != declared {
+		return fmt.Errorf("el contenido de %q no coincide con el tipo declarado (%s)", name, declared)
+	}
 	return nil
+}
+
+func detectImageMIME(data []byte) string {
+	switch {
+	case bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")):
+		return "image/png"
+	case len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF:
+		return "image/jpeg"
+	case bytes.HasPrefix(data, []byte("GIF87a")) || bytes.HasPrefix(data, []byte("GIF89a")):
+		return "image/gif"
+	case len(data) >= 12 && bytes.HasPrefix(data, []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")):
+		return "image/webp"
+	case bytes.HasPrefix(data, []byte("BM")):
+		return "image/bmp"
+	case bytes.HasPrefix(data, []byte("II*\x00")) || bytes.HasPrefix(data, []byte("MM\x00*")):
+		return "image/tiff"
+	case bytes.HasPrefix(data, []byte("\x00\x00\x01\x00")):
+		return "image/x-icon"
+	case len(data) >= 12 && bytes.Equal(data[4:8], []byte("ftyp")):
+		brand := string(data[8:12])
+		if brand == "avif" || brand == "avis" {
+			return "image/avif"
+		}
+		if brand == "heic" || brand == "heix" || brand == "mif1" || brand == "msf1" {
+			return "image/heic"
+		}
+	case bytes.Contains(bytes.ToLower(data[:min(len(data), 4096)]), []byte("<svg")):
+		return "image/svg+xml"
+	}
+	return ""
 }
 
 // MaxTaskAttachments is the number of images a task may carry.
