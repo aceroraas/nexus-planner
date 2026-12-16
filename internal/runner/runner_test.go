@@ -18,6 +18,10 @@ type fakeOC struct {
 	seq      int
 	sessions map[string]string
 	last     map[string]string
+	// promptErrs are returned by successive Prompt calls; after the list is
+	// consumed the calls succeed.
+	promptErrs []error
+	prompts    int
 }
 
 func (f *fakeOC) CreateSession(_ context.Context, title, directory, model, effort string, _ map[string]string) (opencode.Session, error) {
@@ -32,8 +36,14 @@ func (f *fakeOC) CreateSession(_ context.Context, title, directory, model, effor
 func (f *fakeOC) Prompt(_ context.Context, sessionID, text string, skills []string, files []opencode.PromptFile) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.prompts++
 	f.last["prompt:"+sessionID] = text
-	return nil
+	if len(f.promptErrs) == 0 {
+		return nil
+	}
+	err := f.promptErrs[0]
+	f.promptErrs = f.promptErrs[1:]
+	return err
 }
 func (f *fakeOC) Wait(context.Context, string) error { return nil }
 func (f *fakeOC) Session(_ context.Context, id string) (opencode.Session, error) {

@@ -386,6 +386,30 @@ func (c *Client) DeleteSecret(ctx context.Context, name, scope, projectID string
 	return c.do(ctx, http.MethodDelete, "/api/experimental/secret?"+q.Encode(), nil, nil)
 }
 
+// HTTPError is a non-2xx answer from opencode. The message keeps the format
+// Nexus has always shown ("opencode GET /path: HTTP 500: body") so the UI
+// does not change, while the fields let callers inspect status and body.
+type HTTPError struct {
+	Method string
+	Path   string
+	Status int
+	Body   string
+}
+
+func (e *HTTPError) Error() string {
+	return fmt.Sprintf("opencode %s %s: HTTP %d: %s", e.Method, e.Path, e.Status, e.Body)
+}
+
+// SkillNotFoundError says opencode rejected a prompt because it does not know
+// one of the skill ids sent with it.
+type SkillNotFoundError struct {
+	Skill string
+}
+
+func (e *SkillNotFoundError) Error() string {
+	return fmt.Sprintf("opencode no conoce la skill %q", e.Skill)
+}
+
 func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
 	if c == nil || c.http == nil || strings.TrimSpace(c.baseURL) == "" {
 		return ErrUnavailable
@@ -423,7 +447,7 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		if len(detail) > 600 {
 			detail = detail[:600]
 		}
-		return fmt.Errorf("opencode %s %s: HTTP %d: %s", method, path, resp.StatusCode, detail)
+		return &HTTPError{Method: method, Path: path, Status: resp.StatusCode, Body: detail}
 	}
 	if out != nil && len(raw) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -573,7 +597,42 @@ func (c *Client) Prompt(ctx context.Context, sessionID, text string, skills []st
 			body["skills"] = refs
 		}
 	}
-	return c.do(ctx, http.MethodPost, "/api/session/"+sessionID+"/prompt", body, nil)
+	if err := c.do(ctx, http.MethodPost, "/api/session/"+sessionID+"/prompt", body, nil); err != nil {
+		if skill, ok := missingSkill(err); ok {
+			return &SkillNotFoundError{Skill: skill}
+		}
+		return err
+	}
+	return nil
+}
+
+// missingSkill reads opencode's InvalidRequestError body and returns the skill
+// id it rejected. opencode answers 400 with
+// {"_tag":"InvalidRequestError","message":"Skill not found: X","field":"skills"}.
+func missingSkill(err error) (string, bool) {
+	var httpErr *HTTPError
+	if !errors.As(err, &httpErr) {
+		return "", false
+	}
+	var payload struct {
+		Message string `json:"message"`
+		Field   string `json:"field"`
+	}
+	if err := json.Unmarshal([]byte(httpErr.Body), &payload); err != nil {
+		return "", false
+	}
+	if payload.Field != "" && payload.Field != "skills" {
+		return "", false
+	}
+	const prefix = "Skill not found: "
+	if !strings.HasPrefix(payload.Message, prefix) {
+		return "", false
+	}
+	skill := strings.TrimSpace(strings.TrimPrefix(payload.Message, prefix))
+	if skill == "" {
+		return "", false
+	}
+	return skill, true
 }
 
 func (c *Client) Wait(ctx context.Context, sessionID string) error {
@@ -629,18 +688,33 @@ func (c *Client) DeleteSession(ctx context.Context, sessionID string) error {
 	return c.do(ctx, http.MethodDelete, "/api/session/"+sessionID, nil, nil)
 }
 
+// MessageError is the provider failure opencode records in an assistant
+// message when the model could not answer (quota, provider, network).
+type MessageError struct {
+	Type    string `json:"type"`
+	Message string `json:"message"`
+	Status  int    `json:"status"`
+}
+
+func (e *MessageError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Type != "" {
+		return fmt.Sprintf("%s: %s", e.Type, e.Message)
+	}
+	return e.Message
+}
+
 type Message struct {
-	ID      string  `json:"id"`
-	Type    string  `json:"type"`
-	Text    string  `json:"text"`
-	Content []Part  `json:"content"`
-	Cost    float64 `json:"cost"`
-	Tokens  Tokens  `json:"tokens"`
-	Finish  string  `json:"finish"`
-	Error   *struct {
-		Type    string `json:"type"`
-		Message string `json:"message"`
-	} `json:"error"`
+	ID      string        `json:"id"`
+	Type    string        `json:"type"`
+	Text    string        `json:"text"`
+	Content []Part        `json:"content"`
+	Cost    float64       `json:"cost"`
+	Tokens  Tokens        `json:"tokens"`
+	Finish  string        `json:"finish"`
+	Error   *MessageError `json:"error"`
 }
 
 type Part struct {

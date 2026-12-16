@@ -5,6 +5,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -322,6 +323,9 @@ func (r *Runner) execute(ctx context.Context, runID string) {
 		prompt := composePrompt(plan, project, *rs, i, len(run.Steps), lastOutput, notes, task)
 		promptCtx, promptCancel := context.WithTimeout(ctx, 2*time.Minute)
 		perr := r.oc.Prompt(promptCtx, session.ID, prompt, rs.Skills, files)
+		if perr != nil {
+			perr = r.promptWithSkillRetry(promptCtx, project.Path, session.ID, prompt, rs.Skills, files, perr)
+		}
 		promptCancel()
 		if perr != nil {
 			cleanup()
@@ -629,6 +633,78 @@ func failedMessage(msgs []opencode.Message) bool {
 		}
 		if m.Finish == "error" {
 			return true
+		}
+	}
+	return false
+}
+
+// skillRetryDelay is the wait between prompt retries while opencode's skill
+// registry catches up with a skill that was installed moments ago. It is a var
+// so tests can shorten it.
+var skillRetryDelay = 10 * time.Second
+
+// skillRetryAttempts is how many times a prompt is retried while the registry
+// catches up. Six tries of ten seconds cover a skill installed a minute ago.
+const skillRetryAttempts = 6
+
+// promptWithSkillRetry retries a prompt that opencode rejected because it does
+// not know one of the skill ids. That 400 used to kill the whole run with a
+// raw HTTP error. When the skill is on disk we wait for the registry; when it
+// is not installed at all we fail right away with a clear message.
+func (r *Runner) promptWithSkillRetry(ctx context.Context, projectPath, sessionID, prompt string, skills []string, files []opencode.PromptFile, err error) error {
+	var missing *opencode.SkillNotFoundError
+	if !errors.As(err, &missing) {
+		return err
+	}
+	skill := missing.Skill
+	if !skillOnDisk(skill, projectPath) {
+		return fmt.Errorf("opencode no conoce la skill %q y no está instalada en esta máquina", skill)
+	}
+	for attempt := 1; attempt <= skillRetryAttempts; attempt++ {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(skillRetryDelay):
+		}
+		err = r.oc.Prompt(ctx, sessionID, prompt, skills, files)
+		if err == nil {
+			return nil
+		}
+		if !errors.As(err, &missing) {
+			return err
+		}
+	}
+	return fmt.Errorf("opencode no registró la skill %q: está instalada en disco, pero su registro de skills todavía no la ve; esperá unos segundos y reintentá el paso", skill)
+}
+
+// skillOnDisk says whether a skill id exists in one of the directories
+// opencode scans: the agent skills dir, the opencode config dirs and the
+// project.
+func skillOnDisk(skill, projectPath string) bool {
+	skill = strings.TrimSpace(skill)
+	if skill == "" || strings.ContainsAny(skill, "/\\") {
+		return false
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		home = os.Getenv("HOME")
+	}
+	var roots []string
+	if home != "" {
+		roots = append(roots,
+			filepath.Join(home, ".agents", "skills"),
+			filepath.Join(home, ".config", "opencode", "skills"),
+			filepath.Join(home, ".opencode", "skills"),
+		)
+	}
+	if strings.TrimSpace(projectPath) != "" {
+		roots = append(roots, filepath.Join(projectPath, ".opencode", "skills"))
+	}
+	for _, root := range roots {
+		for _, name := range []string{"SKILL.md", "skill.md"} {
+			if _, err := os.Stat(filepath.Join(root, skill, name)); err == nil {
+				return true
+			}
 		}
 	}
 	return false
