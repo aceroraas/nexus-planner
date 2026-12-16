@@ -52,10 +52,32 @@ func (s *Service) ReplyPermission(ctx context.Context, runID, requestID, decisio
 	}
 	for _, item := range items {
 		if item.ID == requestID && sessions[item.SessionID] {
+			claimOwner := planner.NewPermissionClaimOwner("human-run")
+			claimed, claimErr := s.store.ClaimPermissionReply(ctx, item.SessionID, item.ID, claimOwner)
+			if claimErr != nil {
+				return claimErr
+			}
+			if !claimed {
+				return planner.ErrPermissionClaimed
+			}
+			owned, ownErr := s.store.RenewPermissionReplyClaim(ctx, item.SessionID, item.ID, claimOwner)
+			if ownErr != nil || !owned {
+				_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+				return planner.ErrPermissionClaimed
+			}
 			if decision == "always" {
 				_ = s.store.SetToolPolicy(ctx, project.ID, item.Action, "allow")
 			}
-			return s.oc.ReplyPermission(ctx, item.SessionID, item.ID, decision, "")
+			replyCtx, cancel := context.WithTimeout(ctx, planner.PermissionReplyTimeout)
+			err = s.oc.ReplyPermission(replyCtx, item.SessionID, item.ID, decision, "")
+			cancel()
+			if err != nil {
+				_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+				return err
+			}
+			_, _ = s.store.MarkPermissionReplyCompletedOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+			_ = s.store.ResolvePermissionDecision(ctx, project.ID, run.ID, "", item.ID, decision, s.store.TelemetryEnabled(ctx))
+			return nil
 		}
 	}
 	return fmt.Errorf("permiso no encontrado para esta ejecución")

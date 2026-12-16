@@ -151,12 +151,17 @@ type state struct {
 	confirmTriggerName   string
 
 	// Decisiones con Jev (global): estado cacheado y formulario de key.
-	jevLoading        bool
-	jev               nexusapi.JevState
-	jevCalibration    nexusapi.CalibrationReport
-	jevCalibrationErr string
-	jevDraft          *jevDraft
-	jevConfirmRemove  bool
+	jevLoading               bool
+	jev                      nexusapi.JevState
+	jevCalibration           nexusapi.CalibrationReport
+	jevCalibrationErr        string
+	jevTelemetry             nexusapi.TelemetryState
+	jevTelemetryErr          string
+	jevTelemetryBusy         bool
+	jevConfirmClearTelemetry bool
+	jevConfirmClearLearning  bool
+	jevDraft                 *jevDraft
+	jevConfirmRemove         bool
 
 	// P1 entrega 3: permisos guardados del proyecto y pedidos pendientes
 	// del run en pantalla.
@@ -1508,6 +1513,12 @@ func (a *App) jevPermissionsView(items []nexusapi.JevPermissionDecision) {
 			if p.Risk != "" {
 				line += fmt.Sprintf(" · riesgo %s (%.0f%%)", p.Risk, p.Probability*100)
 			}
+			if p.HumanDecision != "" {
+				line += " · humano: " + p.HumanDecision
+				if p.WaitMS > 0 {
+					line += fmt.Sprintf(" (%d ms)", p.WaitMS)
+				}
+			}
 			if p.Outcome != "" {
 				line += " · resultado real: " + jevOutcomeLabel(p.Outcome)
 				if p.Damaging {
@@ -1657,6 +1668,26 @@ func (a *App) jevDecisionView(d *nexusapi.JevDecision, attempt, total int) {
 			ui.Text("No aplicada: " + d.SkippedReason + ".").Style(small)
 		}
 		meta := []string{}
+		if d.Attempt > 1 {
+			meta = append(meta, fmt.Sprintf("intento %d", d.Attempt))
+		}
+		if d.RetryOutcome != "" {
+			label := "falló"
+			if d.RetryOutcome == "worked" {
+				label = "funcionó"
+			}
+			meta = append(meta, "reintento: "+label)
+		}
+		if d.HumanDecision != "" {
+			entry := "humano: " + d.HumanDecision
+			if d.WaitMS > 0 {
+				entry += fmt.Sprintf(" (%d ms)", d.WaitMS)
+			}
+			meta = append(meta, entry)
+		}
+		if d.CacheReadTokens > 0 || d.CacheWriteTokens > 0 {
+			meta = append(meta, fmt.Sprintf("caché Jev %d/%d", d.CacheReadTokens, d.CacheWriteTokens))
+		}
 		if d.Outcome != "" {
 			meta = append(meta, "resultado real: "+jevOutcomeLabel(d.Outcome))
 		}
@@ -1883,6 +1914,18 @@ func runStepMeta(step nexusapi.RunStep) string {
 	}
 	if step.InputTokens > 0 || step.OutputTokens > 0 {
 		parts = append(parts, fmt.Sprintf("tokens %d→%d", step.InputTokens, step.OutputTokens))
+	}
+	if step.CacheReadTokens > 0 || step.CacheWriteTokens > 0 {
+		parts = append(parts, fmt.Sprintf("caché %d/%d", step.CacheReadTokens, step.CacheWriteTokens))
+	}
+	if step.ReasoningTokens > 0 {
+		parts = append(parts, fmt.Sprintf("razonamiento %d", step.ReasoningTokens))
+	}
+	if step.HumanWaitMS > 0 {
+		parts = append(parts, fmt.Sprintf("espera humana %d ms", step.HumanWaitMS))
+	}
+	if step.PermissionWaitMS > 0 {
+		parts = append(parts, fmt.Sprintf("espera permiso %d ms", step.PermissionWaitMS))
 	}
 	if step.CostUSD > 0 {
 		parts = append(parts, fmt.Sprintf("US$ %.4f", step.CostUSD))

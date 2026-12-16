@@ -68,3 +68,52 @@ func TestJevCalibrationLabelAndClassifyClient(t *testing.T) {
 		t.Fatalf("classify = %+v, %v", cls, err)
 	}
 }
+
+func TestTelemetryClientEndpoints(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/telemetry":
+			_, _ = w.Write([]byte(`{"enabled":false,"explicit":"","derived_from_jev":false,"retention_days":365,"simple_records":2,"learned_outcomes":1,"security_records":1}`))
+		case "PUT /api/telemetry":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			enabled, _ := body["enabled"].(bool)
+			explicit := "off"
+			if enabled {
+				explicit = "on"
+			}
+			_, _ = w.Write([]byte(`{"enabled":` + map[bool]string{true: "true", false: "false"}[enabled] + `,"explicit":"` + explicit + `","retention_days":365}`))
+		case "DELETE /api/telemetry":
+			_, _ = w.Write([]byte(`{"cleared":3,"state":{"enabled":true,"retention_days":365,"learned_outcomes":1}}`))
+		case "DELETE /api/telemetry/learning":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["confirm"] != true {
+				http.Error(w, "confirm", http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte(`{"ok":true,"state":{"enabled":true,"retention_days":365}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client := New(server.URL, "nexus", "")
+	ctx := context.Background()
+	state, err := client.Telemetry(ctx)
+	if err != nil || state.Enabled || state.SimpleRecords != 2 || state.LearnedOutcomes != 1 {
+		t.Fatalf("telemetry = %+v, %v", state, err)
+	}
+	state, err = client.UpdateTelemetry(ctx, true)
+	if err != nil || !state.Enabled || state.Explicit != "on" {
+		t.Fatalf("update = %+v, %v", state, err)
+	}
+	cleared, state, err := client.ClearTelemetry(ctx)
+	if err != nil || cleared != 3 || state.LearnedOutcomes != 1 {
+		t.Fatalf("clear = %d %+v %v", cleared, state, err)
+	}
+	state, err = client.ClearLearning(ctx)
+	if err != nil || state.RetentionDays != 365 {
+		t.Fatalf("clear learning = %+v, %v", state, err)
+	}
+}

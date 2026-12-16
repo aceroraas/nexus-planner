@@ -55,6 +55,9 @@ func newJevRunFixture(t *testing.T, projectMode, planMode, stepMode string) (con
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
+	if _, err := store.SetTelemetryPreference(ctx, true); err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
 	project, err := store.CreateProject(ctx, planner.Project{Name: "Demo", Path: dir, JevMode: projectMode})
 	if err != nil {
@@ -190,6 +193,9 @@ func TestRunnerFailedStepAlsoJudgedInShadow(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
+	if _, err := store.SetTelemetryPreference(ctx, true); err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
 	project, _ := store.CreateProject(ctx, planner.Project{Name: "Demo", Path: dir, JevMode: planner.JevModeShadow})
 	plan, _ := store.CreatePlan(ctx, planner.Plan{ProjectID: project.ID, Name: "Plan", Enabled: true,
