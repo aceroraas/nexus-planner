@@ -83,6 +83,7 @@ type state struct {
 	assistantJob            nexusapi.AssistantJob
 	assistantPerms          []nexusapi.PermissionRequest
 	confirmClear            bool
+	assistantClearLastID    string
 	assistantConfirmMode    string // "resend" | "undo"
 	assistantConfirmID      string
 	assistantConfirmPreview string

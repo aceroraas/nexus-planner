@@ -19,7 +19,7 @@ import (
 // fakeAssistantNexusd serves home plus a stateful global assistant: sending
 // starts a running job that completes after a couple of job polls and
 // appends the reply, like the real background turn.
-func fakeAssistantNexusd(t *testing.T) (*httptest.Server, func() string) {
+func fakeAssistantNexusd(t *testing.T) (*httptest.Server, func() string, func(string)) {
 	t.Helper()
 	var mu sync.Mutex
 	messages := []map[string]any{
@@ -33,6 +33,7 @@ func fakeAssistantNexusd(t *testing.T) (*httptest.Server, func() string) {
 	}
 	decision := ""
 	nextUser := 10
+	external := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -147,15 +148,66 @@ func fakeAssistantNexusd(t *testing.T) (*httptest.Server, func() string) {
 			http.NotFound(w, r)
 		}
 	}))
-	return server, func() string {
+	decisionFn := func() string {
 		mu.Lock()
 		defer mu.Unlock()
 		return decision
 	}
+	addExternal := func(content string) {
+		mu.Lock()
+		defer mu.Unlock()
+		external++
+		messages = append(messages, map[string]any{
+			"id": fmt.Sprintf("external-%d", external), "role": "user", "content": content,
+			"actions": "[]", "created_at": "2026-12-13T10:03:00Z",
+		})
+	}
+	return server, decisionFn, addExternal
+}
+
+func countingAssistantProxy(t *testing.T, upstream *httptest.Server) (*httptest.Server, func() int) {
+	t.Helper()
+	var mu sync.Mutex
+	clears := 0
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete && r.URL.Path == "/api/assistant/global/messages" {
+			mu.Lock()
+			clears++
+			mu.Unlock()
+		}
+		req, err := http.NewRequestWithContext(r.Context(), r.Method, upstream.URL+r.URL.RequestURI(), r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		for k, vals := range r.Header {
+			for _, v := range vals {
+				req.Header.Add(k, v)
+			}
+		}
+		resp, err := upstream.Client().Do(req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		for k, vals := range resp.Header {
+			for _, v := range vals {
+				w.Header().Add(k, v)
+			}
+		}
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+	}))
+	return proxy, func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return clears
+	}
 }
 
 func TestAssistantFlowSendPermissionAndClear(t *testing.T) {
-	server, decision := fakeAssistantNexusd(t)
+	server, decision, _ := fakeAssistantNexusd(t)
 	defer server.Close()
 
 	a := New(nexusapi.New(server.URL, "nexus", ""))
@@ -224,7 +276,7 @@ func TestAssistantOfflineIsClear(t *testing.T) {
 }
 
 func TestAssistantResendAndUndo(t *testing.T) {
-	server, _ := fakeAssistantNexusd(t)
+	server, _, _ := fakeAssistantNexusd(t)
 	defer server.Close()
 
 	a := New(nexusapi.New(server.URL, "nexus", ""))
@@ -265,40 +317,9 @@ func TestAssistantResendAndUndo(t *testing.T) {
 }
 
 func TestAssistantDoubleClearAndConfirmClearedByNewTurn(t *testing.T) {
-	upstream, _ := fakeAssistantNexusd(t)
+	upstream, _, _ := fakeAssistantNexusd(t)
 	defer upstream.Close()
-	var mu sync.Mutex
-	clears := 0
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodDelete && r.URL.Path == "/api/assistant/global/messages" {
-			mu.Lock()
-			clears++
-			mu.Unlock()
-		}
-		req, err := http.NewRequestWithContext(r.Context(), r.Method, upstream.URL+r.URL.RequestURI(), r.Body)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		for k, vals := range r.Header {
-			for _, v := range vals {
-				req.Header.Add(k, v)
-			}
-		}
-		resp, err := upstream.Client().Do(req)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-		defer resp.Body.Close()
-		for k, vals := range resp.Header {
-			for _, v := range vals {
-				w.Header().Add(k, v)
-			}
-		}
-		w.WriteHeader(resp.StatusCode)
-		_, _ = io.Copy(w, resp.Body)
-	}))
+	proxy, clears := countingAssistantProxy(t, upstream)
 	defer proxy.Close()
 
 	a := New(nexusapi.New(proxy.URL, "nexus", ""))
@@ -332,10 +353,67 @@ func TestAssistantDoubleClearAndConfirmClearedByNewTurn(t *testing.T) {
 	a.clearAssistant()
 	a.clearAssistant()
 	waitText(t, tt, "Historial limpio.")
-	mu.Lock()
-	got := clears
-	mu.Unlock()
-	if got != 1 {
+	if got := clears(); got != 1 {
 		t.Fatalf("doble confirmación de limpiar envió %d DELETE, quiero 1", got)
+	}
+}
+
+func TestAssistantClearCardHidesWhenExternalTurnArrives(t *testing.T) {
+	upstream, _, addExternal := fakeAssistantNexusd(t)
+	defer upstream.Close()
+	proxy, clears := countingAssistantProxy(t, upstream)
+	defer proxy.Close()
+
+	a := New(nexusapi.New(proxy.URL, "nexus", ""))
+	a.pollInterval = 20 * time.Millisecond
+	a.watchInterval = time.Hour
+	tt := ui.NewTester(a.View, 1280, 1800)
+	waitText(t, tt, "Nexus Planner")
+	if err := tt.Click("Asistente"); err != nil {
+		t.Fatalf("click asistente: %v", err)
+	}
+	waitText(t, tt, "Un run esperando aprobación.")
+	if err := tt.Click("Limpiar historial"); err != nil {
+		t.Fatalf("click limpiar: %v", err)
+	}
+	waitText(t, tt, "¿Limpiar todo el historial del asistente?")
+
+	// A newer external turn arrives while the card is open; the poll probe
+	// must bring it in and hide the obsolete card before it can delete it.
+	addExternal("turno externo nuevo")
+	waitStateFrame(t, tt, a, "tarjeta de limpieza obsoleta oculta", func(st state) bool { return !st.confirmClear })
+	waitText(t, tt, "turno externo nuevo")
+	if got := clears(); got != 0 {
+		t.Fatalf("tarjeta obsoleta envió %d DELETE", got)
+	}
+}
+
+func TestAssistantClearRejectsHistoryChangedAtConfirm(t *testing.T) {
+	upstream, _, addExternal := fakeAssistantNexusd(t)
+	defer upstream.Close()
+	proxy, clears := countingAssistantProxy(t, upstream)
+	defer proxy.Close()
+
+	a := New(nexusapi.New(proxy.URL, "nexus", ""))
+	a.pollInterval = time.Hour // sin refresh: prueba la sonda al confirmar
+	a.watchInterval = time.Hour
+	tt := ui.NewTester(a.View, 1280, 1800)
+	waitText(t, tt, "Nexus Planner")
+	if err := tt.Click("Asistente"); err != nil {
+		t.Fatalf("click asistente: %v", err)
+	}
+	waitText(t, tt, "Un run esperando aprobación.")
+	if err := tt.Click("Limpiar historial"); err != nil {
+		t.Fatalf("click limpiar: %v", err)
+	}
+	waitText(t, tt, "¿Limpiar todo el historial del asistente?")
+
+	addExternal("turno externo nuevo")
+	a.clearAssistant()
+	waitStateFrame(t, tt, a, "sonda de limpieza terminada", func(st state) bool { return !st.busy })
+	waitText(t, tt, "no borré nada")
+	waitText(t, tt, "turno externo nuevo")
+	if got := clears(); got != 0 {
+		t.Fatalf("confirmación obsoleta envió %d DELETE", got)
 	}
 }

@@ -881,6 +881,91 @@ func TestFinalPollCapturesFormAfterWaitCompletes(t *testing.T) {
 	}
 }
 
+func TestFinalPollReWaitsAndCapturesSecondForm(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	project, _ := store.CreateProject(ctx, planner.Project{Name: "Demo", Path: t.TempDir()})
+	_ = store.SetAssistantSession(ctx, project.ID, "ses_1")
+	var mu sync.Mutex
+	formCalls := 0
+	firstCanceled, secondCanceled := false, false
+	waits := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1":
+			_, _ = w.Write([]byte(`{"data":{"id":"ses_1"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/form":
+			mu.Lock()
+			formCalls++
+			showFirst := formCalls >= 2 && !firstCanceled
+			showSecond := firstCanceled && !secondCanceled
+			mu.Unlock()
+			switch {
+			case showSecond:
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{
+					"id": "frm_second", "sessionID": "ses_1", "title": "Questions",
+					"fields": []map[string]any{{"key": "q0", "description": "¿Segunda pregunta?"}},
+				}}})
+			case showFirst:
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{
+					"id": "frm_first", "sessionID": "ses_1", "title": "Questions",
+					"fields": []map[string]any{{"key": "q0", "description": "¿Pregunta tardía?"}},
+				}}})
+			default:
+				_, _ = w.Write([]byte(`{"data":[]}`))
+			}
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/session/ses_1/form/"):
+			mu.Lock()
+			if strings.HasSuffix(r.URL.Path, "frm_first") {
+				firstCanceled = true
+			}
+			if strings.HasSuffix(r.URL.Path, "frm_second") {
+				secondCanceled = true
+			}
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/prompt":
+			_, _ = w.Write([]byte(`{"data":{"id":"msg_user"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/experimental/session/ses_1/wait":
+			mu.Lock()
+			waits++
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []opencode.Message{
+				{ID: "msg_user", Type: "user", Text: "prompt"},
+				{ID: "msg_a", Type: "assistant", Finish: "stop", Content: []opencode.Part{{Type: "text", Text: "Listo."}}},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	svc := New(store, opencode.NewClient(server.URL, ""), nil, nil)
+	_, reply, err := svc.ReplyWithFiles(ctx, project.ID, "hola", nil)
+	if err != nil {
+		t.Fatalf("ReplyWithFiles: %v", err)
+	}
+	for _, question := range []string{"¿Pregunta tardía?", "¿Segunda pregunta?"} {
+		if !strings.Contains(reply.Content, question) {
+			t.Fatalf("poll final perdió %q: %q", question, reply.Content)
+		}
+	}
+	mu.Lock()
+	gotWaits, gotFirst, gotSecond := waits, firstCanceled, secondCanceled
+	mu.Unlock()
+	if gotWaits < 2 {
+		t.Fatalf("tras cancelar el primer formulario no se volvió a esperar el turno: waits=%d", gotWaits)
+	}
+	if !gotFirst || !gotSecond {
+		t.Fatalf("formularios cancelados first=%v second=%v", gotFirst, gotSecond)
+	}
+}
+
 func TestPromptErrorInterruptsAssistantSession(t *testing.T) {
 	ctx := context.Background()
 	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))

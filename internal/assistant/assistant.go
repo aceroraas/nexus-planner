@@ -334,6 +334,10 @@ var (
 	formPollMaxFailures     = 3
 )
 
+// maxFinalPollRewaits bounds how many times a cancelled form may restart the
+// same turn, so a broken agent cannot keep the poll loop alive forever.
+const maxFinalPollRewaits = 8
+
 func isNotFoundError(err error) bool {
 	return opencode.IsNotFound(err)
 }
@@ -556,6 +560,7 @@ type formPoller struct {
 	sessionID string
 	ignore    map[string]bool
 	failures  int
+	cancelled int
 	questions []string
 	disabled  bool
 }
@@ -622,6 +627,7 @@ func (p *formPoller) poll(ctx context.Context) (time.Duration, error) {
 	qs, err := p.service.cancelPendingFormsFiltered(ctx, p.sessionID, p.ignore)
 	if len(qs) > 0 {
 		p.questions = appendUniqueQuestions(p.questions, qs)
+		p.cancelled += len(qs)
 	}
 	if err == nil {
 		p.failures = 0
@@ -651,27 +657,32 @@ func (p *formPoller) poll(ctx context.Context) (time.Duration, error) {
 
 // finalPoll runs one last poll after Wait reports completion so a form that
 // appeared after the previous timer tick is not silently lost. A transient
-// endpoint error is retried with the existing backoff until answered.
-func (p *formPoller) finalPoll(ctx context.Context) error {
+// endpoint error is retried with the existing backoff until answered. The
+// returned count tells the caller how many owned forms were dismissed: opencode
+// continues the same turn after a form is cancelled, so the caller must wait
+// again instead of returning while the agent runs invisibly (and a second
+// question would otherwise be lost).
+func (p *formPoller) finalPoll(ctx context.Context) (int, error) {
 	if p == nil || p.disabled || p.service == nil {
-		return nil
+		return 0, nil
 	}
+	p.cancelled = 0
 	for {
 		delay, err := p.poll(ctx)
 		if err != nil {
-			return err
+			return p.cancelled, err
 		}
 		if p.disabled || p.failures == 0 {
-			return nil
+			return p.cancelled, nil
 		}
 		if delay <= 0 {
-			return nil
+			return p.cancelled, nil
 		}
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return withFormQuestions(ctx.Err(), p.questions)
+			return p.cancelled, withFormQuestions(ctx.Err(), p.questions)
 		case <-timer.C:
 		}
 	}
@@ -766,13 +777,32 @@ func (s *Service) waitSessionLoop(ctx context.Context, sessionID string, initial
 		defer permTicker.Stop()
 		permC = permTicker.C
 	}
+	finalRewaits := 0
 	for {
 		select {
 		case err := <-done:
 			if poller != nil && !poller.disabled && ctx.Err() == nil {
-				if finalErr := poller.finalPoll(ctx); finalErr != nil {
+				cancelled, finalErr := poller.finalPoll(ctx)
+				if finalErr != nil {
 					cancel()
 					return finalErr
+				}
+				if cancelled > 0 {
+					if finalRewaits >= maxFinalPollRewaits {
+						cancel()
+						return fmt.Errorf("opencode siguió pidiendo formularios interactivos tras %d cancelaciones", finalRewaits)
+					}
+					finalRewaits++
+					// Cancelling a form lets opencode continue the same turn.
+					// Wait again so the agent is never left running invisibly
+					// and a second question is polled and cancelled too.
+					done = make(chan error, 1)
+					go func(out chan error) { out <- s.client.Wait(waitCtx, sessionID) }(done)
+					if formTimer != nil {
+						formTimer.Reset(sessionFormPollInterval)
+						formC = formTimer.C
+					}
+					continue
 				}
 			}
 			return err
