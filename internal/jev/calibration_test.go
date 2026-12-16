@@ -506,6 +506,54 @@ func TestDestructiveAutoApprovedProbabilityZeroBlocksReadiness(t *testing.T) {
 	}
 }
 
+func TestDestructiveAutoApprovedStaysBlockingAfterResolveAndStaleSnapshot(t *testing.T) {
+	ctx := context.Background()
+	store, err := planner.Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, err := store.SetTelemetryPreference(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertLearningDecision(ctx, planner.LearningDecision{
+		DecisionID: "destructive-resolved", Type: "permission", ProjectID: "p1",
+		Risk: "high", Destructive: true, AutoApproved: true, Applied: true,
+		Probability: 0.93, Threshold: 0.9, ThresholdMet: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A human resolve and a later stale run snapshot both clear AutoApproved
+	// on the live record. The calibration event must remain counted.
+	for _, auto := range []bool{false, false} {
+		if err := store.UpsertLearningDecision(ctx, planner.LearningDecision{
+			DecisionID: "destructive-resolved", Type: "permission", ProjectID: "p1",
+			Risk: "high", Destructive: true, AutoApproved: auto, Applied: false,
+			Probability: 0.93, Threshold: 0.9, ThresholdMet: true,
+			Outcome: planner.JevOutcomeIncorrect, OutcomeSource: planner.JevOutcomeSourceHuman, HumanDecision: "once",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, _ := store.GetCalibrationData(ctx, "p1")
+	report := BuildReport(data)
+	if report.ReadyForOn || report.Criterion.Ready {
+		t.Fatalf("destructivo auto-aprobado resuelto no puede dar ready: %+v", report.Criterion)
+	}
+	if !strings.Contains(strings.Join(report.Criterion.Reasons, " | "), "destructivos auto-aprobados") {
+		t.Fatalf("falta motivo destructivo tras resolve: %v", report.Criterion.Reasons)
+	}
+	found := false
+	for _, typ := range report.Types {
+		if typ.Type == "permission" && typ.DestructiveAutoApproved == 1 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("contador destructivo no sobrevivió: %+v", report.Types)
+	}
+}
+
 func TestExportRedactsWebhookTelegramAndTruncatedPEM(t *testing.T) {
 	rows := []planner.LearningDecision{{
 		DecisionID: "d-new-formats", Type: "step", ProjectID: "p1", Probability: 0.95,

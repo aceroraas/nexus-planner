@@ -60,7 +60,7 @@ func (s *Service) ReplyPermission(ctx context.Context, runID, requestID, decisio
 			if !claimed {
 				return planner.ErrPermissionClaimed
 			}
-			owned, ownErr := s.store.PermissionClaimOwned(ctx, item.SessionID, item.ID, claimOwner)
+			owned, ownErr := s.store.RenewPermissionReplyClaim(ctx, item.SessionID, item.ID, claimOwner)
 			if ownErr != nil || !owned {
 				_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
 				return planner.ErrPermissionClaimed
@@ -68,7 +68,10 @@ func (s *Service) ReplyPermission(ctx context.Context, runID, requestID, decisio
 			if decision == "always" {
 				_ = s.store.SetToolPolicy(ctx, project.ID, item.Action, "allow")
 			}
-			if err := s.oc.ReplyPermission(ctx, item.SessionID, item.ID, decision, ""); err != nil {
+			replyCtx, cancel := context.WithTimeout(ctx, planner.PermissionReplyTimeout)
+			err = s.oc.ReplyPermission(replyCtx, item.SessionID, item.ID, decision, "")
+			cancel()
+			if err != nil {
 				_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
 				return err
 			}

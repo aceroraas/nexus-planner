@@ -830,6 +830,11 @@ func permissionClaimKey(sessionID, requestID string) string {
 // can be taken over (e.g. after a crash that left the permission pending).
 var PermissionClaimTTL = 15 * time.Second
 
+// PermissionReplyTimeout bounds the external reply call. It must stay below
+// PermissionClaimTTL so a claim renewed immediately before replying covers the
+// whole reply and no takeover can interleave (the TOCTOU window).
+var PermissionReplyTimeout = 5 * time.Second
+
 // NewPermissionClaimOwner returns a unique owner token for one claim attempt.
 // Callers must re-check ownership with this token immediately before replying
 // so an expired claim taken over by another caller cannot reply twice.
@@ -922,6 +927,47 @@ func (s *Store) PermissionClaimOwned(ctx context.Context, sessionID, requestID, 
 		return false, err
 	}
 	return active && !expired && currentOwner == owner, nil
+}
+
+// RenewPermissionReplyClaim atomically verifies ownership and extends the
+// claim right before the external reply. A claim that already expired (and may
+// have been taken over) cannot be renewed: the late original must abort. Once
+// renewed, the lease covers the bounded ReplyPermission call, so no takeover
+// can happen while the reply is in flight.
+func (s *Store) RenewPermissionReplyClaim(ctx context.Context, sessionID, requestID, owner string) (bool, error) {
+	owner = strings.TrimSpace(owner)
+	if owner == "" {
+		return false, nil
+	}
+	key := permissionClaimKey(sessionID, requestID)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var currentOwner, claimedRaw string
+	var active int
+	err = tx.QueryRowContext(ctx, `SELECT owner,active,claimed_at FROM permission_reply_claims WHERE claim_key=?`, key).
+		Scan(&currentOwner, &active, &claimedRaw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	nowTime := now()
+	if active != 1 || currentOwner != owner || permissionClaimExpiredAt(parseStamp(claimedRaw), nowTime) {
+		return false, nil
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE permission_reply_claims SET claimed_at=? WHERE claim_key=? AND owner=? AND active=1`,
+		stamp(nowTime), key, owner)
+	if err != nil {
+		return false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return false, nil
+	}
+	return true, tx.Commit()
 }
 
 // MarkPermissionReplyCompleted keeps the claim as a permanent duplicate guard
@@ -1116,11 +1162,15 @@ func (s *Store) ResolvePermissionDecision(ctx context.Context, projectID, runID,
 	}
 	var secRec JevPermissionDecision
 	haveSec := err == nil
+	secDestructiveAuto := false
 	if haveSec {
 		_ = json.Unmarshal([]byte(secRaw), &secRec)
 		if secRec.ID == "" {
 			secRec.ID = secID
 		}
+		// Capture the historical safety signal before marking the live record
+		// as human-resolved; calibration must keep blocking `ready` for it.
+		secDestructiveAuto = secRec.Destructive && secRec.AutoApproved
 		wait := int(nowTime.Sub(parseStamp(secCreated)).Milliseconds())
 		if wait < 0 {
 			wait = 0
@@ -1210,6 +1260,7 @@ func (s *Store) ResolvePermissionDecision(ctx context.Context, projectID, runID,
 					if p.ID == "" {
 						p.ID = newID()
 					}
+					wasDestructiveAuto := p.Destructive && p.AutoApproved
 					p.HumanDecision = decision
 					p.AutoApproved = false
 					p.ResolvedAt = cloneTimePtr(nowTime)
@@ -1229,6 +1280,10 @@ func (s *Store) ResolvePermissionDecision(ctx context.Context, projectID, runID,
 					changed = true
 					if telemetryOn && PermissionLearningRelevant(*p) {
 						row := learningFromPermission(projectID, run.PlanID, runID, rs.ID, *p)
+						if wasDestructiveAuto {
+							row.Destructive = true
+							row.AutoApproved = true
+						}
 						row.Attempt = p.Attempt
 						m := metricsFor(rs, p.Attempt)
 						row.StepInputTokens, row.StepCacheReadTokens = m.InputTokens, m.CacheReadTokens
@@ -1287,6 +1342,10 @@ func (s *Store) ResolvePermissionDecision(ctx context.Context, projectID, runID,
 			row.SkippedReason = existing.SkippedReason
 			row.CreatedAt = existing.CreatedAt
 			row.Allowlisted, row.Destructive, row.AutoApproved = existing.Allowlisted, existing.Destructive, existing.AutoApproved
+		}
+		if secDestructiveAuto {
+			row.Destructive = true
+			row.AutoApproved = true
 		}
 		if err := s.UpsertLearningDecision(ctx, row); err != nil {
 			return err
@@ -1486,6 +1545,14 @@ func preserveExplicitLearning(old, row LearningDecision) LearningDecision {
 		row.Damaging = old.Damaging
 		row.RetryOutcome = old.RetryOutcome
 		row.HumanDecision = old.HumanDecision
+	}
+	// A destructive auto-approval is an immutable safety event. A later human
+	// reply, resolve, or stale run snapshot can clear AutoApproved on the live
+	// record, but it must never erase the event from calibration: the
+	// destructive auto-approval counter has to keep blocking `ready`.
+	if old.Destructive && old.AutoApproved {
+		row.Destructive = true
+		row.AutoApproved = true
 	}
 	// A stale snapshot carrying older metrics must not overwrite better ones.
 	// Keep the highest observed value per metric; legitimate finalization only

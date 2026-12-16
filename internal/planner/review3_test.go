@@ -544,7 +544,8 @@ func TestDestructiveAutoApprovalAtProbabilityZeroCountsInAggregate(t *testing.T)
 	if !found {
 		t.Fatalf("destructivo auto-aprobado p=0 no contó: %+v", data.Aggregates)
 	}
-	// Updating it to not auto-approved removes the count via sign -1.
+	// A later human reply or stale snapshot can clear AutoApproved on the live
+	// record; the destructive auto-approval event is immutable for calibration.
 	if err := store.UpsertLearningDecision(ctx, LearningDecision{
 		DecisionID: "destructive-p0", Type: "permission", ProjectID: "p1",
 		Risk: "high", Destructive: true, AutoApproved: false, Probability: 0, Threshold: 0.9,
@@ -553,8 +554,8 @@ func TestDestructiveAutoApprovalAtProbabilityZeroCountsInAggregate(t *testing.T)
 	}
 	data, _ = store.GetCalibrationData(ctx, "p1")
 	for _, a := range data.Aggregates {
-		if a.DecisionType == "permission" && a.DestructiveAutoApproved != 0 {
-			t.Fatalf("contador destructivo no volvió a cero: %+v", a)
+		if a.DecisionType == "permission" && a.DestructiveAutoApproved != 1 {
+			t.Fatalf("contador destructivo se borró con un update posterior: %+v", a)
 		}
 	}
 }
@@ -851,7 +852,7 @@ func TestOpenSanitizesLegacyRawTelemetryRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := store.db.ExecContext(ctx, `UPDATE run_steps SET jev_decision=?,jev_routing=?,jev_permissions=? WHERE id=?`,
-		`{"id":"legacy-embed","mode":"on `+secret+`","question":`+string(secretJSON)+`,"choice":"continue","probability":0.95,"fallback_reason":`+string(secretJSON)+`,"outcome_note":`+string(secretJSON)+`,"created_at":"`+nowRaw+`"}`,
+		`[{"id":"legacy-embed","mode":"on `+secret+`","question":`+string(secretJSON)+`,"choice":"continue","probability":0.95,"fallback_reason":`+string(secretJSON)+`,"outcome_note":`+string(secretJSON)+`,"created_at":"`+nowRaw+`"}]`,
 		`{"id":"legacy-route","mode":"on `+secret+`","question":`+string(secretJSON)+`,"choice":"strong","probability":0.95,"fallback_reason":`+string(secretJSON)+`,"created_at":"`+nowRaw+`"}`,
 		`[{"id":"legacy-perm","request_id":"req-embed","mode":"on `+secret+`","question":`+string(secretJSON)+`,"options":{"low":`+string(secretJSON)+`},"action":"bash `+secret+`","resources":[`+string(secretJSON)+`],"risk":"low","probability":0.95,"threshold":0.9,"threshold_met":true,"fallback_reason":`+string(secretJSON)+`,"created_at":"`+nowRaw+`"}]`,
 		run.Steps[0].ID); err != nil {

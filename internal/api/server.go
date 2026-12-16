@@ -2589,13 +2589,16 @@ func (s *Server) replyRunPermission(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusConflict, "el permiso ya fue respondido", planner.ErrPermissionClaimed.Error())
 				return
 			}
-			owned, ownErr := s.store.PermissionClaimOwned(r.Context(), item.SessionID, item.ID, claimOwner)
+			owned, ownErr := s.store.RenewPermissionReplyClaim(r.Context(), item.SessionID, item.ID, claimOwner)
 			if ownErr != nil || !owned {
 				_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
 				writeError(w, http.StatusConflict, "el permiso ya fue respondido", planner.ErrPermissionClaimed.Error())
 				return
 			}
-			if err := s.oc.Client().ReplyPermission(r.Context(), item.SessionID, item.ID, in.Decision, in.Message); err != nil {
+			replyCtx, cancel := context.WithTimeout(r.Context(), planner.PermissionReplyTimeout)
+			err = s.oc.Client().ReplyPermission(replyCtx, item.SessionID, item.ID, in.Decision, in.Message)
+			cancel()
+			if err != nil {
 				_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
 				s.fail(w, err)
 				return

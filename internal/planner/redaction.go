@@ -17,10 +17,16 @@ var redactionRules = []struct {
 	{regexp.MustCompile(`(?i)\b(authorization|authentication|proxy-authorization)\s*[:=]\s*(?:(?:bearer|basic|token|digest|negotiate|ntlm|apikey|api-key|bot)\s+)?["']?[^\s"',;]+`), `${1}=[REDACTADO]`},
 	{regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+`), `${1} [REDACTADO]`},
 	{regexp.MustCompile(`(?i)\b(?:sessionid|session_id|csrftoken|csrf_token|connect\.sid|phpsessid)\s*[:=]\s*["']?[^\s"',;]+`), "[REDACTADO]"},
+	// JSON headers: quoted keys and values, including values with spaces such
+	// as "Authorization": "Bearer secret" or "Cookie": "sid=...; theme=...".
+	{regexp.MustCompile(`(?i)("(?:set-cookie|cookie|authorization|authentication|proxy-authorization)"\s*:\s*")[^"]*(")`), `${1}[REDACTADO]${2}`},
+	{regexp.MustCompile(`(?i)('(?:set-cookie|cookie|authorization|authentication|proxy-authorization)'\s*:\s*')[^']*(')`), `${1}[REDACTADO]${2}`},
 	// Generic key/value secrets.
-	{regexp.MustCompile(`(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|passwd|token)\b\s*[:=]\s*["']?[^\s"',;]+`), `${1}=[REDACTADO]`},
-	{regexp.MustCompile(`(?i)\b[A-Za-z0-9_]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|passwd|token)["']?\s*[:=]\s*["']?[^\s"',;]+`), "[REDACTADO]"},
-	{regexp.MustCompile(`(?i)["'][^"']*(?:api[_-]?key|secret|token|password|passwd)[^"']*["']\s*:\s*["'][^"']+["']`), `"[REDACTADO]"`},
+	{regexp.MustCompile(`(?i)\b(api[_-]?key|access[_-]?key(?:_id)?|secret[_-]?access[_-]?key|private[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|session[_-]?token|id[_-]?token|auth[_-]?token|secret|password|passwd|token)\b\s*[:=]\s*["']?[^\s"',;]+`), `${1}=[REDACTADO]`},
+	{regexp.MustCompile(`(?i)\b[A-Za-z0-9_]*(?:api[_-]?key|access[_-]?key(?:_id)?|secret[_-]?access[_-]?key|private[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|session[_-]?token|id[_-]?token|auth[_-]?token|secret|password|passwd|token)["']?\s*[:=]\s*["']?[^\s"',;]+`), "[REDACTADO]"},
+	{regexp.MustCompile(`(?i)["'][^"']*(?:api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|secret|token|password|passwd|credential|signature|authorization|authentication|proxy-authorization|cookie|set-cookie)[^"']*["']\s*:\s*["'][^"']+["']`), `"[REDACTADO]"`},
+	// Identificadores sensibles que no tienen un formato de token propio.
+	{regexp.MustCompile(`(?i)\b(?:account|tenant|subscription|organization|org|customer|client|user)[_-]?id\b\s*[:=]\s*["']?[^\s"',;]+`), "[REDACTADO]"},
 	{regexp.MustCompile(`\b[A-Fa-f0-9]{32,}\b`), "[REDACTADO]"},
 	{regexp.MustCompile(`(?i)\b[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD)\s*=\s*[^\s"',;]+`), "[REDACTADO]"},
 	{regexp.MustCompile(`(?i)(?:^|[\s"'(])--?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|auth)\s+[^\s"',;]+`), "[REDACTADO]"},
@@ -36,6 +42,7 @@ var redactionRules = []struct {
 	{regexp.MustCompile(`\bhf_[A-Za-z0-9]{10,}`), "hf_[REDACTADO]"},
 	{regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{8,}`), "xox-[REDACTADO]"},
 	{regexp.MustCompile(`\bxapp-[A-Za-z0-9-]{10,}`), "xapp-[REDACTADO]"},
+	{regexp.MustCompile(`\b(?:cus|sub|acct|pi|seti|pm|price|prod|evt)_[A-Za-z0-9]{8,}`), "[REDACTADO]"},
 	{regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`), "AKIA[REDACTADO]"},
 	{regexp.MustCompile(`\bASIA[0-9A-Z]{16}\b`), "ASIA[REDACTADO]"},
 	{regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{30,}`), "AIza[REDACTADO]"},
@@ -48,10 +55,16 @@ var redactionRules = []struct {
 	{regexp.MustCompile(`(?i)\bfile://[^\s"'<>|;,)]+`), "file://[REDACTADO]"},
 	{regexp.MustCompile(`(^|[\s"'=(\[{,:])/(?:[^/\s"'` + "`" + `<>|;,)])(?:[^\s"'` + "`" + `<>|;,)]*)`), `${1}[REDACTADO]`},
 	{regexp.MustCompile(`(^|[\s"'=(\[{,:])~[\\/][^\s"'` + "`" + `<>|;,)]*`), `${1}[REDACTADO]`},
+	{regexp.MustCompile(`(^|[\s"'=(\[{,:])\.\.?[\\/][^\s"'` + "`" + `<>|;,)]*`), `${1}[REDACTADO]`},
+	{regexp.MustCompile(`\\\\[A-Za-z0-9._$-]+\\[^\s"'<>|;,)]*`), "[REDACTADO]"},
+	{regexp.MustCompile(`"(?:~?/|[A-Za-z]:\\\\)[^"]*"`), `"[REDACTADO]"`},
 	{regexp.MustCompile(`(?i)\b[A-Za-z]:\\[^\s"'<>|;,)]+`), "[REDACTADO]"},
+	// Sensitive file names/identifiers (keys, credentials, env files).
+	{regexp.MustCompile(`(?i)\b(?:\.env(?:\.[A-Za-z0-9_-]+)?|master\.key|id_rsa|id_ed25519|authorized_keys|credentials(?:\.json)?)\b`), "[REDACTADO]"},
+	{regexp.MustCompile(`(?i)\b[A-Za-z0-9_.-]+\.(?:pem|key)\b`), "[REDACTADO]"},
 }
 
-var commandLikeText = regexp.MustCompile(`(?i)(?:^|[;\s|&` + "`" + `$(])(?:sudo\s+)?(?:rm|curl|wget|bash|sh|zsh|powershell|python[0-9.]*|node|npm|pnpm|yarn|go|git|docker|kubectl|chmod|chown|cat|grep|rg|sed|awk|find|ls|cp|mv|mkdir|rmdir|dd|mkfs|nc|ncat|ssh|scp|rsync|eval|exec|echo|printf|systemctl|service|apt|apt-get|brew|pip|uv|terraform|aws|gcloud|az|openssl|tar|zip|unzip|tee|xargs|env|export|source|pwd|whoami|touch|kill|mount|umount|journalctl|printenv|uname)\b|\|\||&&|\$\(|>\s*[/~.]`)
+var commandLikeText = regexp.MustCompile(`(?i)(?:^|[;\s|&` + "`" + `$(])(?:sudo\s+)?(?:rm|curl|wget|bash|sh|zsh|fish|pwsh|powershell|cmd|python[0-9.]*|perl|ruby|php|lua|node|deno|bun|npx|npm|pnpm|yarn|go|git|docker|podman|kubectl|helm|chmod|chown|chroot|cat|tac|grep|rg|sed|awk|find|xargs|ls|cp|mv|mkdir|rmdir|ln|dd|mkfs|nc|ncat|netcat|socat|ssh|scp|sftp|ftp|telnet|rsync|eval|exec|echo|printf|systemctl|service|apt|apt-get|dpkg|brew|pip|pipx|uv|cargo|rustc|make|cmake|gcc|g\+\+|cc|clang|java|javac|mvn|gradle|dotnet|terraform|aws|gcloud|az|openssl|base64|xxd|sqlite3|mysql|psql|mongosh|redis-cli|tar|zip|unzip|tee|env|export|source|pwd|whoami|touch|kill|mount|umount|journalctl|printenv|uname|nix|nix-shell|wmic|schtasks|reg)\b|\|\||&&|\$\(|>\s*[/~.]`)
 
 // RedactJevSecrets removes known secret/token/credential formats and sensitive
 // paths/emails. Used for tightly constrained fields and as the first pass.

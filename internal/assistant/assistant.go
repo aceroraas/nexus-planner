@@ -1816,7 +1816,7 @@ func (s *Service) ReplyGlobalPermission(ctx context.Context, requestID, decision
 		if !claimed {
 			return planner.ErrPermissionClaimed
 		}
-		owned, ownErr := s.store.PermissionClaimOwned(ctx, item.SessionID, item.ID, claimOwner)
+		owned, ownErr := s.store.RenewPermissionReplyClaim(ctx, item.SessionID, item.ID, claimOwner)
 		if ownErr != nil || !owned {
 			_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
 			return planner.ErrPermissionClaimed
@@ -1824,7 +1824,10 @@ func (s *Service) ReplyGlobalPermission(ctx context.Context, requestID, decision
 		if decision == "always" {
 			_ = s.store.SetToolPolicy(ctx, "", item.Action, "allow")
 		}
-		if err := s.client.ReplyPermission(ctx, item.SessionID, item.ID, decision, message); err != nil {
+		replyCtx, cancel := context.WithTimeout(ctx, planner.PermissionReplyTimeout)
+		err = s.client.ReplyPermission(replyCtx, item.SessionID, item.ID, decision, message)
+		cancel()
+		if err != nil {
 			_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
 			return err
 		}
@@ -2103,7 +2106,7 @@ func (s *Service) handleAssistantPermission(ctx context.Context, projectID, root
 		s.logger.Warn("assistant.jev_permission_auto_rejected", "request", item.ID, "err", err)
 		return false
 	}
-	owned, ownErr := s.store.PermissionClaimOwned(ctx, item.SessionID, item.ID, claimOwner)
+	owned, ownErr := s.store.RenewPermissionReplyClaim(ctx, item.SessionID, item.ID, claimOwner)
 	if ownErr != nil || !owned {
 		record.AutoApproved = false
 		record.SkippedReason = "claim de respuesta vencido antes de responder"
@@ -2114,7 +2117,7 @@ func (s *Service) handleAssistantPermission(ctx context.Context, projectID, root
 		s.logger.Info("assistant.jev_permission_claim_lost", "request", item.ID)
 		return false
 	}
-	replyCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	replyCtx, cancel := context.WithTimeout(ctx, planner.PermissionReplyTimeout)
 	err = s.client.ReplyPermission(replyCtx, item.SessionID, item.ID, "once", "")
 	cancel()
 	if err != nil {

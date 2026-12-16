@@ -1291,13 +1291,13 @@ func (r *Runner) autoApprovePermission(ctx context.Context, projectRoot, runID s
 		r.logger.Warn("run.jev_permission_auto_rejected", "run", runID, "step", rs.ID, "err", err)
 		return false
 	}
-	owned, ownErr := r.store.PermissionClaimOwned(ctx, item.SessionID, item.ID, claimOwner)
+	owned, ownErr := r.store.RenewPermissionReplyClaim(ctx, item.SessionID, item.ID, claimOwner)
 	if ownErr != nil || !owned {
 		r.rollbackLostPermissionClaim(context.Background(), projectID, runID, rs, item, record, claimOwner)
 		r.logger.Info("run.jev_permission_claim_lost", "run", runID, "step", rs.ID, "request", item.ID)
 		return false
 	}
-	replyCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	replyCtx, cancel := context.WithTimeout(ctx, planner.PermissionReplyTimeout)
 	err = replier.ReplyPermission(replyCtx, item.SessionID, item.ID, "once", "")
 	cancel()
 	if err != nil {

@@ -276,11 +276,26 @@ func (s *Store) sanitizeLegacyRunSteps(ctx context.Context) error {
 	for _, item := range list {
 		decisionRaw, routingRaw, permissionsRaw := item.decision, item.routing, item.permissions
 		if strings.TrimSpace(decisionRaw) != "" && decisionRaw != "null" {
-			var d JevDecision
-			if json.Unmarshal([]byte(decisionRaw), &d) == nil {
-				d = sanitizeJevDecision(d)
-				if raw, err := json.Marshal(d); err == nil {
-					decisionRaw = string(raw)
+			// The real column stores a JSON array with every attempt
+			// (JevDecisions), not only a single object. Handle both shapes so
+			// legacy arrays are actually rewritten instead of silently kept.
+			if strings.HasPrefix(strings.TrimSpace(decisionRaw), "[") {
+				var list []JevDecision
+				if json.Unmarshal([]byte(decisionRaw), &list) == nil {
+					for i := range list {
+						list[i] = sanitizeJevDecision(list[i])
+					}
+					if raw, err := json.Marshal(list); err == nil {
+						decisionRaw = string(raw)
+					}
+				}
+			} else {
+				var d JevDecision
+				if json.Unmarshal([]byte(decisionRaw), &d) == nil {
+					d = sanitizeJevDecision(d)
+					if raw, err := json.Marshal(d); err == nil {
+						decisionRaw = string(raw)
+					}
 				}
 			}
 		}
