@@ -6,6 +6,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -295,7 +296,10 @@ func (s *Service) ReplyWithFiles(ctx context.Context, projectID, text string, fi
 	if err != nil {
 		return user, planner.AssistantMessage{}, err
 	}
-	raw := lastAssistantText(msgs)
+	raw, modelErr := lastAssistantReply(msgs)
+	if modelErr != nil {
+		raw = modelFailureText(modelErr)
+	}
 	results := s.runActions(ctx, project, raw)
 	clean := strings.TrimSpace(actionRe.ReplaceAllString(raw, ""))
 	if clean == "" {
@@ -1288,22 +1292,72 @@ func (s *Service) systemContext(ctx context.Context) string {
 		runtime.GOOS, runtime.GOARCH, host, user, cwd, runtime.NumCPU(), runtime.Version(), mcps)
 }
 
-func lastAssistantText(msgs []opencode.Message) string {
-	var texts []string
-	for _, m := range msgs {
+// lastAssistantReply returns the last assistant text. When the model failed,
+// it returns the provider error instead of an empty string: opencode records
+// the failure in the message (empty content, finish "error"), and hiding it
+// made Nexus show "el analista no devolvió texto" or a fake "Listo.".
+func lastAssistantReply(msgs []opencode.Message) (string, error) {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
 		if m.Type != "assistant" {
 			continue
 		}
-		for _, p := range m.Content {
-			if p.Type == "text" && strings.TrimSpace(p.Text) != "" {
-				texts = append(texts, strings.TrimSpace(p.Text))
-			}
+		if m.Error != nil && strings.TrimSpace(m.Error.Message) != "" {
+			return "", m.Error
+		}
+		if m.Finish == "error" {
+			return "", errors.New("el modelo terminó con error")
+		}
+		if text := strings.TrimSpace(messageText(m)); text != "" {
+			return text, nil
 		}
 	}
-	if len(texts) == 0 {
+	return "", nil
+}
+
+// messageText returns the last text part of a message.
+func messageText(m opencode.Message) string {
+	text := ""
+	for _, p := range m.Content {
+		if p.Type == "text" && strings.TrimSpace(p.Text) != "" {
+			text = strings.TrimSpace(p.Text)
+		}
+	}
+	return text
+}
+
+// modelFailureReason returns the raw reason of a model failure, without the
+// "El modelo falló" prefix, so callers can build their own sentence.
+func modelFailureReason(err error) string {
+	if err == nil {
 		return ""
 	}
-	return texts[len(texts)-1]
+	var msgErr *opencode.MessageError
+	if errors.As(err, &msgErr) {
+		msg := strings.TrimSpace(msgErr.Message)
+		if msgErr.Type != "" {
+			return fmt.Sprintf("%s (%s)", msg, msgErr.Type)
+		}
+		return msg
+	}
+	return err.Error()
+}
+
+// modelFailureText explains a model failure in plain words, so the chat and
+// the run analysis show what actually happened instead of a generic message.
+func modelFailureText(err error) string {
+	if err == nil {
+		return ""
+	}
+	var msgErr *opencode.MessageError
+	if errors.As(err, &msgErr) {
+		msg := strings.TrimSpace(msgErr.Message)
+		if msgErr.Type != "" {
+			return fmt.Sprintf("El modelo falló (%s): %s", msgErr.Type, msg)
+		}
+		return "El modelo falló: " + msg
+	}
+	return "El modelo falló: " + err.Error()
 }
 
 func slugify(s string) string {
@@ -1367,8 +1421,10 @@ func (s *Service) AnalyzeRun(ctx context.Context, runID string) error {
 	if err != nil {
 		return err
 	}
-	text := strings.TrimSpace(lastAssistantText(msgs))
-	if text == "" {
+	text, modelErr := lastAssistantReply(msgs)
+	if modelErr != nil {
+		text = "El run terminó, pero el modelo falló: " + modelFailureReason(modelErr)
+	} else if strings.TrimSpace(text) == "" {
 		text = "El run terminó, pero el analista no devolvió texto."
 	}
 	_, err = s.store.AddRunMessage(ctx, planner.AssistantMessage{
@@ -1424,7 +1480,10 @@ func (s *Service) DiscussRunWithFiles(ctx context.Context, runID, text string, f
 	if err != nil {
 		return user, planner.AssistantMessage{}, err
 	}
-	raw := lastAssistantText(msgs)
+	raw, modelErr := lastAssistantReply(msgs)
+	if modelErr != nil {
+		raw = modelFailureText(modelErr)
+	}
 	results := s.runActions(ctx, project, raw)
 	clean := strings.TrimSpace(actionRe.ReplaceAllString(raw, ""))
 	if clean == "" {
@@ -1694,7 +1753,10 @@ func (s *Service) globalTurn(ctx context.Context, text string, files []opencode.
 	if err != nil {
 		return planner.AssistantMessage{}, err
 	}
-	raw := lastAssistantText(msgs)
+	raw, modelErr := lastAssistantReply(msgs)
+	if modelErr != nil {
+		raw = modelFailureText(modelErr)
+	}
 	results := s.runGlobalActions(ctx, raw)
 	clean := strings.TrimSpace(actionRe.ReplaceAllString(raw, ""))
 	if clean == "" {
