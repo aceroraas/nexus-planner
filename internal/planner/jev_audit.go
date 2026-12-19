@@ -138,6 +138,7 @@ func (s *Store) SaveAssistantPermissionAudit(ctx context.Context, projectID stri
 		rec.CreatedAt = now()
 	}
 	rec = sanitizePermissionDecision(rec)
+	projectID = RedactJevText(projectID)
 	raw, err := json.Marshal(rec)
 	if err != nil {
 		return err
@@ -167,6 +168,7 @@ func (s *Store) SaveAssistantPermissionAudit(ctx context.Context, projectID stri
 }
 
 func (s *Store) execAssistantAudit(ctx context.Context, id, projectID, sessionID string, raw []byte, createdAt time.Time) error {
+	id, projectID, sessionID = RedactJevText(id), RedactJevText(projectID), RedactJevText(sessionID)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

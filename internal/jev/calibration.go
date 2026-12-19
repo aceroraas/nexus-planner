@@ -684,14 +684,7 @@ func Calibrate(projectID string, records []planner.JevAuditRecord) CalibrationRe
 }
 
 func redactExportOptions(in map[string]string) map[string]string {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(in))
-	for k, v := range in {
-		out[redactExportText(k)] = redactExportText(v)
-	}
-	return out
+	return planner.RedactJevOptions(in)
 }
 
 // EncodeCalibrationJSONL serializes safe audit records as one JSON object per
@@ -748,6 +741,9 @@ func EncodeLearningJSONL(rows []planner.LearningDecision) ([]byte, error) {
 			DecisionID           string            `json:"decision_id"`
 			Type                 string            `json:"type"`
 			ProjectID            string            `json:"project_id,omitempty"`
+			SourceRunID          string            `json:"source_run_id,omitempty"`
+			SourceStepID         string            `json:"source_step_id,omitempty"`
+			SourcePlanID         string            `json:"source_plan_id,omitempty"`
 			Mode                 string            `json:"mode,omitempty"`
 			Question             string            `json:"question,omitempty"`
 			Options              map[string]string `json:"options,omitempty"`
@@ -784,7 +780,9 @@ func EncodeLearningJSONL(rows []planner.LearningDecision) ([]byte, error) {
 			PermissionWaitMS     int               `json:"permission_wait_ms,omitempty"`
 		}{
 			DecisionID: redactExportText(row.DecisionID), Type: redactExportText(row.Type),
-			ProjectID: redactExportText(row.ProjectID), Mode: redactExportText(row.Mode),
+			ProjectID:   redactExportText(row.ProjectID),
+			SourceRunID: redactExportText(row.RunID), SourceStepID: redactExportText(row.StepID),
+			SourcePlanID: redactExportText(row.PlanID), Mode: redactExportText(row.Mode),
 			Question: redactExportText(row.Question), Options: redactExportOptions(row.Options),
 			Choice: redactExportText(row.Choice), Risk: redactExportText(row.Risk), Action: redactExportAction(row.Action),
 			Probability: row.Probability, Threshold: row.Threshold, ThresholdMet: row.ThresholdMet, Applied: row.Applied,

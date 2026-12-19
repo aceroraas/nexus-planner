@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -92,5 +93,45 @@ func TestNilClientReturnsErrUnavailable(t *testing.T) {
 	empty := &Client{}
 	if _, err := empty.CreateSession(ctx, "demo", "/tmp", "", "", nil); !errors.Is(err, ErrUnavailable) {
 		t.Errorf("CreateSession on empty client: err = %v, want ErrUnavailable", err)
+	}
+}
+
+func TestHTTPErrorStatusClassificationAndMessage(t *testing.T) {
+	cases := []struct {
+		status     int
+		definitive bool
+	}{
+		{http.StatusBadRequest, true},
+		{http.StatusNotFound, true},
+		{http.StatusConflict, true},
+		{http.StatusRequestTimeout, false},
+		{http.StatusTooManyRequests, false},
+		{http.StatusInternalServerError, false},
+		{http.StatusServiceUnavailable, false},
+	}
+	for _, tc := range cases {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "detalle", tc.status)
+		}))
+		client := NewClient(srv.URL, "")
+		err := client.ReplyPermission(context.Background(), "ses", "req", "once", "")
+		srv.Close()
+		if err == nil {
+			t.Fatalf("HTTP %d: error esperado", tc.status)
+		}
+		status, ok := HTTPStatus(err)
+		if !ok || status != tc.status {
+			t.Fatalf("HTTP %d: status = %d %v", tc.status, status, ok)
+		}
+		wantPrefix := "opencode POST /api/session/ses/permission/req/reply: HTTP "
+		if !strings.HasPrefix(err.Error(), wantPrefix) {
+			t.Fatalf("HTTP %d: formato de error cambió: %q", tc.status, err.Error())
+		}
+		if got := IsDefinitivePermissionError(err); got != tc.definitive {
+			t.Fatalf("HTTP %d: definitivo = %v, quería %v", tc.status, got, tc.definitive)
+		}
+	}
+	if IsDefinitivePermissionError(context.DeadlineExceeded) || IsDefinitivePermissionError(ErrUnavailable) {
+		t.Fatal("timeout/no disponible no deben clasificarse como definitivos")
 	}
 }

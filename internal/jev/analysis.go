@@ -117,7 +117,7 @@ type RunAnalysisDecision struct {
 }
 
 func redactAnalysisText(s string) string {
-	return planner.RedactJevSecrets(s)
+	return planner.RedactJevText(s)
 }
 
 // redactExportText removes secret formats and replaces free text that looks

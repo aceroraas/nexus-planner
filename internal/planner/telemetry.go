@@ -596,6 +596,19 @@ func (s *Store) PurgeOldTelemetry(ctx context.Context, nowTime time.Time) (Telem
 	return out, nil
 }
 
+func sanitizeTelemetryEvent(e TelemetryEvent) TelemetryEvent {
+	e.ID = RedactJevText(e.ID)
+	e.ProjectID = RedactJevText(e.ProjectID)
+	e.RunID = RedactJevText(e.RunID)
+	e.StepID = RedactJevText(e.StepID)
+	e.SessionID = RedactJevText(e.SessionID)
+	e.Kind = RedactJevText(e.Kind)
+	e.Actor = RedactJevText(e.Actor)
+	e.RefID = RedactJevText(e.RefID)
+	e.Decision = RedactJevText(e.Decision)
+	return e
+}
+
 func (s *Store) RecordStepAttempt(ctx context.Context, a TelemetryStepAttempt) error {
 	if a.ID == "" {
 		a.ID = newID()
@@ -603,6 +616,12 @@ func (s *Store) RecordStepAttempt(ctx context.Context, a TelemetryStepAttempt) e
 	if a.CreatedAt.IsZero() {
 		a.CreatedAt = now()
 	}
+	a.ID = RedactJevText(a.ID)
+	a.RunID = RedactJevText(a.RunID)
+	a.StepID = RedactJevText(a.StepID)
+	a.ProjectID = RedactJevText(a.ProjectID)
+	a.PlanID = RedactJevText(a.PlanID)
+	a.Status = RedactJevText(a.Status)
 	a.ModelUsed = RedactJevText(a.ModelUsed)
 	var started, finished any
 	if a.StartedAt != nil {
@@ -649,8 +668,7 @@ func (s *Store) RecordTelemetryEvent(ctx context.Context, e TelemetryEvent) erro
 	if e.CreatedAt.IsZero() {
 		e.CreatedAt = now()
 	}
-	e.Actor = RedactJevText(e.Actor)
-	e.Decision = RedactJevText(e.Decision)
+	e = sanitizeTelemetryEvent(e)
 	var resolved any
 	if e.ResolvedAt != nil {
 		resolved = stamp(*e.ResolvedAt)
@@ -669,8 +687,7 @@ func (s *Store) OpenTelemetryEventID(ctx context.Context, e TelemetryEvent) (str
 	if e.CreatedAt.IsZero() {
 		e.CreatedAt = now()
 	}
-	e.Actor = RedactJevText(e.Actor)
-	e.Decision = RedactJevText(e.Decision)
+	e = sanitizeTelemetryEvent(e)
 	_, err := s.db.ExecContext(ctx, `INSERT INTO telemetry_events(id,project_id,run_id,step_id,session_id,kind,actor,ref_id,decision,wait_ms,created_at,resolved_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL)`,
 		e.ID, e.ProjectID, e.RunID, e.StepID, e.SessionID, e.Kind, e.Actor, e.RefID, e.Decision, 0, stamp(e.CreatedAt))
@@ -789,6 +806,7 @@ func (s *Store) SaveSecurityPermissionAudit(ctx context.Context, rec JevPermissi
 		rec.CreatedAt = now()
 	}
 	rec = sanitizePermissionDecision(rec)
+	projectID, runID, stepID = RedactJevText(projectID), RedactJevText(runID), RedactJevText(stepID)
 	raw, err := encodeSecurityPermission(rec)
 	if err != nil {
 		return err
@@ -819,6 +837,251 @@ func (s *Store) SaveSecurityPermissionAudit(ctx context.Context, rec JevPermissi
 		return err
 	}
 	return tx.Commit()
+}
+
+// permissionRollbackBlockedTx reports whether another actor owns or already
+// completed the reply claim. A rollback must never touch a permission that a
+// takeover answered while the original caller was still in flight.
+func permissionRollbackBlockedTx(ctx context.Context, tx *sql.Tx, sessionID, requestID, claimOwner string) (bool, error) {
+	claimOwner = strings.TrimSpace(claimOwner)
+	requestID = strings.TrimSpace(requestID)
+	if claimOwner == "" || requestID == "" {
+		return false, nil
+	}
+	var owner string
+	var active int
+	err := tx.QueryRowContext(ctx, `SELECT owner,active FROM permission_reply_claims WHERE claim_key=?`,
+		permissionClaimKey(sessionID, requestID)).Scan(&owner, &active)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if active == 0 {
+		return true, nil
+	}
+	return owner != claimOwner, nil
+}
+
+// RollbackPermissionAutoApproval clears an auto-approval only if it is still
+// unresolved in both the security audit and the embedded run step. A human
+// takeover that already resolved the permission is never overwritten, and a
+// missing row (learning barrier) is never resurrected. It returns whether the
+// security layer changed and whether the embedded step changed.
+func (s *Store) RollbackPermissionAutoApproval(ctx context.Context, record JevPermissionDecision, runID, stepID, sessionID, requestID, claimOwner string) (bool, bool, error) {
+	if strings.TrimSpace(record.ID) == "" {
+		return false, false, nil
+	}
+	record = sanitizePermissionDecision(record)
+	record.AutoApproved = false
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	blocked, err := permissionRollbackBlockedTx(ctx, tx, sessionID, requestID, claimOwner)
+	if err != nil {
+		return false, false, err
+	}
+	if blocked {
+		return false, false, nil
+	}
+	secChanged := false
+	var raw, human string
+	var resolved sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT record,human_decision,resolved_at FROM security_permission_audits WHERE id=?`, record.ID).
+		Scan(&raw, &human, &resolved)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		// The learning barrier already removed the security row: never
+		// resurrect it, but still clear any unresolved embedded step record.
+	case err != nil:
+		return false, false, err
+	case strings.TrimSpace(human) != "" || (resolved.Valid && strings.TrimSpace(resolved.String) != ""):
+		return false, false, nil
+	default:
+		var cur JevPermissionDecision
+		if json.Unmarshal([]byte(raw), &cur) != nil || cur.HumanDecision != "" || cur.ResolvedAt != nil || !cur.AutoApproved {
+			return false, false, nil
+		}
+		cur.AutoApproved = false
+		if record.SkippedReason != "" {
+			cur.SkippedReason = record.SkippedReason
+		}
+		if record.Fallback {
+			cur.Fallback = true
+			cur.FallbackReason = record.FallbackReason
+		}
+		nextRaw, err := encodeSecurityPermission(cur)
+		if err != nil {
+			return false, false, err
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE security_permission_audits SET record=?, updated_at=?
+			WHERE id=? AND human_decision='' AND resolved_at IS NULL`,
+			string(nextRaw), stamp(now()), record.ID)
+		if err != nil {
+			return false, false, err
+		}
+		n, _ := res.RowsAffected()
+		secChanged = n > 0
+	}
+	stepChanged := false
+	if strings.TrimSpace(stepID) != "" && (strings.TrimSpace(record.ID) != "" || strings.TrimSpace(record.RequestID) != "") {
+		query := `SELECT jev_permissions FROM run_steps WHERE id=?`
+		args := []any{stepID}
+		if strings.TrimSpace(runID) != "" {
+			query += ` AND run_id=?`
+			args = append(args, runID)
+		}
+		var permsRaw string
+		if err := tx.QueryRowContext(ctx, query, args...).Scan(&permsRaw); err == nil && strings.TrimSpace(permsRaw) != "" && permsRaw != "null" && permsRaw != "[]" {
+			var perms []JevPermissionDecision
+			if json.Unmarshal([]byte(permsRaw), &perms) == nil {
+				changed := false
+				for i := range perms {
+					p := &perms[i]
+					if !((record.ID != "" && p.ID == record.ID) || (record.RequestID != "" && p.RequestID == record.RequestID)) {
+						continue
+					}
+					if !p.AutoApproved || p.HumanDecision != "" || p.ResolvedAt != nil {
+						continue
+					}
+					p.AutoApproved = false
+					if record.SkippedReason != "" {
+						p.SkippedReason = record.SkippedReason
+					}
+					if record.Fallback {
+						p.Fallback = true
+						p.FallbackReason = record.FallbackReason
+					}
+					changed = true
+				}
+				if changed {
+					rawPerms, err := json.Marshal(perms)
+					if err != nil {
+						return false, false, err
+					}
+					update := `UPDATE run_steps SET jev_permissions=? WHERE id=?`
+					updateArgs := []any{string(rawPerms), stepID}
+					if strings.TrimSpace(runID) != "" {
+						update += ` AND run_id=?`
+						updateArgs = append(updateArgs, runID)
+					}
+					if _, err := tx.ExecContext(ctx, update, updateArgs...); err != nil {
+						return false, false, err
+					}
+					stepChanged = true
+				}
+			}
+		} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return false, false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, false, err
+	}
+	return secChanged, stepChanged, nil
+}
+
+// RollbackAssistantPermissionAutoApproval is the equivalent of
+// RollbackPermissionAutoApproval for the global assistant audit tables. It
+// updates the security row and assistant row atomically only while both are
+// still unresolved and no takeover claim exists.
+func (s *Store) RollbackAssistantPermissionAutoApproval(ctx context.Context, record JevPermissionDecision, sessionID, requestID, claimOwner string) (bool, error) {
+	if strings.TrimSpace(record.ID) == "" {
+		return false, nil
+	}
+	record = sanitizePermissionDecision(record)
+	record.AutoApproved = false
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	blocked, err := permissionRollbackBlockedTx(ctx, tx, sessionID, requestID, claimOwner)
+	if err != nil {
+		return false, err
+	}
+	if blocked {
+		return false, nil
+	}
+	changed := false
+	// Security row: skip when absent (learning barrier), never resurrect.
+	var secRaw, secHuman string
+	var secResolved sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT record,human_decision,resolved_at FROM security_permission_audits WHERE id=?`, record.ID).
+		Scan(&secRaw, &secHuman, &secResolved)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return false, err
+	case strings.TrimSpace(secHuman) != "" || (secResolved.Valid && strings.TrimSpace(secResolved.String) != ""):
+		return false, nil
+	default:
+		var sec JevPermissionDecision
+		if json.Unmarshal([]byte(secRaw), &sec) != nil || sec.HumanDecision != "" || sec.ResolvedAt != nil || !sec.AutoApproved {
+			return false, nil
+		}
+		sec.AutoApproved = false
+		if record.SkippedReason != "" {
+			sec.SkippedReason = record.SkippedReason
+		}
+		if record.Fallback {
+			sec.Fallback = true
+			sec.FallbackReason = record.FallbackReason
+		}
+		raw, err := encodeSecurityPermission(sec)
+		if err != nil {
+			return false, err
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE security_permission_audits SET record=?, updated_at=?
+			WHERE id=? AND human_decision='' AND resolved_at IS NULL`, string(raw), stamp(now()), record.ID)
+		if err != nil {
+			return false, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			changed = true
+		}
+	}
+	var raw string
+	err = tx.QueryRowContext(ctx, `SELECT record FROM assistant_permission_audits WHERE id=?`, record.ID).Scan(&raw)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return false, err
+	default:
+		var cur JevPermissionDecision
+		if json.Unmarshal([]byte(raw), &cur) == nil && cur.HumanDecision == "" && cur.ResolvedAt == nil && cur.AutoApproved {
+			cur.AutoApproved = false
+			if record.SkippedReason != "" {
+				cur.SkippedReason = record.SkippedReason
+			}
+			if record.Fallback {
+				cur.Fallback = true
+				cur.FallbackReason = record.FallbackReason
+			}
+			cur = sanitizePermissionDecision(cur)
+			updated, err := json.Marshal(cur)
+			if err != nil {
+				return false, err
+			}
+			res, err := tx.ExecContext(ctx, `UPDATE assistant_permission_audits SET record=? WHERE id=?`, string(updated), record.ID)
+			if err != nil {
+				return false, err
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return false, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func permissionClaimKey(sessionID, requestID string) string {
@@ -1176,7 +1439,12 @@ func (s *Store) ResolvePermissionDecision(ctx context.Context, projectID, runID,
 			wait = 0
 		}
 		secRec.HumanDecision = decision
-		secRec.AutoApproved = false
+		// With telemetry off the security layer is the only place that keeps
+		// the destructive auto-approval safety signal, so resolving it as a
+		// human must not erase that history.
+		if telemetryOn || !secDestructiveAuto {
+			secRec.AutoApproved = false
+		}
 		secRec.ResolvedAt = cloneTimePtr(nowTime)
 		if telemetryOn {
 			secRec.WaitMS = wait
@@ -1262,7 +1530,9 @@ func (s *Store) ResolvePermissionDecision(ctx context.Context, projectID, runID,
 					}
 					wasDestructiveAuto := p.Destructive && p.AutoApproved
 					p.HumanDecision = decision
-					p.AutoApproved = false
+					if telemetryOn || !wasDestructiveAuto {
+						p.AutoApproved = false
+					}
 					p.ResolvedAt = cloneTimePtr(nowTime)
 					if telemetryOn {
 						wait := int(nowTime.Sub(p.CreatedAt).Milliseconds())

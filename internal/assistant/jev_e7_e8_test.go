@@ -488,7 +488,7 @@ func TestAssistantAutoApprovalAuditsBeforeReplyAndRollsBackOnFailure(t *testing.
 	project2, _ := store2.CreateProject(ctx, planner.Project{Name: "Demo2", Path: root, JevMode: planner.JevModeOn})
 	server2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/reply") {
-			w.WriteHeader(http.StatusInternalServerError)
+			http.Error(w, "permiso inválido", http.StatusBadRequest)
 			return
 		}
 		http.NotFound(w, r)

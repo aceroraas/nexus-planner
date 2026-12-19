@@ -1,7 +1,9 @@
 package planner
 
 import (
+	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -53,9 +55,9 @@ var redactionRules = []struct {
 	{regexp.MustCompile(`\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b`), "[REDACTADO]"},
 	{regexp.MustCompile(`([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@`), `${1}[REDACTADO]@`},
 	{regexp.MustCompile(`(?i)\bfile://[^\s"'<>|;,)]+`), "file://[REDACTADO]"},
-	{regexp.MustCompile(`(^|[\s"'=(\[{,:])/(?:[^/\s"'` + "`" + `<>|;,)])(?:[^\s"'` + "`" + `<>|;,)]*)`), `${1}[REDACTADO]`},
-	{regexp.MustCompile(`(^|[\s"'=(\[{,:])~[\\/][^\s"'` + "`" + `<>|;,)]*`), `${1}[REDACTADO]`},
-	{regexp.MustCompile(`(^|[\s"'=(\[{,:])\.\.?[\\/][^\s"'` + "`" + `<>|;,)]*`), `${1}[REDACTADO]`},
+	{regexp.MustCompile(`(^|[\s"'=(\[{,:-])/(?:[^/\s"'` + "`" + `<>|;,)])(?:[^\s"'` + "`" + `<>|;,)]*)`), `${1}[REDACTADO]`},
+	{regexp.MustCompile(`(^|[\s"'=(\[{,:-])~[\\/][^\s"'` + "`" + `<>|;,)]*`), `${1}[REDACTADO]`},
+	{regexp.MustCompile(`(^|[\s"'=(\[{,:-])\.\.?[\\/][^\s"'` + "`" + `<>|;,)]*`), `${1}[REDACTADO]`},
 	{regexp.MustCompile(`\\\\[A-Za-z0-9._$-]+\\[^\s"'<>|;,)]*`), "[REDACTADO]"},
 	{regexp.MustCompile(`"(?:~?/|[A-Za-z]:\\\\)[^"]*"`), `"[REDACTADO]"`},
 	{regexp.MustCompile(`(?i)\b[A-Za-z]:\\[^\s"'<>|;,)]+`), "[REDACTADO]"},
@@ -64,7 +66,7 @@ var redactionRules = []struct {
 	{regexp.MustCompile(`(?i)\b[A-Za-z0-9_.-]+\.(?:pem|key)\b`), "[REDACTADO]"},
 }
 
-var commandLikeText = regexp.MustCompile(`(?i)(?:^|[;\s|&` + "`" + `$(])(?:sudo\s+)?(?:rm|curl|wget|bash|sh|zsh|fish|pwsh|powershell|cmd|python[0-9.]*|perl|ruby|php|lua|node|deno|bun|npx|npm|pnpm|yarn|go|git|docker|podman|kubectl|helm|chmod|chown|chroot|cat|tac|grep|rg|sed|awk|find|xargs|ls|cp|mv|mkdir|rmdir|ln|dd|mkfs|nc|ncat|netcat|socat|ssh|scp|sftp|ftp|telnet|rsync|eval|exec|echo|printf|systemctl|service|apt|apt-get|dpkg|brew|pip|pipx|uv|cargo|rustc|make|cmake|gcc|g\+\+|cc|clang|java|javac|mvn|gradle|dotnet|terraform|aws|gcloud|az|openssl|base64|xxd|sqlite3|mysql|psql|mongosh|redis-cli|tar|zip|unzip|tee|env|export|source|pwd|whoami|touch|kill|mount|umount|journalctl|printenv|uname|nix|nix-shell|wmic|schtasks|reg)\b|\|\||&&|\$\(|>\s*[/~.]`)
+var commandLikeText = regexp.MustCompile(`(?i)(?:^|[;\s|&` + "`" + `$(])(?:sudo\s+)?(?:rm|curl|wget|bash|sh|zsh|fish|pwsh|powershell|cmd|python[0-9.]*|perl|ruby|php|lua|node|deno|bun|npx|npm|pnpm|yarn|go|git|docker|podman|kubectl|helm|chmod|chown|chroot|cat|tac|grep|rg|sed|awk|find|xargs|ls|cp|mv|mkdir|rmdir|ln|dd|mkfs|nc|ncat|netcat|socat|ssh|scp|sftp|ftp|telnet|rsync|eval|exec|echo|printf|systemctl|service|apt|apt-get|dpkg|brew|pip|pipx|uv|cargo|rustc|make|cmake|gcc|g\+\+|cc|clang|java|javac|mvn|gradle|dotnet|terraform|aws|gcloud|az|openssl|base64|xxd|sqlite3|mysql|psql|mongosh|redis-cli|tar|zip|unzip|tee|env|export|source|pwd|whoami|touch|kill|mount|umount|journalctl|printenv|uname|nix|nix-shell|wmic|schtasks|reg)\s+[^\s]|\|\||&&|\$\(|>\s*[/~.]`)
 
 // RedactJevSecrets removes known secret/token/credential formats and sensitive
 // paths/emails. Used for tightly constrained fields and as the first pass.
@@ -100,13 +102,41 @@ func RedactJevAction(s string) string {
 	return out
 }
 
+func uniqueRedactedKey(base string, used map[string]bool) string {
+	if base == "" {
+		base = "[REDACTADO]"
+	}
+	if !used[base] {
+		used[base] = true
+		return base
+	}
+	for i := 2; ; i++ {
+		candidate := fmt.Sprintf("%s#%d", base, i)
+		if !used[candidate] {
+			used[candidate] = true
+			return candidate
+		}
+	}
+}
+
+func sortedKeys[V any](in map[string]V) []string {
+	keys := make([]string, 0, len(in))
+	for k := range in {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 func RedactJevOptions(in map[string]string) map[string]string {
 	if len(in) == 0 {
 		return nil
 	}
 	out := make(map[string]string, len(in))
-	for k, v := range in {
-		out[RedactJevText(k)] = RedactJevText(v)
+	used := make(map[string]bool, len(in))
+	for _, k := range sortedKeys(in) {
+		key := uniqueRedactedKey(RedactJevText(k), used)
+		out[key] = RedactJevText(in[k])
 	}
 	return out
 }
@@ -116,12 +146,10 @@ func RedactJevProbabilities(in map[string]float64) map[string]float64 {
 		return nil
 	}
 	out := make(map[string]float64, len(in))
-	for k, v := range in {
-		key := RedactJevText(k)
-		if key == "" {
-			key = "[REDACTADO]"
-		}
-		out[key] += v
+	used := make(map[string]bool, len(in))
+	for _, k := range sortedKeys(in) {
+		key := uniqueRedactedKey(RedactJevText(k), used)
+		out[key] = in[k]
 	}
 	return out
 }
@@ -131,13 +159,21 @@ func redactJevNestedOptions(in map[string]map[string]string) map[string]map[stri
 		return nil
 	}
 	out := make(map[string]map[string]string, len(in))
-	for k, v := range in {
-		out[RedactJevText(k)] = RedactJevOptions(v)
+	used := make(map[string]bool, len(in))
+	for _, k := range sortedKeys(in) {
+		key := uniqueRedactedKey(RedactJevText(k), used)
+		out[key] = RedactJevOptions(in[k])
 	}
 	return out
 }
 
 func sanitizeLearningDecision(row LearningDecision) LearningDecision {
+	row.DecisionID = RedactJevText(row.DecisionID)
+	row.Type = RedactJevText(row.Type)
+	row.ProjectID = RedactJevText(row.ProjectID)
+	row.RunID = RedactJevText(row.RunID)
+	row.StepID = RedactJevText(row.StepID)
+	row.PlanID = RedactJevText(row.PlanID)
 	row.Mode = RedactJevText(row.Mode)
 	row.Question = RedactJevText(row.Question)
 	row.Options = RedactJevOptions(row.Options)
@@ -155,6 +191,7 @@ func sanitizeLearningDecision(row LearningDecision) LearningDecision {
 }
 
 func sanitizeJevDecision(d JevDecision) JevDecision {
+	d.ID = RedactJevText(d.ID)
 	d.Mode = RedactJevText(d.Mode)
 	d.Question = RedactJevText(d.Question)
 	d.Options = RedactJevOptions(d.Options)
@@ -177,6 +214,7 @@ func sanitizeJevDecision(d JevDecision) JevDecision {
 }
 
 func sanitizeJevRouting(r JevRouting) JevRouting {
+	r.ID = RedactJevText(r.ID)
 	r.Mode = RedactJevText(r.Mode)
 	r.Question = RedactJevText(r.Question)
 	r.Options = RedactJevOptions(r.Options)
@@ -195,6 +233,9 @@ func sanitizeJevRouting(r JevRouting) JevRouting {
 }
 
 func sanitizePermissionDecision(p JevPermissionDecision) JevPermissionDecision {
+	p.ID = RedactJevText(p.ID)
+	p.RequestID = RedactJevText(p.RequestID)
+	p.SessionID = RedactJevText(p.SessionID)
 	p.Mode = RedactJevText(p.Mode)
 	p.Question = RedactJevText(p.Question)
 	p.Options = RedactJevOptions(p.Options)
@@ -220,6 +261,9 @@ func sanitizePermissionDecision(p JevPermissionDecision) JevPermissionDecision {
 }
 
 func sanitizePlanReview(r JevPlanReview) JevPlanReview {
+	r.ID = RedactJevText(r.ID)
+	r.PlanID = RedactJevText(r.PlanID)
+	r.ProjectID = RedactJevText(r.ProjectID)
 	r.Mode = RedactJevText(r.Mode)
 	r.Question = RedactJevText(r.Question)
 	r.Options = RedactJevOptions(r.Options)
@@ -236,6 +280,7 @@ func sanitizePlanReview(r JevPlanReview) JevPlanReview {
 }
 
 func sanitizeRunAnalysis(a JevAnalysis) JevAnalysis {
+	a.ID = RedactJevText(a.ID)
 	a.Mode = RedactJevText(a.Mode)
 	a.Cause = RedactJevText(a.Cause)
 	a.PlanAdjustment = RedactJevText(a.PlanAdjustment)

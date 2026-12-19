@@ -2599,7 +2599,9 @@ func (s *Server) replyRunPermission(w http.ResponseWriter, r *http.Request) {
 			err = s.oc.Client().ReplyPermission(replyCtx, item.SessionID, item.ID, in.Decision, in.Message)
 			cancel()
 			if err != nil {
-				_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+				if opencode.IsDefinitivePermissionError(err) {
+					_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+				}
 				s.fail(w, err)
 				return
 			}

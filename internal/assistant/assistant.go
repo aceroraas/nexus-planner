@@ -1828,7 +1828,9 @@ func (s *Service) ReplyGlobalPermission(ctx context.Context, requestID, decision
 		err = s.client.ReplyPermission(replyCtx, item.SessionID, item.ID, decision, message)
 		cancel()
 		if err != nil {
-			_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+			if opencode.IsDefinitivePermissionError(err) {
+				_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+			}
 			return err
 		}
 		_, _ = s.store.MarkPermissionReplyCompletedOwned(context.Background(), item.SessionID, item.ID, claimOwner)
@@ -1967,7 +1969,9 @@ func (s *Service) saveAssistantPermissionAudit(ctx context.Context, projectID st
 		rollback := record
 		rollback.AutoApproved = false
 		rollback.SkippedReason = "no se pudo persistir la auditoría del asistente"
-		_ = s.store.SaveSecurityPermissionAudit(ctx, rollback, "", "", projectID)
+		rollbackCtx, rollbackCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, _ = s.store.RollbackAssistantPermissionAutoApproval(rollbackCtx, rollback, record.SessionID, record.RequestID, "")
+		rollbackCancel()
 		return err
 	}
 	if telemetryOn && planner.PermissionLearningRelevant(record) {
@@ -2110,9 +2114,7 @@ func (s *Service) handleAssistantPermission(ctx context.Context, projectID, root
 	if ownErr != nil || !owned {
 		record.AutoApproved = false
 		record.SkippedReason = "claim de respuesta vencido antes de responder"
-		rollbackCtx, rollbackCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = s.saveAssistantPermissionAudit(rollbackCtx, projectID, record)
-		rollbackCancel()
+		s.rollbackAssistantAutoApproval(projectID, record, claimOwner)
 		_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
 		s.logger.Info("assistant.jev_permission_claim_lost", "request", item.ID)
 		return false
@@ -2121,14 +2123,18 @@ func (s *Service) handleAssistantPermission(ctx context.Context, projectID, root
 	err = s.client.ReplyPermission(replyCtx, item.SessionID, item.ID, "once", "")
 	cancel()
 	if err != nil {
-		record.AutoApproved = false
-		record.SkippedReason = "no se pudo responder a opencode: " + err.Error()
-		record.Fallback = true
-		record.FallbackReason = err.Error()
-		rollbackCtx, rollbackCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = s.saveAssistantPermissionAudit(rollbackCtx, projectID, record)
-		rollbackCancel()
-		_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+		if opencode.IsDefinitivePermissionError(err) {
+			record.AutoApproved = false
+			record.SkippedReason = "no se pudo responder a opencode: " + err.Error()
+			record.Fallback = true
+			record.FallbackReason = err.Error()
+			s.rollbackAssistantAutoApproval(projectID, record, claimOwner)
+			_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+		} else {
+			// Ambiguous failure: keep the auto-approval trace and the claim so
+			// a duplicate cannot race and the lease expires naturally.
+			s.logger.Warn("assistant.jev_permission_reply_ambiguous", "request", item.ID, "err", err)
+		}
 		return false
 	}
 	_, _ = s.store.MarkPermissionReplyCompletedOwned(context.Background(), item.SessionID, item.ID, claimOwner)
@@ -2141,6 +2147,14 @@ func (s *Service) handleAssistantPermission(ctx context.Context, projectID, root
 	}
 	s.logger.Info("assistant.jev_permission_auto_approved", "request", item.ID, "action", item.Action, "probability", decision.Probability)
 	return true
+}
+
+func (s *Service) rollbackAssistantAutoApproval(projectID string, record planner.JevPermissionDecision, claimOwner string) {
+	rollbackCtx, rollbackCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer rollbackCancel()
+	if _, err := s.store.RollbackAssistantPermissionAutoApproval(rollbackCtx, record, record.SessionID, record.RequestID, claimOwner); err != nil {
+		s.logger.Warn("assistant.jev_permission_rollback", "request", record.RequestID, "err", err)
+	}
 }
 
 func (s *Service) ensureGlobalSession(ctx context.Context) (string, error) {

@@ -324,7 +324,7 @@ func TestRunnerAutoApprovalAuditsBeforeReplyAndRollsBackOnFailure(t *testing.T) 
 	ctx2, store2, run2 := e3Fixture(t, planner.JevModeOn, "", []planner.Step{{Title: "Uno", Prompt: "uno"}})
 	plan2, _ := store2.GetPlan(ctx2, run2.PlanID)
 	judge2 := &featureJudge{scriptedJudge: &scriptedJudge{}, permDecision: permissionDecision(jev.PermissionRiskLow, 0.96)}
-	oc2 := &auditCheckPermissionOC{scriptedOC: &scriptedOC{}, store: store2, projectID: plan2.ProjectID, replyErr: fmt.Errorf("opencode caído")}
+	oc2 := &auditCheckPermissionOC{scriptedOC: &scriptedOC{}, store: store2, projectID: plan2.ProjectID, replyErr: &opencode.HTTPError{Method: "POST", Path: "/reply", StatusCode: 400, Detail: "permiso inválido"}}
 	r2 := New(store2, oc2, "", time.Minute, nil)
 	r2.SetJev(judge2)
 	rs2 := run2.Steps[0]
@@ -680,7 +680,7 @@ func TestRunnerClearLearningDuringFailedReplyRollsBackGhostAudit(t *testing.T) {
 	ctx, store, run := e3Fixture(t, planner.JevModeOn, "", []planner.Step{{Title: "Uno", Prompt: "uno"}})
 	plan, _ := store.GetPlan(ctx, run.PlanID)
 	judge := &featureJudge{scriptedJudge: &scriptedJudge{}, permDecision: permissionDecision(jev.PermissionRiskLow, 0.96)}
-	oc := &clearDuringReplyOC{permissionOC: &permissionOC{scriptedOC: &scriptedOC{}}, store: store, err: fmt.Errorf("reply caído")}
+	oc := &clearDuringReplyOC{permissionOC: &permissionOC{scriptedOC: &scriptedOC{}}, store: store, err: &opencode.HTTPError{Method: "POST", Path: "/reply", StatusCode: 400, Detail: "permiso inválido"}}
 	r := New(store, oc, "", time.Minute, nil)
 	r.SetJev(judge)
 	rs := run.Steps[0]
@@ -698,5 +698,59 @@ func TestRunnerClearLearningDuringFailedReplyRollsBackGhostAudit(t *testing.T) {
 	ok, err := store.ClaimPermissionReply(ctx, item.SessionID, item.ID, "human")
 	if err != nil || !ok {
 		t.Fatalf("claim huérfano tras reply fallido = %v %v", ok, err)
+	}
+}
+
+func TestRunnerAmbiguousPermissionReplyKeepsTraceAndClaim(t *testing.T) {
+	ctx, store, run := e3Fixture(t, planner.JevModeOn, "", []planner.Step{{Title: "Uno", Prompt: "uno"}})
+	plan, _ := store.GetPlan(ctx, run.PlanID)
+	judge := &featureJudge{scriptedJudge: &scriptedJudge{}, permDecision: permissionDecision(jev.PermissionRiskLow, 0.96)}
+	oc := &permissionOC{scriptedOC: &scriptedOC{}, replyErr: &opencode.HTTPError{Method: "POST", Path: "/reply", StatusCode: 503, Detail: "no disponible"}}
+	r := New(store, oc, "", time.Minute, nil)
+	r.SetJev(judge)
+	rs := run.Steps[0]
+	item := opencode.PermissionRequest{ID: "perm-ambiguous", SessionID: "ses_1", Action: "bash", Resources: []string{"go test ./..."}}
+	if r.autoApprovePermission(ctx, plan.ProjectID, run.ID, &rs, item) {
+		t.Fatal("reply ambiguo no debe reportar auto-aprobado")
+	}
+	sec, _ := store.SecurityPermissionAudits(ctx, plan.ProjectID)
+	if len(sec) != 1 || !sec[0].AutoApproved || sec[0].HumanDecision != "" {
+		t.Fatalf("reply ambiguo borró la traza de auto-aprobación: %+v", sec)
+	}
+	got, _ := store.GetRun(ctx, run.ID)
+	if len(got.Steps[0].JevPermissions) != 1 || !got.Steps[0].JevPermissions[0].AutoApproved {
+		t.Fatalf("permiso embebido perdió la traza: %+v", got.Steps[0].JevPermissions)
+	}
+	owner, active, expired, err := store.PermissionClaimState(ctx, item.SessionID, item.ID)
+	if err != nil || !active || expired || owner == "" {
+		t.Fatalf("claim ambiguo liberado antes del lease: owner=%q active=%v expired=%v err=%v", owner, active, expired, err)
+	}
+	if ok, _ := store.ClaimPermissionReply(ctx, item.SessionID, item.ID, planner.NewPermissionClaimOwner("human")); ok {
+		t.Fatal("un humano pudo reclamar mientras el reply ambiguo seguía incierto")
+	}
+}
+
+func TestRunnerDefinitivePermissionReplyRollsBackAndReleasesClaim(t *testing.T) {
+	ctx, store, run := e3Fixture(t, planner.JevModeOn, "", []planner.Step{{Title: "Uno", Prompt: "uno"}})
+	plan, _ := store.GetPlan(ctx, run.PlanID)
+	judge := &featureJudge{scriptedJudge: &scriptedJudge{}, permDecision: permissionDecision(jev.PermissionRiskLow, 0.96)}
+	oc := &permissionOC{scriptedOC: &scriptedOC{}, replyErr: &opencode.HTTPError{Method: "POST", Path: "/reply", StatusCode: 400, Detail: "inválido"}}
+	r := New(store, oc, "", time.Minute, nil)
+	r.SetJev(judge)
+	rs := run.Steps[0]
+	item := opencode.PermissionRequest{ID: "perm-definitive", SessionID: "ses_1", Action: "bash", Resources: []string{"go test ./..."}}
+	if r.autoApprovePermission(ctx, plan.ProjectID, run.ID, &rs, item) {
+		t.Fatal("reply 400 no debe auto-aprobar")
+	}
+	sec, _ := store.SecurityPermissionAudits(ctx, plan.ProjectID)
+	if len(sec) != 1 || sec[0].AutoApproved || sec[0].HumanDecision != "" {
+		t.Fatalf("auditoría tras 400 = %+v", sec)
+	}
+	got, _ := store.GetRun(ctx, run.ID)
+	if len(got.Steps[0].JevPermissions) != 1 || got.Steps[0].JevPermissions[0].AutoApproved {
+		t.Fatalf("permiso embebido tras 400 = %+v", got.Steps[0].JevPermissions)
+	}
+	if ok, err := store.ClaimPermissionReply(ctx, item.SessionID, item.ID, planner.NewPermissionClaimOwner("human")); err != nil || !ok {
+		t.Fatalf("claim no liberado tras 400: %v %v", ok, err)
 	}
 }

@@ -72,7 +72,9 @@ func (s *Service) ReplyPermission(ctx context.Context, runID, requestID, decisio
 			err = s.oc.ReplyPermission(replyCtx, item.SessionID, item.ID, decision, "")
 			cancel()
 			if err != nil {
-				_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+				if opencode.IsDefinitivePermissionError(err) {
+					_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+				}
 				return err
 			}
 			_, _ = s.store.MarkPermissionReplyCompletedOwned(context.Background(), item.SessionID, item.ID, claimOwner)
