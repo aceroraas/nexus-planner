@@ -25,6 +25,8 @@ import (
 	"nexus/internal/opencode"
 	"nexus/internal/permissions"
 	"nexus/internal/planner"
+
+	"github.com/google/uuid"
 )
 
 // JevPermissions is the optional Decisiones con Jev capability for assistant
@@ -1806,10 +1808,38 @@ func (s *Service) ReplyGlobalPermission(ctx context.Context, requestID, decision
 		if item.ID != requestID || item.SessionID != sessionID {
 			continue
 		}
+		claimOwner := planner.NewPermissionClaimOwner("human-global")
+		claimed, claimErr := s.store.ClaimPermissionReply(ctx, item.SessionID, item.ID, claimOwner)
+		if claimErr != nil {
+			return claimErr
+		}
+		if !claimed {
+			return planner.ErrPermissionClaimed
+		}
+		owned, ownErr := s.store.RenewPermissionReplyClaim(ctx, item.SessionID, item.ID, claimOwner)
+		if ownErr != nil || !owned {
+			_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+			return planner.ErrPermissionClaimed
+		}
 		if decision == "always" {
 			_ = s.store.SetToolPolicy(ctx, "", item.Action, "allow")
 		}
-		return s.client.ReplyPermission(ctx, item.SessionID, item.ID, decision, message)
+		replyCtx, cancel := context.WithTimeout(ctx, planner.PermissionReplyTimeout)
+		err = s.client.ReplyPermission(replyCtx, item.SessionID, item.ID, decision, message)
+		cancel()
+		if err != nil {
+			if opencode.IsDefinitivePermissionError(err) {
+				_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+			} else {
+				// Ambiguous: the human reply may already have been applied.
+				// Persist the uncertain state so the trace survives the lease.
+				_ = s.store.MarkPermissionReplyUncertain(context.Background(), "", "", item.SessionID, item.ID)
+			}
+			return err
+		}
+		_, _ = s.store.MarkPermissionReplyCompletedOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+		_ = s.store.ResolvePermissionDecision(ctx, "", "", item.SessionID, item.ID, decision, s.store.TelemetryEnabled(ctx))
+		return nil
 	}
 	return fmt.Errorf("permiso no encontrado para el asistente global")
 }
@@ -1911,10 +1941,69 @@ func (s *Service) processGlobalPermissions(ctx context.Context, sessionID, proje
 	}
 }
 
-func (s *Service) saveAssistantPermissionAudit(ctx context.Context, projectID string, record planner.JevPermissionDecision) {
+func uuidString() string { return uuid.NewString() }
+
+func (s *Service) saveAssistantPermissionAudit(ctx context.Context, projectID string, record planner.JevPermissionDecision) error {
+	return s.saveAssistantPermissionAuditOwned(ctx, projectID, record, "")
+}
+
+// saveAssistantPermissionAuditOwned threads the reply claim owner so the
+// persistence-failure rollback can prove the active claim is its own; an
+// empty owner is blocked by any active takeover claim in the store.
+func (s *Service) saveAssistantPermissionAuditOwned(ctx context.Context, projectID string, record planner.JevPermissionDecision, claimOwner string) error {
+	telemetryOn := s.store.TelemetryEnabled(ctx)
+	if record.ID == "" {
+		record.ID = uuidString()
+	}
+	if !telemetryOn {
+		record.Question, record.Options = "", nil
+		record.Action, record.Resources = "", nil
+		record.Probabilities, record.SkippedReason, record.FallbackReason = nil, "", ""
+		record.Model, record.ModelUsed = "", ""
+		record.InputTokens, record.OutputTokens = 0, 0
+		record.CacheReadTokens, record.CacheWriteTokens = 0, 0
+		record.CostUSD = 0
+		record.LatencyMS = 0
+		record.Outcome, record.OutcomeSource, record.OutcomeNote = "", "", ""
+		record.LabeledAt = nil
+		record.Damaging = false
+		record.WaitMS, record.ResolvedAt = 0, nil
+	}
+	// Persist the minimal security audit first. Any failure (including the
+	// learning barrier) must stop auto-approval before replying to opencode.
+	if err := s.store.SaveSecurityPermissionAudit(ctx, record, "", "", projectID); err != nil {
+		s.logger.Warn("assistant.jev_permission_security", "request", record.RequestID, "err", err)
+		return err
+	}
 	if err := s.store.SaveAssistantPermissionAudit(ctx, projectID, record); err != nil {
 		s.logger.Warn("assistant.jev_permission_save", "request", record.RequestID, "err", err)
+		rollback := record
+		rollback.AutoApproved = false
+		rollback.SkippedReason = "no se pudo persistir la auditoría del asistente"
+		rollbackCtx, rollbackCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, _ = s.store.RollbackAssistantPermissionAutoApproval(rollbackCtx, rollback, record.SessionID, record.RequestID, claimOwner)
+		rollbackCancel()
+		return err
 	}
+	if telemetryOn && planner.PermissionLearningRelevant(record) {
+		row := planner.LearningDecision{
+			DecisionID: record.ID, Type: "permission", ProjectID: projectID,
+			Mode: record.Mode, Question: record.Question, Options: record.Options,
+			Choice: record.Risk, Risk: record.Risk, Action: record.Action,
+			Probability: record.Probability, Threshold: record.Threshold, ThresholdMet: record.ThresholdMet,
+			Applied: record.AutoApproved, Allowlisted: record.Allowlisted, Destructive: record.Destructive,
+			AutoApproved: record.AutoApproved, Fallback: record.Fallback, FallbackReason: record.FallbackReason,
+			SkippedReason: record.SkippedReason, CostUSD: record.CostUSD, LatencyMS: record.LatencyMS,
+			CacheReadTokens: record.CacheReadTokens, CacheWriteTokens: record.CacheWriteTokens,
+			Outcome: record.Outcome, OutcomeSource: record.OutcomeSource, OutcomeNote: record.OutcomeNote,
+			Damaging: record.Damaging, HumanDecision: record.HumanDecision, LabeledAt: record.LabeledAt,
+			CreatedAt: record.CreatedAt,
+		}
+		if err := s.store.UpsertLearningDecision(ctx, row); err != nil {
+			s.logger.Warn("assistant.jev_learning_save", "request", record.RequestID, "err", err)
+		}
+	}
+	return nil
 }
 
 // handleAssistantPermission runs the same flow as run permissions: allowlist
@@ -1924,9 +2013,20 @@ func (s *Service) handleAssistantPermission(ctx context.Context, projectID, root
 	if s.client == nil || s.jev == nil || !s.jev.Configured(ctx) {
 		return false
 	}
+	if mode != planner.JevModeShadow && mode != planner.JevModeOn {
+		return false
+	}
 	now := time.Now().UTC()
+	telemetryOn := s.store.TelemetryEnabled(ctx)
+	eventID := ""
+	if telemetryOn {
+		eventID, _ = s.store.OpenTelemetryEventID(ctx, planner.TelemetryEvent{
+			ProjectID: projectID, SessionID: item.SessionID, Kind: "permission", RefID: item.ID, CreatedAt: now,
+		})
+	}
 	classification := permissions.Classify(item, root)
 	record := planner.JevPermissionDecision{
+		ID:        uuidString(),
 		RequestID: item.ID, SessionID: item.SessionID, Mode: mode,
 		Question: jev.PermissionQuestion, Options: jev.PermissionCriteria(),
 		Action: item.Action, Resources: append([]string(nil), item.Resources...),
@@ -1944,6 +2044,13 @@ func (s *Service) handleAssistantPermission(ctx context.Context, projectID, root
 	}
 	if mode == planner.JevModeOn && !classification.Allowlisted {
 		record.SkippedReason = "fuera de allowlist segura: siempre requiere humano"
+		s.saveAssistantPermissionAudit(ctx, projectID, record)
+		return false
+	}
+	// Shadow with telemetry off must not call Jev; keep only the minimal
+	// deterministic security audit.
+	if mode == planner.JevModeShadow && !telemetryOn {
+		record.SkippedReason = "telemetría apagada: sombra no consulta Jev"
 		s.saveAssistantPermissionAudit(ctx, projectID, record)
 		return false
 	}
@@ -1972,6 +2079,8 @@ func (s *Service) handleAssistantPermission(ctx context.Context, projectID, root
 	record.ModelUsed = decision.ModelUsed
 	record.InputTokens = decision.Usage.InputTokens
 	record.OutputTokens = decision.Usage.OutputTokens
+	record.CacheReadTokens = decision.Usage.CacheReadTokens
+	record.CacheWriteTokens = decision.Usage.CacheWriteTokens
 	record.CostUSD = decision.Usage.Cost
 	record.LatencyMS = decision.LatencyMS
 	if mode == planner.JevModeShadow {
@@ -1991,20 +2100,82 @@ func (s *Service) handleAssistantPermission(ctx context.Context, projectID, root
 		s.saveAssistantPermissionAudit(ctx, projectID, record)
 		return false
 	}
-	replyCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	// Claim exactly one reply before persisting the approval audit. The unique
+	// owner token is re-checked before answering so a delayed original cannot
+	// reply after an expired claim was taken over.
+	claimOwner := planner.NewPermissionClaimOwner("assistant")
+	claimed, claimErr := s.store.ClaimPermissionReply(ctx, item.SessionID, item.ID, claimOwner)
+	if claimErr != nil {
+		s.logger.Warn("assistant.jev_permission_claim", "request", item.ID, "err", claimErr)
+		return false
+	}
+	if !claimed {
+		s.logger.Info("assistant.jev_permission_already_claimed", "request", item.ID)
+		return false
+	}
+	// Audit before answering: a persistence failure or crash right after must
+	// never leave an auto-approval without a persisted record.
+	record.AutoApproved = true
+	if err := s.saveAssistantPermissionAuditOwned(ctx, projectID, record, claimOwner); err != nil {
+		_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+		s.logger.Warn("assistant.jev_permission_auto_rejected", "request", item.ID, "err", err)
+		return false
+	}
+	owned, ownErr := s.store.RenewPermissionReplyClaim(ctx, item.SessionID, item.ID, claimOwner)
+	if ownErr != nil || !owned {
+		record.AutoApproved = false
+		record.SkippedReason = "claim de respuesta vencido antes de responder"
+		s.rollbackAssistantAutoApproval(projectID, record, claimOwner)
+		_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+		s.logger.Info("assistant.jev_permission_claim_lost", "request", item.ID)
+		return false
+	}
+	replyCtx, cancel := context.WithTimeout(ctx, planner.PermissionReplyTimeout)
 	err = s.client.ReplyPermission(replyCtx, item.SessionID, item.ID, "once", "")
 	cancel()
 	if err != nil {
-		record.SkippedReason = "no se pudo responder a opencode: " + err.Error()
-		record.Fallback = true
-		record.FallbackReason = err.Error()
-		s.saveAssistantPermissionAudit(ctx, projectID, record)
+		if opencode.IsDefinitivePermissionError(err) {
+			record.AutoApproved = false
+			record.SkippedReason = "no se pudo responder a opencode: " + err.Error()
+			record.Fallback = true
+			record.FallbackReason = err.Error()
+			s.rollbackAssistantAutoApproval(projectID, record, claimOwner)
+			_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+		} else {
+			// Ambiguous failure: the reply may already have been applied.
+			// Mark the trace uncertain so it survives the claim lease, a
+			// later human resolve and Vaciar aprendizaje until resolved.
+			record.SkippedReason = "respuesta incierta: puede haberse aplicado"
+			record.Fallback = true
+			record.FallbackReason = err.Error()
+			if markErr := s.store.MarkPermissionAutoApprovalUncertain(context.Background(), record, "", ""); markErr != nil {
+				s.logger.Warn("assistant.jev_permission_uncertain_mark", "request", item.ID, "err", markErr)
+			}
+			s.logger.Warn("assistant.jev_permission_reply_ambiguous", "request", item.ID, "err", err)
+		}
 		return false
 	}
-	record.AutoApproved = true
-	s.saveAssistantPermissionAudit(ctx, projectID, record)
+	_, _ = s.store.MarkPermissionReplyCompletedOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+	if markErr := s.store.MarkPermissionAutoApprovalCompleted(context.Background(), record, "", ""); markErr != nil {
+		s.logger.Warn("assistant.jev_permission_completed_mark", "request", item.ID, "err", markErr)
+	}
+	if telemetryOn && eventID != "" {
+		wait := int(time.Since(now).Milliseconds())
+		if wait < 0 {
+			wait = 0
+		}
+		_ = s.store.ResolveTelemetryEventID(ctx, eventID, "jev", "once", time.Now().UTC(), wait)
+	}
 	s.logger.Info("assistant.jev_permission_auto_approved", "request", item.ID, "action", item.Action, "probability", decision.Probability)
 	return true
+}
+
+func (s *Service) rollbackAssistantAutoApproval(projectID string, record planner.JevPermissionDecision, claimOwner string) {
+	rollbackCtx, rollbackCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer rollbackCancel()
+	if _, err := s.store.RollbackAssistantPermissionAutoApproval(rollbackCtx, record, record.SessionID, record.RequestID, claimOwner); err != nil {
+		s.logger.Warn("assistant.jev_permission_rollback", "request", record.RequestID, "err", err)
+	}
 }
 
 func (s *Service) ensureGlobalSession(ctx context.Context) (string, error) {

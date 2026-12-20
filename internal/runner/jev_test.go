@@ -55,6 +55,9 @@ func newJevRunFixture(t *testing.T, projectMode, planMode, stepMode string) (con
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
+	if _, err := store.SetTelemetryPreference(ctx, true); err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
 	project, err := store.CreateProject(ctx, planner.Project{Name: "Demo", Path: dir, JevMode: projectMode})
 	if err != nil {
@@ -76,7 +79,10 @@ func newJevRunFixture(t *testing.T, projectMode, planMode, stepMode string) (con
 
 func waitRunStatus(t *testing.T, ctx context.Context, store *planner.Store, runID, want string) planner.Run {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	// Generous deadline: under -race with several packages in parallel the
+	// redaction-heavy Jev path takes several seconds per run; the assertions
+	// on the final status are unchanged.
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		got, err := store.GetRun(ctx, runID)
 		if err != nil {
@@ -190,6 +196,9 @@ func TestRunnerFailedStepAlsoJudgedInShadow(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
+	if _, err := store.SetTelemetryPreference(ctx, true); err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
 	project, _ := store.CreateProject(ctx, planner.Project{Name: "Demo", Path: dir, JevMode: planner.JevModeShadow})
 	plan, _ := store.CreatePlan(ctx, planner.Plan{ProjectID: project.ID, Name: "Plan", Enabled: true,

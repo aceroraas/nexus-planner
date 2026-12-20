@@ -40,13 +40,16 @@ func StepCriteria() map[string]string {
 // StepInput is the minimal, bounded state sent to Jev. It never includes
 // secret values, secret names, local paths or the repository.
 type StepInput struct {
-	Title        string
-	Objective    string
-	Output       string
-	Error        string
-	InputTokens  int
-	OutputTokens int
-	CostUSD      float64
+	Title            string
+	Objective        string
+	Output           string
+	Error            string
+	InputTokens      int
+	OutputTokens     int
+	CacheReadTokens  int
+	CacheWriteTokens int
+	ReasoningTokens  int
+	CostUSD          float64
 }
 
 // Decision is a typed judgment about one finished step.
@@ -96,7 +99,15 @@ func buildStepState(in StepInput) string {
 	} else {
 		b.WriteString("Resumen de salida: (vacío)\n")
 	}
-	fmt.Fprintf(&b, "Tokens: %d entrada / %d salida\nCosto del paso (USD): %.6f\n", in.InputTokens, in.OutputTokens, in.CostUSD)
+	fmt.Fprintf(&b, "Tokens: %d entrada / %d salida", in.InputTokens, in.OutputTokens)
+	if in.CacheReadTokens > 0 || in.CacheWriteTokens > 0 {
+		fmt.Fprintf(&b, " / caché %d lectura, %d escritura", in.CacheReadTokens, in.CacheWriteTokens)
+	}
+	if in.ReasoningTokens > 0 {
+		fmt.Fprintf(&b, " / razonamiento %d", in.ReasoningTokens)
+	}
+	b.WriteString("\n")
+	fmt.Fprintf(&b, "Costo del paso (USD): %.6f\n", in.CostUSD)
 	return strings.TrimSpace(b.String())
 }
 

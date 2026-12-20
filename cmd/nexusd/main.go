@@ -69,6 +69,23 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go func() {
+		if _, err := store.PurgeOldTelemetry(ctx, time.Now()); err != nil {
+			logger.Warn("telemetry.purge", "err", err)
+		}
+		ticker := time.NewTicker(24 * time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if _, err := store.PurgeOldTelemetry(context.Background(), time.Now()); err != nil {
+					logger.Warn("telemetry.purge", "err", err)
+				}
+			}
+		}
+	}()
 
 	oc := opencode.NewManager(opencode.Config{
 		URL:      cfg.OpencodeURL,

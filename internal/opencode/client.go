@@ -177,6 +177,47 @@ func (m *Manager) Status(ctx context.Context) Status {
 // why every method funnels through do and do guards the nil receiver.
 var ErrUnavailable = errors.New("opencode no disponible: instalá opencode o configurá NEXUS_OPENCODE_URL y reiniciá Nexus")
 
+// HTTPError is returned by do for non-2xx responses. It keeps the historical
+// error text format while exposing the status code so callers can distinguish
+// a definitive rejection (4xx, excluding timeouts/rate limits) from an
+// ambiguous delivery failure (5xx, network, timeout or unavailable).
+type HTTPError struct {
+	Method     string
+	Path       string
+	StatusCode int
+	Detail     string
+}
+
+func (e *HTTPError) Error() string {
+	return fmt.Sprintf("opencode %s %s: HTTP %d: %s", e.Method, e.Path, e.StatusCode, e.Detail)
+}
+
+// HTTPStatus returns the HTTP status code carried by err, if any.
+func HTTPStatus(err error) (int, bool) {
+	var httpErr *HTTPError
+	if errors.As(err, &httpErr) {
+		return httpErr.StatusCode, true
+	}
+	return 0, false
+}
+
+// IsDefinitivePermissionError reports whether a permission reply error proves
+// opencode rejected the request without applying it (a 4xx other than 408/429).
+// Timeouts, transport failures, 5xx and ErrUnavailable are ambiguous: the reply
+// may already have been applied, so callers must preserve the trace and claim.
+func IsDefinitivePermissionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	status, ok := HTTPStatus(err)
+	if !ok {
+		// Timeouts, transport failures, unavailable clients and any other
+		// non-HTTP error cannot prove opencode ignored the reply.
+		return false
+	}
+	return status >= 400 && status < 500 && status != http.StatusRequestTimeout && status != http.StatusTooManyRequests
+}
+
 type Client struct {
 	baseURL string
 	pass    string
@@ -423,7 +464,7 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		if len(detail) > 600 {
 			detail = detail[:600]
 		}
-		return fmt.Errorf("opencode %s %s: HTTP %d: %s", method, path, resp.StatusCode, detail)
+		return &HTTPError{Method: method, Path: path, StatusCode: resp.StatusCode, Detail: detail}
 	}
 	if out != nil && len(raw) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -460,9 +501,17 @@ type Session struct {
 }
 
 type Tokens struct {
-	Input     int `json:"input"`
-	Output    int `json:"output"`
-	Reasoning int `json:"reasoning"`
+	Input     int         `json:"input"`
+	Output    int         `json:"output"`
+	Reasoning int         `json:"reasoning"`
+	Cache     TokensCache `json:"cache"`
+}
+
+// TokensCache mirrors opencode 2.5's per-session token cache accounting
+// (tokens.cache.read / tokens.cache.write).
+type TokensCache struct {
+	Read  int `json:"read"`
+	Write int `json:"write"`
 }
 
 type createSession struct {

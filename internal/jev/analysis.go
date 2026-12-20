@@ -3,8 +3,9 @@ package jev
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strings"
+
+	"nexus/internal/planner"
 )
 
 const (
@@ -58,30 +59,36 @@ func AnalysisRetryCriteria() map[string]string {
 }
 
 type RunAnalysisStep struct {
-	Position     int
-	Title        string
-	Status       string
-	Model        string
-	Error        string
-	Output       string
-	InputTokens  int
-	OutputTokens int
-	CostUSD      float64
+	Position         int
+	Title            string
+	Status           string
+	Model            string
+	Error            string
+	Output           string
+	InputTokens      int
+	OutputTokens     int
+	CacheReadTokens  int
+	CacheWriteTokens int
+	ReasoningTokens  int
+	CostUSD          float64
 }
 
 type RunAnalysisInput struct {
-	RunID             string
-	RunTitle          string
-	RunStatus         string
-	RunError          string
-	PlanName          string
-	PlanDescription   string
-	ProjectName       string
-	Direct            bool
-	Steps             []RunAnalysisStep
-	TotalInputTokens  int
-	TotalOutputTokens int
-	TotalCostUSD      float64
+	RunID                 string
+	RunTitle              string
+	RunStatus             string
+	RunError              string
+	PlanName              string
+	PlanDescription       string
+	ProjectName           string
+	Direct                bool
+	Steps                 []RunAnalysisStep
+	TotalInputTokens      int
+	TotalOutputTokens     int
+	TotalCacheReadTokens  int
+	TotalCacheWriteTokens int
+	TotalReasoningTokens  int
+	TotalCostUSD          float64
 }
 
 type RunAnalysisDecision struct {
@@ -109,28 +116,18 @@ type RunAnalysisDecision struct {
 	LatencyMS                   int
 }
 
-var analysisRedactions = []struct {
-	re   *regexp.Regexp
-	with string
-}{
-	{regexp.MustCompile(`(?s)-----BEGIN [^-]+-----.*?-----END [^-]+-----`), "[REDACTADO]"},
-	{regexp.MustCompile(`(?i)(bearer)\s+[A-Za-z0-9._~+/=-]+`), `${1} [REDACTADO]`},
-	{regexp.MustCompile(`(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|passwd|token)\b\s*[:=]\s*["']?[^\s"',;]+`), `${1}=[REDACTADO]`},
-	{regexp.MustCompile(`(?i)\b[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD)\s*=\s*[^\s"',;]+`), "[REDACTADO]"},
-	{regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{8,}`), "sk-[REDACTADO]"},
-	{regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{10,}`), "gh_[REDACTADO]"},
-	{regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{8,}`), "xox-[REDACTADO]"},
-	{regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`), "AKIA[REDACTADO]"},
-	{regexp.MustCompile(`([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@`), `${1}[REDACTADO]@`},
-	{regexp.MustCompile(`/(?:home|Users)/[^/\s]+`), "~"},
+func redactAnalysisText(s string) string {
+	return planner.RedactJevText(s)
 }
 
-func redactAnalysisText(s string) string {
-	out := s
-	for _, rule := range analysisRedactions {
-		out = rule.re.ReplaceAllString(out, rule.with)
-	}
-	return out
+// redactExportText removes secret formats and replaces free text that looks
+// like a raw shell command. The export must never leak resources or commands.
+func redactExportText(s string) string {
+	return planner.RedactJevText(s)
+}
+
+func redactExportAction(s string) string {
+	return planner.RedactJevAction(s)
 }
 
 func analysisStepCriteria(in RunAnalysisInput) (map[string]string, map[string]int, map[string]string) {
@@ -179,7 +176,14 @@ func buildAnalysisState(in RunAnalysisInput, weakCriteria map[string]string) str
 	if errText := strings.TrimSpace(in.RunError); errText != "" {
 		fmt.Fprintf(&b, "Error del run: %s\n", truncateRunes(redactAnalysisText(errText), 500))
 	}
-	fmt.Fprintf(&b, "Costo total (USD): %.6f · tokens: %d entrada / %d salida\n", in.TotalCostUSD, in.TotalInputTokens, in.TotalOutputTokens)
+	fmt.Fprintf(&b, "Costo total (USD): %.6f · tokens: %d entrada / %d salida", in.TotalCostUSD, in.TotalInputTokens, in.TotalOutputTokens)
+	if in.TotalCacheReadTokens > 0 || in.TotalCacheWriteTokens > 0 {
+		fmt.Fprintf(&b, " / caché %d lectura, %d escritura", in.TotalCacheReadTokens, in.TotalCacheWriteTokens)
+	}
+	if in.TotalReasoningTokens > 0 {
+		fmt.Fprintf(&b, " / razonamiento %d", in.TotalReasoningTokens)
+	}
+	b.WriteString("\n")
 	b.WriteString("Pasos:\n")
 	for i, st := range in.Steps {
 		if i >= AnalysisMaxStepOptions {
@@ -190,10 +194,17 @@ func buildAnalysisState(in RunAnalysisInput, weakCriteria map[string]string) str
 		if title == "" {
 			title = fmt.Sprintf("Paso %d", i+1)
 		}
-		fmt.Fprintf(&b, "- #%d [%s] %s · modelo %s · tokens %d→%d · costo US$ %.6f",
+		fmt.Fprintf(&b, "- #%d [%s] %s · modelo %s · tokens %d→%d",
 			i+1, defaultOr(strings.TrimSpace(st.Status), "sin estado"), title,
 			truncateRunes(defaultOr(strings.TrimSpace(st.Model), "heredado"), 120),
-			st.InputTokens, st.OutputTokens, st.CostUSD)
+			st.InputTokens, st.OutputTokens)
+		if st.CacheReadTokens > 0 || st.CacheWriteTokens > 0 {
+			fmt.Fprintf(&b, " (caché %d/%d)", st.CacheReadTokens, st.CacheWriteTokens)
+		}
+		if st.ReasoningTokens > 0 {
+			fmt.Fprintf(&b, " (razonamiento %d)", st.ReasoningTokens)
+		}
+		fmt.Fprintf(&b, " · costo US$ %.6f", st.CostUSD)
 		if errText := strings.TrimSpace(st.Error); errText != "" {
 			fmt.Fprintf(&b, "\n  Error: %s", truncateRunes(redactAnalysisText(errText), 400))
 		}

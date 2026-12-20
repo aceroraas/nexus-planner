@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,8 +20,9 @@ import (
 var ErrNotFound = errors.New("planner: not found")
 
 type Store struct {
-	db        *sql.DB
-	attachDir string
+	db          *sql.DB
+	attachDir   string
+	telemetryMu sync.Mutex
 }
 
 func Open(path string) (*Store, error) {
@@ -34,6 +36,29 @@ func Open(path string) (*Store, error) {
 	db.SetMaxOpenConns(1)
 	s := &Store{db: db, attachDir: filepath.Join(filepath.Dir(path), "attachments")}
 	if err := s.migrate(context.Background()); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	// Reconcile ghost auto-approvals (crash between audit and reply) while
+	// claim evidence still exists, then expire only abandoned in-flight
+	// claims. Fresh claims belong to another live process/store and must
+	// never be stolen by a second Open.
+	if err := s.reconcileGhostPermissionAutoApprovals(context.Background()); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := s.reapExpiredPermissionClaims(context.Background()); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := s.sanitizeLegacyTelemetry(context.Background()); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	_ = s.backfillTelemetryLearning(context.Background())
+	// Backfill/sanitize can surface legacy ghost records; reconcile again
+	// (idempotent) so none is left as a plain unresolved AutoApproved.
+	if err := s.reconcileGhostPermissionAutoApprovals(context.Background()); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -109,11 +134,20 @@ CREATE TABLE IF NOT EXISTS run_steps (
   error TEXT NOT NULL DEFAULT '',
   input_tokens INTEGER NOT NULL DEFAULT 0,
   output_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+  reasoning_tokens INTEGER NOT NULL DEFAULT 0,
   cost_usd REAL NOT NULL DEFAULT 0,
   prior_input_tokens INTEGER NOT NULL DEFAULT 0,
   prior_output_tokens INTEGER NOT NULL DEFAULT 0,
+  prior_cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+  prior_cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+  prior_reasoning_tokens INTEGER NOT NULL DEFAULT 0,
   prior_cost_usd REAL NOT NULL DEFAULT 0,
   prior_session_ids TEXT NOT NULL DEFAULT '[]',
+  attempt INTEGER NOT NULL DEFAULT 0,
+  human_wait_ms INTEGER NOT NULL DEFAULT 0,
+  permission_wait_ms INTEGER NOT NULL DEFAULT 0,
   started_at TEXT,
   finished_at TEXT
 );
@@ -241,10 +275,206 @@ CREATE TABLE IF NOT EXISTS assistant_permission_audits (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL DEFAULT '',
   session_id TEXT NOT NULL DEFAULT '',
+  session_hash TEXT NOT NULL DEFAULT '',
+  request_hash TEXT NOT NULL DEFAULT '',
   record TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_assistant_permission_audits ON assistant_permission_audits(project_id, created_at);
+CREATE TABLE IF NOT EXISTS security_permission_audits (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL DEFAULT '',
+  run_id TEXT NOT NULL DEFAULT '',
+  step_id TEXT NOT NULL DEFAULT '',
+  session_id TEXT NOT NULL DEFAULT '',
+  request_id TEXT NOT NULL DEFAULT '',
+  session_hash TEXT NOT NULL DEFAULT '',
+  request_hash TEXT NOT NULL DEFAULT '',
+  record TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  resolved_at TEXT,
+  human_decision TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_security_permission_audits_run ON security_permission_audits(run_id, request_id);
+CREATE INDEX IF NOT EXISTS idx_security_permission_audits_session ON security_permission_audits(session_id, request_id);
+CREATE INDEX IF NOT EXISTS idx_security_permission_audits_created ON security_permission_audits(created_at);
+CREATE TABLE IF NOT EXISTS permission_reply_claims (
+  claim_key TEXT PRIMARY KEY,
+  owner TEXT NOT NULL DEFAULT '',
+  session_id TEXT NOT NULL DEFAULT '',
+  request_id TEXT NOT NULL DEFAULT '',
+  active INTEGER NOT NULL DEFAULT 1,
+  claimed_at TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_permission_reply_claims_claimed ON permission_reply_claims(claimed_at);
+CREATE TABLE IF NOT EXISTS permission_clear_tombstones (
+  claim_key TEXT PRIMARY KEY,
+  session_hash TEXT NOT NULL DEFAULT '',
+  request_hash TEXT NOT NULL DEFAULT '',
+  cleared_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_permission_clear_tombstones_request ON permission_clear_tombstones(request_hash);
+CREATE TABLE IF NOT EXISTS telemetry_step_attempts (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL,
+  step_id TEXT NOT NULL,
+  project_id TEXT NOT NULL DEFAULT '',
+  plan_id TEXT NOT NULL DEFAULT '',
+  attempt INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL DEFAULT '',
+  model_used TEXT NOT NULL DEFAULT '',
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+  cost_usd REAL NOT NULL DEFAULT 0,
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  human_wait_ms INTEGER NOT NULL DEFAULT 0,
+  permission_wait_ms INTEGER NOT NULL DEFAULT 0,
+  started_at TEXT,
+  finished_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_telemetry_step_attempts_run ON telemetry_step_attempts(run_id, step_id, attempt);
+CREATE INDEX IF NOT EXISTS idx_telemetry_step_attempts_created ON telemetry_step_attempts(created_at);
+CREATE TABLE IF NOT EXISTS telemetry_events (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL DEFAULT '',
+  run_id TEXT NOT NULL DEFAULT '',
+  step_id TEXT NOT NULL DEFAULT '',
+  session_id TEXT NOT NULL DEFAULT '',
+  session_hash TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT '',
+  actor TEXT NOT NULL DEFAULT '',
+  ref_id TEXT NOT NULL DEFAULT '',
+  ref_hash TEXT NOT NULL DEFAULT '',
+  decision TEXT NOT NULL DEFAULT '',
+  wait_ms INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  resolved_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_telemetry_events_run_ref ON telemetry_events(run_id, ref_id);
+CREATE INDEX IF NOT EXISTS idx_telemetry_events_created ON telemetry_events(created_at);
+CREATE TABLE IF NOT EXISTS telemetry_plan_reviews (
+  id TEXT PRIMARY KEY,
+  plan_id TEXT NOT NULL DEFAULT '',
+  project_id TEXT NOT NULL DEFAULT '',
+  record TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_telemetry_plan_reviews_plan ON telemetry_plan_reviews(plan_id, created_at);
+CREATE TABLE IF NOT EXISTS jev_learning_compacted (
+  decision_id TEXT PRIMARY KEY,
+  compacted_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS jev_learning_outcomes (
+  decision_id TEXT PRIMARY KEY,
+  decision_type TEXT NOT NULL,
+  project_id TEXT NOT NULL DEFAULT '',
+  source_run_id TEXT NOT NULL DEFAULT '',
+  source_step_id TEXT NOT NULL DEFAULT '',
+  source_plan_id TEXT NOT NULL DEFAULT '',
+  mode TEXT NOT NULL DEFAULT '',
+  question TEXT NOT NULL DEFAULT '',
+  options TEXT NOT NULL DEFAULT '{}',
+  choice TEXT NOT NULL DEFAULT '',
+  risk TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL DEFAULT '',
+  probability REAL NOT NULL DEFAULT 0,
+  threshold REAL NOT NULL DEFAULT 0,
+  threshold_met INTEGER NOT NULL DEFAULT 0,
+  applied INTEGER NOT NULL DEFAULT 0,
+  allowlisted INTEGER NOT NULL DEFAULT 0,
+  destructive INTEGER NOT NULL DEFAULT 0,
+  auto_approved INTEGER NOT NULL DEFAULT 0,
+  fallback INTEGER NOT NULL DEFAULT 0,
+  fallback_reason TEXT NOT NULL DEFAULT '',
+  skipped_reason TEXT NOT NULL DEFAULT '',
+  cost_usd REAL NOT NULL DEFAULT 0,
+  latency_ms INTEGER NOT NULL DEFAULT 0,
+  cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+  outcome TEXT NOT NULL DEFAULT '',
+  outcome_source TEXT NOT NULL DEFAULT '',
+  outcome_note TEXT NOT NULL DEFAULT '',
+  damaging INTEGER NOT NULL DEFAULT 0,
+  human_decision TEXT NOT NULL DEFAULT '',
+  retry_outcome TEXT NOT NULL DEFAULT '',
+  labeled_at TEXT,
+  created_at TEXT NOT NULL,
+  source_attempt INTEGER NOT NULL DEFAULT 0,
+  step_input_tokens INTEGER NOT NULL DEFAULT 0,
+  step_cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+  step_cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+  step_output_tokens INTEGER NOT NULL DEFAULT 0,
+  step_reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+  step_cost_usd REAL NOT NULL DEFAULT 0,
+  step_duration_ms INTEGER NOT NULL DEFAULT 0,
+  human_wait_ms INTEGER NOT NULL DEFAULT 0,
+  permission_wait_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_jev_learning_type ON jev_learning_outcomes(decision_type, project_id);
+CREATE TABLE IF NOT EXISTS jev_calibration_aggregates (
+  project_id TEXT NOT NULL,
+  decision_type TEXT NOT NULL,
+  bucket TEXT NOT NULL,
+  total INTEGER NOT NULL DEFAULT 0,
+  labeled INTEGER NOT NULL DEFAULT 0,
+  hits INTEGER NOT NULL DEFAULT 0,
+  false_positives INTEGER NOT NULL DEFAULT 0,
+  false_negatives INTEGER NOT NULL DEFAULT 0,
+  human_gate_hits INTEGER NOT NULL DEFAULT 0,
+  damaging_false_positives INTEGER NOT NULL DEFAULT 0,
+  destructive_auto_approved INTEGER NOT NULL DEFAULT 0,
+  inconclusive INTEGER NOT NULL DEFAULT 0,
+  unlabeled INTEGER NOT NULL DEFAULT 0,
+  fallbacks INTEGER NOT NULL DEFAULT 0,
+  cost_usd REAL NOT NULL DEFAULT 0,
+  latency_ms_sum INTEGER NOT NULL DEFAULT 0,
+  latency_count INTEGER NOT NULL DEFAULT 0,
+  near_threshold INTEGER NOT NULL DEFAULT 0,
+  near_threshold_labeled INTEGER NOT NULL DEFAULT 0,
+  low_total INTEGER NOT NULL DEFAULT 0,
+  low_labeled INTEGER NOT NULL DEFAULT 0,
+  low_near_threshold_labeled INTEGER NOT NULL DEFAULT 0,
+  low_false_positives INTEGER NOT NULL DEFAULT 0,
+  low_damaging_false_positives INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (project_id, decision_type, bucket)
+);
+CREATE TABLE IF NOT EXISTS jev_calibration_fallbacks (
+  project_id TEXT NOT NULL,
+  decision_type TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  count INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (project_id, decision_type, reason)
+);
+CREATE TABLE IF NOT EXISTS jev_calibration_baseline (
+  project_id TEXT PRIMARY KEY,
+  runs_total INTEGER NOT NULL DEFAULT 0,
+  runs_completed INTEGER NOT NULL DEFAULT 0,
+  runs_failed INTEGER NOT NULL DEFAULT 0,
+  runs_canceled INTEGER NOT NULL DEFAULT 0,
+  steps_total INTEGER NOT NULL DEFAULT 0,
+  steps_completed INTEGER NOT NULL DEFAULT 0,
+  steps_failed INTEGER NOT NULL DEFAULT 0,
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+  cost_usd REAL NOT NULL DEFAULT 0,
+  duration_ms_sum INTEGER NOT NULL DEFAULT 0,
+  duration_count INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS jev_calibration_baseline_seen (
+  run_id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS global_assistant_messages (
   id TEXT PRIMARY KEY,
   role TEXT NOT NULL,
@@ -290,6 +520,25 @@ CREATE TABLE IF NOT EXISTS secrets (
 		{"run_steps", "prior_input_tokens", "INTEGER NOT NULL DEFAULT 0"},
 		{"run_steps", "prior_output_tokens", "INTEGER NOT NULL DEFAULT 0"},
 		{"run_steps", "prior_cost_usd", "REAL NOT NULL DEFAULT 0"},
+		{"run_steps", "cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"run_steps", "cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"run_steps", "reasoning_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"run_steps", "prior_cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"run_steps", "prior_cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"run_steps", "prior_reasoning_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"run_steps", "attempt", "INTEGER NOT NULL DEFAULT 0"},
+		{"run_steps", "human_wait_ms", "INTEGER NOT NULL DEFAULT 0"},
+		{"run_steps", "permission_wait_ms", "INTEGER NOT NULL DEFAULT 0"},
+		{"jev_learning_outcomes", "source_attempt", "INTEGER NOT NULL DEFAULT 0"},
+		{"jev_learning_outcomes", "step_input_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"jev_learning_outcomes", "step_cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"jev_learning_outcomes", "step_cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"jev_learning_outcomes", "step_output_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"jev_learning_outcomes", "step_reasoning_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"jev_learning_outcomes", "step_cost_usd", "REAL NOT NULL DEFAULT 0"},
+		{"jev_learning_outcomes", "step_duration_ms", "INTEGER NOT NULL DEFAULT 0"},
+		{"jev_learning_outcomes", "human_wait_ms", "INTEGER NOT NULL DEFAULT 0"},
+		{"jev_learning_outcomes", "permission_wait_ms", "INTEGER NOT NULL DEFAULT 0"},
 		{"run_steps", "prior_session_ids", "TEXT NOT NULL DEFAULT '[]'"},
 		{"tasks", "repeat_seconds", "INTEGER NOT NULL DEFAULT 0"},
 		{"tasks", "next_run_at", "TEXT"},
@@ -314,6 +563,21 @@ CREATE TABLE IF NOT EXISTS secrets (
 		{"run_steps", "jev_routing", "TEXT NOT NULL DEFAULT ''"},
 		{"run_steps", "jev_permissions", "TEXT NOT NULL DEFAULT '[]'"},
 		{"runs", "jev_analysis", "TEXT NOT NULL DEFAULT ''"},
+		{"jev_calibration_aggregates", "low_total", "INTEGER NOT NULL DEFAULT 0"},
+		{"jev_calibration_aggregates", "low_labeled", "INTEGER NOT NULL DEFAULT 0"},
+		{"jev_calibration_aggregates", "low_near_threshold_labeled", "INTEGER NOT NULL DEFAULT 0"},
+		{"jev_calibration_aggregates", "low_false_positives", "INTEGER NOT NULL DEFAULT 0"},
+		{"jev_calibration_aggregates", "low_damaging_false_positives", "INTEGER NOT NULL DEFAULT 0"},
+		{"permission_reply_claims", "session_id", "TEXT NOT NULL DEFAULT ''"},
+		{"permission_reply_claims", "request_id", "TEXT NOT NULL DEFAULT ''"},
+		{"permission_reply_claims", "active", "INTEGER NOT NULL DEFAULT 1"},
+		{"permission_reply_claims", "created_at", "TEXT NOT NULL DEFAULT ''"},
+		{"assistant_permission_audits", "session_hash", "TEXT NOT NULL DEFAULT ''"},
+		{"assistant_permission_audits", "request_hash", "TEXT NOT NULL DEFAULT ''"},
+		{"security_permission_audits", "session_hash", "TEXT NOT NULL DEFAULT ''"},
+		{"security_permission_audits", "request_hash", "TEXT NOT NULL DEFAULT ''"},
+		{"telemetry_events", "session_hash", "TEXT NOT NULL DEFAULT ''"},
+		{"telemetry_events", "ref_hash", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := s.ensureColumn(ctx, col.table, col.name, col.def); err != nil {
 			return err
@@ -951,7 +1215,7 @@ func (s *Store) GetRun(ctx context.Context, id string) (Run, error) {
 }
 
 func (s *Store) ListRunSteps(ctx context.Context, runID string) ([]RunStep, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,run_id,step_id,position,stage,title,prompt,directory,model,effort,jev_mode,skills,secrets,approval,model_used,status,session_id,output,error,input_tokens,output_tokens,cost_usd,prior_input_tokens,prior_output_tokens,prior_cost_usd,prior_session_ids,started_at,finished_at,jev_decision,jev_routing,jev_permissions FROM run_steps WHERE run_id=? ORDER BY position`, runID)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,run_id,step_id,position,stage,title,prompt,directory,model,effort,jev_mode,skills,secrets,approval,model_used,status,session_id,output,error,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,reasoning_tokens,cost_usd,prior_input_tokens,prior_output_tokens,prior_cache_read_tokens,prior_cache_write_tokens,prior_reasoning_tokens,prior_cost_usd,prior_session_ids,attempt,human_wait_ms,permission_wait_ms,started_at,finished_at,jev_decision,jev_routing,jev_permissions FROM run_steps WHERE run_id=? ORDER BY position`, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -962,7 +1226,7 @@ func (s *Store) ListRunSteps(ctx context.Context, runID string) ([]RunStep, erro
 		var started, finished sql.NullString
 		var skills, secrets, priorSessions, jevDecision, jevRouting, jevPermissions string
 		var approval int
-		if err := rows.Scan(&rs.ID, &rs.RunID, &rs.StepID, &rs.Position, &rs.Stage, &rs.Title, &rs.Prompt, &rs.Directory, &rs.Model, &rs.Effort, &rs.JevMode, &skills, &secrets, &approval, &rs.ModelUsed, &rs.Status, &rs.SessionID, &rs.Output, &rs.Error, &rs.InputTokens, &rs.OutputTokens, &rs.CostUSD, &rs.PriorInputTokens, &rs.PriorOutputTokens, &rs.PriorCostUSD, &priorSessions, &started, &finished, &jevDecision, &jevRouting, &jevPermissions); err != nil {
+		if err := rows.Scan(&rs.ID, &rs.RunID, &rs.StepID, &rs.Position, &rs.Stage, &rs.Title, &rs.Prompt, &rs.Directory, &rs.Model, &rs.Effort, &rs.JevMode, &skills, &secrets, &approval, &rs.ModelUsed, &rs.Status, &rs.SessionID, &rs.Output, &rs.Error, &rs.InputTokens, &rs.OutputTokens, &rs.CacheReadTokens, &rs.CacheWriteTokens, &rs.ReasoningTokens, &rs.CostUSD, &rs.PriorInputTokens, &rs.PriorOutputTokens, &rs.PriorCacheReadTokens, &rs.PriorCacheWriteTokens, &rs.PriorReasoningTokens, &rs.PriorCostUSD, &priorSessions, &rs.Attempt, &rs.HumanWaitMS, &rs.PermissionWaitMS, &started, &finished, &jevDecision, &jevRouting, &jevPermissions); err != nil {
 			return nil, err
 		}
 		if raw := strings.TrimSpace(jevRouting); raw != "" {
@@ -1108,9 +1372,9 @@ func (s *Store) RetryRunFrom(ctx context.Context, runID, stepID string) (Run, in
 		if step.SessionID != "" {
 			priorSessions = append(priorSessions, step.SessionID)
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE run_steps SET status=?, session_id='', output='', error='', model_used='', input_tokens=0, output_tokens=0, cost_usd=0, jev_decision='', jev_routing='', jev_permissions='[]',
-			prior_input_tokens=prior_input_tokens+?, prior_output_tokens=prior_output_tokens+?, prior_cost_usd=prior_cost_usd+?, prior_session_ids=?, started_at=NULL, finished_at=NULL WHERE id=?`,
-			StepPending, step.InputTokens, step.OutputTokens, step.CostUSD, encodeSkills(priorSessions), step.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE run_steps SET status=?, session_id='', output='', error='', model_used='', input_tokens=0, output_tokens=0, cache_read_tokens=0, cache_write_tokens=0, reasoning_tokens=0, cost_usd=0, human_wait_ms=0, permission_wait_ms=0, jev_decision='', jev_routing='', jev_permissions='[]',
+			prior_input_tokens=prior_input_tokens+?, prior_output_tokens=prior_output_tokens+?, prior_cache_read_tokens=prior_cache_read_tokens+?, prior_cache_write_tokens=prior_cache_write_tokens+?, prior_reasoning_tokens=prior_reasoning_tokens+?, prior_cost_usd=prior_cost_usd+?, prior_session_ids=?, started_at=NULL, finished_at=NULL WHERE id=?`,
+			StepPending, step.InputTokens, step.OutputTokens, step.CacheReadTokens, step.CacheWriteTokens, step.ReasoningTokens, step.CostUSD, encodeSkills(priorSessions), step.ID); err != nil {
 			return Run{}, 0, nil, err
 		}
 	}
@@ -1139,23 +1403,45 @@ func (s *Store) UpdateRunStep(ctx context.Context, rs RunStep) error {
 		finished = stamp(*rs.FinishedAt)
 	}
 	ensureRunStepJevIDs(&rs)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	clear := learningClearTime(ctx, tx)
+	afterBarrier := func(at time.Time) bool {
+		if clear.IsZero() {
+			return true
+		}
+		return !at.IsZero() && at.After(clear)
+	}
 	decision := ""
 	if len(rs.JevDecisions) > 0 {
-		raw, err := json.Marshal(rs.JevDecisions)
-		if err != nil {
-			return err
+		kept := make([]JevDecision, 0, len(rs.JevDecisions))
+		for _, d := range rs.JevDecisions {
+			if afterBarrier(d.CreatedAt) {
+				kept = append(kept, sanitizeJevDecision(d))
+			}
 		}
-		decision = string(raw)
-	} else if rs.JevDecision != nil {
-		raw, err := json.Marshal(rs.JevDecision)
+		if len(kept) > 0 {
+			raw, err := json.Marshal(kept)
+			if err != nil {
+				return err
+			}
+			decision = string(raw)
+		}
+	} else if rs.JevDecision != nil && afterBarrier(rs.JevDecision.CreatedAt) {
+		d := sanitizeJevDecision(*rs.JevDecision)
+		raw, err := json.Marshal(&d)
 		if err != nil {
 			return err
 		}
 		decision = string(raw)
 	}
 	routing := ""
-	if rs.JevRouting != nil {
-		raw, err := json.Marshal(rs.JevRouting)
+	if rs.JevRouting != nil && afterBarrier(rs.JevRouting.CreatedAt) {
+		r := sanitizeJevRouting(*rs.JevRouting)
+		raw, err := json.Marshal(&r)
 		if err != nil {
 			return err
 		}
@@ -1163,17 +1449,65 @@ func (s *Store) UpdateRunStep(ctx context.Context, rs RunStep) error {
 	}
 	permissions := "[]"
 	if len(rs.JevPermissions) > 0 {
-		raw, err := json.Marshal(rs.JevPermissions)
-		if err != nil {
-			return err
+		// The first human decision on an embedded record is final: a stale
+		// runner snapshot must not overwrite (or erase) a resolve that
+		// already landed on the step, and identity hashes stamped earlier
+		// survive a snapshot that only carries the redacted ids.
+		var existingPerms []JevPermissionDecision
+		var existingRaw string
+		if err := tx.QueryRowContext(ctx, `SELECT jev_permissions FROM run_steps WHERE id=?`, rs.ID).Scan(&existingRaw); err == nil {
+			_ = json.Unmarshal([]byte(existingRaw), &existingPerms)
 		}
-		permissions = string(raw)
+		kept := make([]JevPermissionDecision, 0, len(rs.JevPermissions))
+		for _, p := range rs.JevPermissions {
+			if !afterBarrier(p.CreatedAt) {
+				continue
+			}
+			stampPermissionIdentity(&p)
+			for _, old := range existingPerms {
+				same := (p.ID != "" && old.ID == p.ID) ||
+					permissionIdentityFromRecord(p).matchRecord(old) == permissionMatchStrong
+				if !same {
+					continue
+				}
+				if isPermissionClaimHash(old.SessionHash, permissionRawHashPrefix) {
+					p.SessionHash = old.SessionHash
+				}
+				if isPermissionClaimHash(old.RequestHash, permissionRawHashPrefix) {
+					p.RequestHash = old.RequestHash
+				}
+				if old.HumanDecision != "" && p.HumanDecision != old.HumanDecision {
+					p.HumanDecision = old.HumanDecision
+					p.ResolvedAt = old.ResolvedAt
+					p.WaitMS = old.WaitMS
+					if old.OutcomeSource == JevOutcomeSourceHuman {
+						p.Outcome, p.OutcomeSource = old.Outcome, old.OutcomeSource
+						p.LabeledAt, p.OutcomeNote, p.Damaging = old.LabeledAt, old.OutcomeNote, old.Damaging
+					}
+					if old.ReplyState != "" {
+						p.ReplyState = old.ReplyState
+					}
+				}
+				break
+			}
+			kept = append(kept, sanitizePermissionDecision(p))
+		}
+		if len(kept) > 0 {
+			raw, err := json.Marshal(kept)
+			if err != nil {
+				return err
+			}
+			permissions = string(raw)
+		}
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE run_steps SET status=?,session_id=?,output=?,error=?,model_used=?,input_tokens=?,output_tokens=?,cost_usd=?,prior_input_tokens=?,prior_output_tokens=?,prior_cost_usd=?,prior_session_ids=?,started_at=?,finished_at=?,jev_decision=?,jev_routing=?,jev_permissions=? WHERE id=?`,
-		rs.Status, rs.SessionID, rs.Output, rs.Error, rs.ModelUsed, rs.InputTokens, rs.OutputTokens, rs.CostUSD,
-		rs.PriorInputTokens, rs.PriorOutputTokens, rs.PriorCostUSD, encodeSkills(rs.PriorSessionIDs),
-		started, finished, decision, routing, permissions, rs.ID)
-	return err
+	if _, err := tx.ExecContext(ctx, `UPDATE run_steps SET status=?,session_id=?,output=?,error=?,model_used=?,input_tokens=?,output_tokens=?,cache_read_tokens=?,cache_write_tokens=?,reasoning_tokens=?,cost_usd=?,prior_input_tokens=?,prior_output_tokens=?,prior_cache_read_tokens=?,prior_cache_write_tokens=?,prior_reasoning_tokens=?,prior_cost_usd=?,prior_session_ids=?,attempt=?,human_wait_ms=?,permission_wait_ms=?,started_at=?,finished_at=?,jev_decision=?,jev_routing=?,jev_permissions=? WHERE id=?`,
+		rs.Status, rs.SessionID, rs.Output, rs.Error, rs.ModelUsed, rs.InputTokens, rs.OutputTokens, rs.CacheReadTokens, rs.CacheWriteTokens, rs.ReasoningTokens, rs.CostUSD,
+		rs.PriorInputTokens, rs.PriorOutputTokens, rs.PriorCacheReadTokens, rs.PriorCacheWriteTokens, rs.PriorReasoningTokens, rs.PriorCostUSD, encodeSkills(rs.PriorSessionIDs),
+		rs.Attempt, rs.HumanWaitMS, rs.PermissionWaitMS,
+		started, finished, decision, routing, permissions, rs.ID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) FinishRun(ctx context.Context, id, status, errMsg string) error {

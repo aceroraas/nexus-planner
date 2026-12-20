@@ -70,6 +70,9 @@ func TestJevCalibrationExportAndOutcomeLabel(t *testing.T) {
 		t.Error("calibración no debe llamar al proveedor")
 	})
 	ctx := t.Context()
+	if _, err := store.SetTelemetryPreference(ctx, true); err != nil {
+		t.Fatal(err)
+	}
 	rec := doJevRequest(srv, http.MethodPost, "/api/projects", `{"name":"Demo","path":`+jsonString(t, t.TempDir())+`}`)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("project = %d %s", rec.Code, rec.Body.String())
@@ -119,6 +122,12 @@ func TestJevCalibrationExportAndOutcomeLabel(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ := store.GetRun(ctx, run.ID)
+	if err := store.RecordRunLearning(ctx, project.ID, plan.ID, got); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordRunBaseline(ctx, project.ID, got); err != nil {
+		t.Fatal(err)
+	}
 	permID := got.Steps[0].JevPermissions[0].ID
 	if permID == "" {
 		t.Fatal("la decisión de permiso debe tener id")
