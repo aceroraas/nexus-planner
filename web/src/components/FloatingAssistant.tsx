@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { PaperPlaneTilt, Sparkle, Trash, X } from '@phosphor-icons/react'
 import { api } from '../api'
 import { newClientId } from '../client'
-import { friendlyError } from '../errors'
+import { errorWithDetail } from '../errors'
 import type { AssistantMessage, PageContext } from '../types'
 import { AssistantPermissions } from './AssistantPermissions'
 import { ChatMessage, messagesEqual } from './Chat'
@@ -21,6 +21,8 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
   const [text, setText] = useState('')
   const [posting, setPosting] = useState(false)
   const [sending, setSending] = useState(false)
+  const [mutating, setMutating] = useState(false)
+  const [clearing, setClearing] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [pollError, setPollError] = useState<string | null>(null)
@@ -28,6 +30,9 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const presenceId = useRef(newClientId())
   const postingRef = useRef(false)
+  const mutatingRef = useRef(false)
+  const clearingRef = useRef(false)
+  const pollEpochRef = useRef(0)
   const stickToBottom = useRef(true)
   const forceScroll = useRef(false)
 
@@ -35,6 +40,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
     let cancelled = false
     let first = true
     const tick = async () => {
+      const epoch = pollEpochRef.current
       try {
         const [messagesResult, jobResult] = await Promise.allSettled([
           api.globalAssistantMessages(),
@@ -43,15 +49,17 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
         if (cancelled) return
         const failures: string[] = []
         if (messagesResult.status === 'fulfilled') {
-          if (!postingRef.current) {
+          if (!postingRef.current && !mutatingRef.current && !clearingRef.current && pollEpochRef.current === epoch) {
             setMessages((prev) => (messagesEqual(prev, messagesResult.value.data) ? prev : messagesResult.value.data))
           }
         } else {
-          failures.push(friendlyError(messagesResult.reason))
+          failures.push(errorWithDetail(messagesResult.reason))
         }
-        if (jobResult.status === 'fulfilled') setSending(jobResult.value.job.status === 'running')
-        else failures.push(friendlyError(jobResult.reason))
-        setPollError(failures[0] ?? null)
+        if (pollEpochRef.current === epoch) {
+          if (jobResult.status === 'fulfilled') setSending(jobResult.value.job.status === 'running')
+          else failures.push(errorWithDetail(jobResult.reason))
+          setPollError(failures[0] ?? null)
+        }
       } finally {
         if (first && !cancelled) {
           first = false
@@ -118,7 +126,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
 
   const send = async () => {
     const content = text.trim()
-    if (!content || posting || sending || postingRef.current) return
+    if (!content || posting || sending || mutating || clearing || postingRef.current || mutatingRef.current || clearingRef.current) return
     const pending: AssistantMessage = {
       id: `pending-${Date.now()}`,
       project_id: '',
@@ -128,6 +136,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
       created_at: new Date().toISOString(),
     }
     forceScroll.current = true
+    pollEpochRef.current += 1
     setPosting(true)
     postingRef.current = true
     setError(null)
@@ -150,30 +159,112 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
       setSending(result.job.status === 'running')
     } catch (err) {
       setMessages((prev) => prev.filter((msg) => msg.id !== pending.id))
-      setText(content)
-      setError(friendlyError(err))
+      // Restore the failed text only if no new draft was typed meanwhile.
+      setText((prev) => (prev.trim() ? prev : content))
+      setError(errorWithDetail(err))
     } finally {
+      pollEpochRef.current += 1
       postingRef.current = false
       setPosting(false)
     }
   }
 
-  const clear = async () => {
-    if (!window.confirm('¿Limpiar todo el chat del asistente?')) return
+  const resend = async (messageID: string) => {
+    if (posting || sending || mutating || clearing || mutatingRef.current || clearingRef.current) return
+    const index = messages.findIndex((msg) => msg.id === messageID)
+    if (index < 0) return
+    const target = messages[index]
+    const discard = messages.length - index
+    const preview = target.content.length > 140 ? `${target.content.slice(0, 140)}…` : target.content
+    if (!window.confirm(`¿Reenviar este mensaje?\n\n"${preview}"\n\nSe descartan ${discard} mensaje(s) del chat desde este turno (incluido el mensaje y sus respuestas posteriores) y se rebobina el contexto de opencode. Se reenvía el texto${target.attachments?.length ? ' con sus imágenes' : ''} como un turno nuevo. No se deshacen archivos del proyecto ni acciones de Nexus ya aplicadas.`)) return
+    pollEpochRef.current += 1
+    mutatingRef.current = true
+    setMutating(true)
+    setError(null)
+    setPollError(null)
+    let context: PageContext | undefined
+    if (getPageContext) {
+      try {
+        context = await getPageContext()
+      } catch {
+        context = undefined
+      }
+    }
     try {
-      await api.clearGlobalAssistantChat()
-      setMessages([])
-      setSending(false)
-      setError(null)
-      setPollError(null)
-      stickToBottom.current = true
+      const result = await api.globalAssistantResend(messageID, context)
+      setMessages((prev) => [...prev.slice(0, index), result.user])
+      setSending(result.job.status === 'running')
+      forceScroll.current = true
     } catch (err) {
-      setError(friendlyError(err))
+      setError(errorWithDetail(err))
+    } finally {
+      pollEpochRef.current += 1
+      mutatingRef.current = false
+      setMutating(false)
     }
   }
 
-  const busy = posting || sending
+  const undo = async (messageID: string) => {
+    if (posting || sending || mutating || clearing || mutatingRef.current || clearingRef.current) return
+    const index = messages.findIndex((msg) => msg.id === messageID)
+    if (index < 0) return
+    const target = messages[index]
+    const discard = messages.length - index
+    const preview = target.content.length > 140 ? `${target.content.slice(0, 140)}…` : target.content
+    if (!window.confirm(`¿Deshacer este turno?\n\n"${preview}"\n\nSe eliminarán ${discard} mensaje(s) del chat desde este turno y se rebobina el contexto de opencode. El texto vuelve al composer si está vacío. No se deshacen archivos del proyecto ni acciones de Nexus ya aplicadas.`)) return
+    pollEpochRef.current += 1
+    mutatingRef.current = true
+    setMutating(true)
+    setError(null)
+    setPollError(null)
+    try {
+      await api.globalAssistantUndo(messageID)
+      setMessages((prev) => prev.slice(0, index))
+      setText((prev) => (prev.trim() ? prev : target.content))
+      setSending(false)
+      forceScroll.current = true
+    } catch (err) {
+      setError(errorWithDetail(err))
+    } finally {
+      pollEpochRef.current += 1
+      mutatingRef.current = false
+      setMutating(false)
+    }
+  }
+
+  const clear = async () => {
+    if (posting || sending || mutating || clearing || postingRef.current || mutatingRef.current || clearingRef.current) return
+    const expectedLastId = messages.length > 0 ? messages[messages.length - 1].id : ''
+    if (!window.confirm('¿Limpiar todo el chat del asistente?')) return
+    clearingRef.current = true
+    pollEpochRef.current += 1
+    setClearing(true)
+    setError(null)
+    setPollError(null)
+    try {
+      await api.clearGlobalAssistantChat(expectedLastId)
+      setMessages([])
+      setSending(false)
+      stickToBottom.current = true
+    } catch (err) {
+      setError(errorWithDetail(err))
+    } finally {
+      pollEpochRef.current += 1
+      clearingRef.current = false
+      setClearing(false)
+    }
+  }
+
+  const busy = posting || sending || mutating || clearing
   const visibleError = error ?? pollError
+
+  const lastUser = (() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role === 'user') return messages[i]
+    }
+    return null
+  })()
+  const lastMessageID = messages.length > 0 ? messages[messages.length - 1].id : ''
 
   const body = (
     <>
@@ -217,8 +308,20 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
           </div>
         ) : (
           <div className="chat-messages">
-            {messages.map((msg) => <ChatMessage key={msg.id} message={msg} compact />)}
-            {busy && (
+            {messages.map((msg) => {
+              const latest = msg.id === lastMessageID && lastUser && !posting && !sending && !mutating && !clearing
+              return (
+                <ChatMessage
+                  key={msg.id}
+                  message={msg}
+                  compact
+                  onResend={latest ? () => void resend(lastUser.id) : undefined}
+                  onUndo={latest ? () => void undo(lastUser.id) : undefined}
+                  actionsDisabled={posting || sending || mutating || clearing}
+                />
+              )
+            })}
+            {(posting || sending) && (
               <div className="chat-msg assistant">
                 <span className="chat-avatar"><Sparkle size={14} /></span>
                 <div className="chat-bubble typing"><span /><span /><span /></div>

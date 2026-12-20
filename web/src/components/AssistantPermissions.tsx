@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ShieldWarning } from '@phosphor-icons/react'
 import { api } from '../api'
 import { friendlyError } from '../errors'
@@ -8,6 +8,7 @@ export function AssistantPermissions({ active }: { active: boolean }) {
   const [items, setItems] = useState<PermissionRequest[]>([])
   const [error, setError] = useState<string | null>(null)
   const [replying, setReplying] = useState<string | null>(null)
+  const epochRef = useRef(0)
 
   useEffect(() => {
     if (!active) {
@@ -16,14 +17,15 @@ export function AssistantPermissions({ active }: { active: boolean }) {
     }
     let cancelled = false
     const tick = async () => {
+      const epoch = epochRef.current
       try {
         const result = await api.globalAssistantPermissions()
-        if (!cancelled) {
+        if (!cancelled && epochRef.current === epoch) {
           setItems(result.data)
           setError(null)
         }
       } catch (err) {
-        if (!cancelled) setError(friendlyError(err))
+        if (!cancelled && epochRef.current === epoch) setError(friendlyError(err))
       }
     }
     void tick()
@@ -36,6 +38,7 @@ export function AssistantPermissions({ active }: { active: boolean }) {
 
   const reply = async (request: PermissionRequest, decision: 'once' | 'always' | 'reject') => {
     if (replying) return
+    epochRef.current += 1
     setReplying(request.id)
     setError(null)
     try {
@@ -44,6 +47,7 @@ export function AssistantPermissions({ active }: { active: boolean }) {
     } catch (err) {
       setError(friendlyError(err))
     } finally {
+      epochRef.current += 1
       setReplying(null)
     }
   }

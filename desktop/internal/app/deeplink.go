@@ -337,8 +337,10 @@ func (a *App) openDeepLink(link deepLink) {
 			}
 			// La única pantalla de tarea es su editor: se abre ahí, en
 			// su proyecto, sin guardar nada hasta que la persona guarde.
-			draft := newTaskDraft(detail.Project.ID, &task)
+			// El draft crea señales; se construye en el hilo de UI para no
+			// competir con otros Signal.Set fuera del post.
 			a.post(func(st *state) {
+				draft := newTaskDraft(detail.Project.ID, &task)
 				st.projectID = detail.Project.ID
 				st.detail = detail
 				st.screen, st.loading, st.err = screenTaskEditor, false, ""
