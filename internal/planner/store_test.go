@@ -263,3 +263,38 @@ func TestToolPolicies(t *testing.T) {
 		t.Fatal("edit policy no se borró")
 	}
 }
+
+func TestGlobalAssistantMessagesOrderByRowIDWithinSameTimestamp(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	// Simulate rows created in the same second: text timestamps are identical
+	// and must not reorder insertion semantics used by Replace/Delete.
+	same := stamp(now())
+	for _, id := range []string{"a", "b", "c"} {
+		if _, err := store.db.ExecContext(ctx, `INSERT INTO global_assistant_messages(id,role,content,actions,created_at) VALUES(?,?,?,?,?)`,
+			id, "user", id, "[]", same); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items, err := store.ListGlobalAssistantMessages(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 3 || items[0].ID != "a" || items[1].ID != "b" || items[2].ID != "c" {
+		t.Fatalf("orden por rowid = %+v", items)
+	}
+	if _, _, err := store.ReplaceGlobalAssistantFrom(ctx, "b", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	items, err = store.ListGlobalAssistantMessages(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].ID != "a" {
+		t.Fatalf("borrado desde rowid dejó %+v", items)
+	}
+}

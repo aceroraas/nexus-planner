@@ -552,6 +552,59 @@ lo pedís, pregunta y devuelve un botón **Ir a decidir** que abre la pestaña
 correcta y resalta el elemento. La confirmación y el borrado los hacés vos en la
 UI.
 
+En el último turno del chat aparecen **Reenviar** y **Deshacer**; ambas piden
+confirmación indicando cuántos mensajes se descartan, el contexto de opencode y
+que no se deshacen archivos del proyecto ni acciones ya aplicadas. **Reenviar**
+vuelve el contexto de opencode al inicio de ese turno, reenvía el texto y sus
+imágenes y descarta las respuestas posteriores del chat. **Deshacer** elimina
+ese mensaje y lo posterior del chat, usa el revert nativo de opencode
+(`/api/session/{id}/revert/stage` con `files: false` + `/revert/commit`) y
+devuelve el texto al composer si está vacío. Nexus guarda el ID del mensaje de
+opencode al enviar el prompt; en chats anteriores al enlace se empareja de
+forma estricta por el texto del prompt. Antes de rebobinar se verifica que el
+boundary sea el último turno de la sesión de opencode —también al recuperar un
+intento pendiente— y que no haya un turno externo activo, permisos o
+formularios pendientes (`409`). Todo chequeo de estado falla cerrado: un 404 en
+activo, permisos o formularios bloquea, cualquier tipo de entrada en active
+bloquea, y un 500 cuyo texto diga `not found` no se confunde con un 404. El
+revert guarda un intento persistente antes del commit externo y lo reconcilia
+ante una respuesta perdida o un reinicio; idle y último turno se re-verifican
+inmediatamente antes de cada stage/commit, un boundary ausente o intent corrupto
+solo finaliza si el último turno restante es exactamente el turno previo
+capturado antes del commit (identidad, no timestamp: un turno previo legítimo a
+menos de un segundo no bloquea), una verificación post-commit transitoria
+(5xx/red/timeout) preserva el intento para reintentar la finalización local, un
+intent corrupto (acción inválida, IDs en colisión, boundary/sesión ajenos) se
+descarta sin tocar opencode ni cancelar un revert staged ajeno, y una
+respuesta recuperada solo se acepta con sesión ociosa y `finish` terminado (nunca
+registra ni ejecuta acciones de texto parcial o externo). Un receipt sin link
+consulta opencode antes de repostear y el atajo local-only también verifica si el
+prompt llegó a aplicarse; el emparejamiento exige coincidencia única, dentro de
+una ventana acotada y con los mismos adjuntos (por contenido), y falla cerrado
+ante ambigüedad o fuera de ventana. Los adjuntos se validan por MIME, tamaño y
+magic bytes antes de insertar el mensaje o de cualquier operación destructiva.
+Solo se permite el último mensaje de la persona (`409` si es anterior), y si el
+asistente está respondiendo ambas operaciones también responden `409` hasta que
+termine el turno. Cada sesión de proyecto/run serializa sus turnos para que dos
+pollers no cancelen o peguen el mismo formulario. Los formularios interactivos
+(`question`) propios del turno se cancelan e interrumpen la sesión —los
+preexistentes o de sesión hija no se tocan—, hay un poll final tras Wait para no
+perder un formulario tardío —con una gracia acotada tras cancelar uno, por si
+opencode pregunta de nuevo unos cientos de ms después de que la re-espera ya dio
+idle—, un error ambiguo al enviar el prompt (5xx/red/timeout) captura la pregunta
+pendiente e interrumpe la sesión, pero un rechazo definitivo 4xx
+(400/401/403/404/409/422/429) no interrumpe porque ningún turno empezó, y
+la pregunta queda registrada también en cancelación/timeout (captura final antes
+de abandonar el turno), fallos posteriores
+de Messages y cancelación del runner; el formulario vacío falla con marca, y en
+un paso de run el paso falla para revisión humana incluso si el formulario no
+tiene texto y un Forms caído aborta antes del prompt con backoff. Una sesión
+guardada solo se reemplaza ante un 404 real al leerla; un error transitorio no
+crea una sesión nueva ni pisa el puntero. **Limpiar historial** es condicional:
+web y desktop envían `expected_last_id` (el último mensaje visto al confirmar) y
+el servidor responde `409` sin borrar nada si el historial cambió mientras se
+confirmaba.
+
 El modelo se elige en **Asistente → Modelo**. Tiene buscador y filtros:
 
 - free

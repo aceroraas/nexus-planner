@@ -124,10 +124,38 @@ func (c *Client) SendGlobalAssistantWithFiles(ctx context.Context, text string, 
 	return out.User, out.Job, err
 }
 
-// ClearGlobalAssistant deletes the history and resets the opencode session.
-// The daemon answers 409 while a turn is running.
-func (c *Client) ClearGlobalAssistant(ctx context.Context) error {
-	return c.do(ctx, http.MethodDelete, "/api/assistant/global/messages", nil, nil)
+// ResendGlobalAssistant rewinds the chat/opencode turn at messageID and sends
+// that user message again as a new background job.
+func (c *Client) ResendGlobalAssistant(ctx context.Context, messageID string) (AssistantMessage, AssistantJob, error) {
+	body := map[string]any{
+		"context": map[string]string{
+			"route": "/assistant",
+			"title": "Asistente (desktop)",
+		},
+	}
+	var out struct {
+		User AssistantMessage `json:"user"`
+		Job  AssistantJob     `json:"job"`
+	}
+	path := "/api/assistant/global/messages/" + url.PathEscape(messageID) + "/resend"
+	err := c.do(ctx, http.MethodPost, path, body, &out)
+	return out.User, out.Job, err
+}
+
+// UndoGlobalAssistant removes the user message at messageID and everything
+// after it from the Nexus chat and rewinds opencode to before that turn.
+func (c *Client) UndoGlobalAssistant(ctx context.Context, messageID string) error {
+	path := "/api/assistant/global/messages/" + url.PathEscape(messageID) + "/undo"
+	return c.do(ctx, http.MethodPost, path, map[string]any{}, nil)
+}
+
+// ClearGlobalAssistant deletes the history and resets the opencode session,
+// conditionally on expectedLastID still being the newest message ("" for an
+// empty chat). The daemon answers 409 while a turn is running or when the
+// history changed since the person confirmed, deleting nothing.
+func (c *Client) ClearGlobalAssistant(ctx context.Context, expectedLastID string) error {
+	path := "/api/assistant/global/messages?expected_last_id=" + url.QueryEscape(expectedLastID)
+	return c.do(ctx, http.MethodDelete, path, nil, nil)
 }
 
 func (c *Client) GlobalAssistantJob(ctx context.Context) (AssistantJob, error) {

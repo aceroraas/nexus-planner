@@ -135,3 +135,134 @@ func TestHTTPErrorStatusClassificationAndMessage(t *testing.T) {
 		t.Fatal("timeout/no disponible no deben clasificarse como definitivos")
 	}
 }
+
+func TestFormsListAndCancel(t *testing.T) {
+	var gotMethod, gotPath, gotMessage string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/form":
+			_, _ = w.Write([]byte(`{"data":[{"id":"frm_1","sessionID":"ses_1","title":"Questions"}]}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/session/ses_1/form/frm_1":
+			gotMethod, gotPath, gotMessage = r.Method, r.URL.Path, r.URL.Query().Get("message")
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client := NewClient(server.URL, "")
+	forms, err := client.Forms(context.Background(), "ses_1")
+	if err != nil || len(forms) != 1 || forms[0].ID != "frm_1" {
+		t.Fatalf("forms = %+v, %v", forms, err)
+	}
+	if err := client.CancelForm(context.Background(), "ses_1", "frm_1", "no hay UI & texto plano"); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	if gotMethod != http.MethodDelete || gotPath != "/api/session/ses_1/form/frm_1" || gotMessage != "no hay UI & texto plano" {
+		t.Fatalf("cancel request = %s %s msg=%q", gotMethod, gotPath, gotMessage)
+	}
+}
+
+func TestPromptMessageAndRevertEndpoints(t *testing.T) {
+	var promptText string
+	var stageMessage string
+	var stageFiles *bool
+	committed, cleared := false, false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/prompt":
+			var body struct {
+				Text string `json:"text"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			promptText = body.Text
+			_, _ = w.Write([]byte(`{"data":{"id":"msg_new"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/revert/stage":
+			var body struct {
+				MessageID string `json:"messageID"`
+				Files     bool   `json:"files"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			stageMessage = body.MessageID
+			f := body.Files
+			stageFiles = &f
+			_, _ = w.Write([]byte(`{"data":{"messageID":"msg_1","files":[]}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/revert/commit":
+			committed = true
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/session/ses_1/revert":
+			cleared = true
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client := NewClient(server.URL, "")
+	ctx := context.Background()
+	id, err := client.PromptMessage(ctx, "ses_1", "hola", nil, nil)
+	if err != nil || id != "msg_new" || promptText != "hola" {
+		t.Fatalf("prompt id=%q text=%q err=%v", id, promptText, err)
+	}
+	if err := client.RevertStage(ctx, "ses_1", "msg_1", false); err != nil {
+		t.Fatalf("stage: %v", err)
+	}
+	if stageMessage != "msg_1" || stageFiles == nil || *stageFiles {
+		t.Fatalf("stage body message=%q files=%v", stageMessage, stageFiles)
+	}
+	if err := client.RevertCommit(ctx, "ses_1"); err != nil || !committed {
+		t.Fatalf("commit=%v err=%v", committed, err)
+	}
+	if err := client.RevertClear(ctx, "ses_1"); err != nil || !cleared {
+		t.Fatalf("clear=%v err=%v", cleared, err)
+	}
+}
+
+func TestFormQuestionTextIsDeterministicWithOptions(t *testing.T) {
+	form := Form{
+		Title: "Questions",
+		Fields: []FormField{{
+			Key: "q0", Title: "Rama", Description: "¿Qué rama querés usar?",
+			Options: []FormOption{
+				{Value: "main", Label: "main", Description: "rama principal"},
+				{Value: "feature", Label: "feature", Description: "rama nueva"},
+			},
+		}},
+	}
+	got := form.QuestionText()
+	for _, want := range []string{"¿Qué rama querés usar?", "- main: rama principal", "- feature: rama nueva"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("QuestionText() = %q, falta %q", got, want)
+		}
+	}
+	if got != form.QuestionText() {
+		t.Fatal("QuestionText() no es determinístico")
+	}
+}
+
+func TestClientMessageAndUserMessages(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message/msg_1":
+			_, _ = w.Write([]byte(`{"data":{"id":"msg_1","type":"user","text":"hola"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1/message":
+			if r.URL.Query().Get("type") != "user" || r.URL.Query().Get("order") != "desc" || r.URL.Query().Get("limit") != "5" {
+				http.Error(w, "query inesperada", http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":[{"id":"msg_2","type":"user","text":"dos"},{"id":"msg_1","type":"user","text":"uno"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client := NewClient(server.URL, "")
+	msg, err := client.Message(context.Background(), "ses_1", "msg_1")
+	if err != nil || msg.ID != "msg_1" || msg.Type != "user" || msg.Text != "hola" {
+		t.Fatalf("message = %+v, %v", msg, err)
+	}
+	msgs, err := client.UserMessages(context.Background(), "ses_1", 5)
+	if err != nil || len(msgs) != 2 || msgs[0].ID != "msg_2" {
+		t.Fatalf("user messages = %+v, %v", msgs, err)
+	}
+}
