@@ -39,8 +39,14 @@ func Open(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	// Expire only abandoned in-flight claims. Fresh claims belong to another
-	// live process/store and must never be stolen by a second Open.
+	// Reconcile ghost auto-approvals (crash between audit and reply) while
+	// claim evidence still exists, then expire only abandoned in-flight
+	// claims. Fresh claims belong to another live process/store and must
+	// never be stolen by a second Open.
+	if err := s.reconcileGhostPermissionAutoApprovals(context.Background()); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	if err := s.reapExpiredPermissionClaims(context.Background()); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -50,6 +56,12 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	_ = s.backfillTelemetryLearning(context.Background())
+	// Backfill/sanitize can surface legacy ghost records; reconcile again
+	// (idempotent) so none is left as a plain unresolved AutoApproved.
+	if err := s.reconcileGhostPermissionAutoApprovals(context.Background()); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -289,9 +301,17 @@ CREATE TABLE IF NOT EXISTS permission_reply_claims (
   session_id TEXT NOT NULL DEFAULT '',
   request_id TEXT NOT NULL DEFAULT '',
   active INTEGER NOT NULL DEFAULT 1,
-  claimed_at TEXT NOT NULL
+  claimed_at TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_permission_reply_claims_claimed ON permission_reply_claims(claimed_at);
+CREATE TABLE IF NOT EXISTS permission_clear_tombstones (
+  claim_key TEXT PRIMARY KEY,
+  session_hash TEXT NOT NULL DEFAULT '',
+  request_hash TEXT NOT NULL DEFAULT '',
+  cleared_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_permission_clear_tombstones_request ON permission_clear_tombstones(request_hash);
 CREATE TABLE IF NOT EXISTS telemetry_step_attempts (
   id TEXT PRIMARY KEY,
   run_id TEXT NOT NULL,
@@ -545,6 +565,7 @@ CREATE TABLE IF NOT EXISTS secrets (
 		{"permission_reply_claims", "session_id", "TEXT NOT NULL DEFAULT ''"},
 		{"permission_reply_claims", "request_id", "TEXT NOT NULL DEFAULT ''"},
 		{"permission_reply_claims", "active", "INTEGER NOT NULL DEFAULT 1"},
+		{"permission_reply_claims", "created_at", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := s.ensureColumn(ctx, col.table, col.name, col.def); err != nil {
 			return err

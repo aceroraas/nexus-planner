@@ -2601,6 +2601,10 @@ func (s *Server) replyRunPermission(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				if opencode.IsDefinitivePermissionError(err) {
 					_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+				} else {
+					// Ambiguous: the human reply may already have been
+					// applied; persist the uncertain trace past the lease.
+					_ = s.store.MarkPermissionReplyUncertain(context.Background(), project.ID, run.ID, item.SessionID, item.ID)
 				}
 				s.fail(w, err)
 				return
@@ -2609,7 +2613,7 @@ func (s *Server) replyRunPermission(w http.ResponseWriter, r *http.Request) {
 			if in.Decision == "always" {
 				_ = s.store.SetToolPolicy(r.Context(), project.ID, item.Action, "allow")
 			}
-			_ = s.store.ResolvePermissionDecision(r.Context(), project.ID, run.ID, "", item.ID, in.Decision, s.store.TelemetryEnabled(r.Context()))
+			_ = s.store.ResolvePermissionDecision(r.Context(), project.ID, run.ID, item.SessionID, item.ID, in.Decision, s.store.TelemetryEnabled(r.Context()))
 			if s.resolver != nil {
 				go s.resolver.ResolvePermission(context.Background(), r.PathValue("id"), item.ID, in.Decision)
 			}

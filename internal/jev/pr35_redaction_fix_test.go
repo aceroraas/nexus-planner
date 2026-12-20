@@ -1,0 +1,153 @@
+package jev
+
+import (
+	"strings"
+	"testing"
+
+	"nexus/internal/planner"
+)
+
+func TestEncodersAndReportRedactLeaksPreservingLegit(t *testing.T) {
+	leak := `Cookie sid=cookiesecret1 {"session":"sessionsecret1"} password="correct horse battery" del /q C:\Users\Alice\secret.txt ~alice/.ssh/id_rsa etc/shadow \\server\share\my documents\secret file.txt device_id=devicesecret1 head -n 5 secret.txt api_key apikeysecret1 net user alice Password123 /add format C: xcopy a b robocopy a b Invoke-Expression $x evilcmd --force; othercmd --run`
+	forbidden := []string{
+		"cookiesecret1", "sessionsecret1", "correct", "horse", "battery",
+		"del /q", "Alice", "id_rsa", "etc/shadow", "secret file",
+		"devicesecret1", "head -n", "apikeysecret1", "net user",
+		"Password123", "format C:", "xcopy", "robocopy",
+		"Invoke-Expression", "evilcmd", "othercmd",
+	}
+	question := "¿Debo usar git o env para esto?"
+	cal, err := EncodeCalibrationJSONL([]planner.JevAuditRecord{{
+		DecisionID: "d1", Type: "step", ProjectID: "/home/alice/private",
+		Question: question, Options: map[string]string{"git": "git", "env": "env", "malo": leak},
+		Choice: "git", Probabilities: map[string]float64{"git": 0.4, "env": 0.6},
+		OutcomeNote: leak, FallbackReason: leak,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	learn, err := EncodeLearningJSONL([]planner.LearningDecision{{
+		DecisionID: "d1", Type: "step", ProjectID: "/home/alice/private",
+		Question: question, Options: map[string]string{"git": "git", "env": "env", "malo": leak},
+		Choice: "env", OutcomeNote: leak, FallbackReason: leak, Action: leak,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, raw := range map[string][]byte{"calibration": cal, "learning": learn} {
+		out := string(raw)
+		for _, f := range forbidden {
+			if strings.Contains(out, f) {
+				t.Errorf("encoder %s filtró %q: %s", name, f, out)
+			}
+		}
+		if !strings.Contains(out, question) || !strings.Contains(out, `"git"`) || !strings.Contains(out, `"env"`) {
+			t.Errorf("encoder %s sobre-redactó legítimos: %s", name, out)
+		}
+	}
+
+	report := BuildReport(planner.CalibrationData{ProjectID: "/home/alice/private"})
+	if strings.Contains(report.ProjectID, "alice") {
+		t.Fatalf("report emite project_id crudo: %q", report.ProjectID)
+	}
+	legacy := Calibrate("/home/alice/private", nil)
+	if strings.Contains(legacy.ProjectID, "alice") {
+		t.Fatalf("Calibrate emite project_id crudo: %q", legacy.ProjectID)
+	}
+	okReport := BuildReport(planner.CalibrationData{ProjectID: "proyecto-123"})
+	if okReport.ProjectID != "proyecto-123" {
+		t.Fatalf("report redactó project_id legítimo: %q", okReport.ProjectID)
+	}
+}
+
+// Re-review round: the new header/PII/registry/command patterns must not
+// leak through either JSONL encoder or the report, and the legitimate
+// collocations/comparisons must survive the encoders.
+func TestEncodersAndReportRedactRerunLeaksPreservingLegit(t *testing.T) {
+	leak := `Ocp-Apim-Subscription-Key: subkeysecret1 Master-Key: masterkeysecret1 passphrase=passsecret1 verification_code=verifsecret1 id-Pwd=pwdsecret1 https://app.example/callback?code=oauthsecret1 https://blob.example/f?sv=2020-08-04&sig=sassecret1 Authorization: Digest username="alice", nonce="noncesecret", response="responsesecret" {\"password\":\"escapedsecret1\"} password%3Durlsecret1 ssn=123-45-6789 cpf=123.456.789-09 card_number=4111111111111111 uuid=550e8400-e29b-41d4-a716-446655440000 {"username":"alice.smith"} vssadmin delete shadows wbadmin ntdsutil psexec osascript -e findstr /s setx sops -d age -d reboot now poweroff dmesg | lsblk getent shadow history -c mimikatz procdump dsquery nltest klist vaultcmd get-childitem invoke-command new-localuser clear-history HKLM\SOFTWARE\Secret HKCU\Software\Secret HKEY_LOCAL_MACHINE\SYSTEM`
+	forbidden := []string{
+		"subkeysecret1", "masterkeysecret1", "passsecret1", "verifsecret1",
+		"pwdsecret1", "oauthsecret1", "sassecret1", "noncesecret",
+		"responsesecret", "escapedsecret1", "urlsecret1", "123-45-6789",
+		"123.456.789-09", "4111111111111111", "550e8400", "alice.smith",
+		"vssadmin", "wbadmin", "ntdsutil", "psexec", "osascript", "findstr",
+		"setx", "sops", "reboot now", "poweroff", "dmesg", "lsblk",
+		"getent", "history -c", "mimikatz", "procdump", "dsquery", "nltest",
+		"klist", "vaultcmd", "get-childitem", "invoke-command",
+		"new-localuser", "clear-history", "HKLM", "HKCU", "HKEY_LOCAL_MACHINE",
+	}
+	legit := []string{
+		"auth token rotation policy",
+		"bearer token authentication",
+		"session token handling",
+		"cookie session management",
+		"token economy and auth standards",
+		"head count planning",
+		"format options for the report",
+		"net revenue growth",
+		"docker compose vs kubernetes",
+		"¿Debo usar git o env para esto?",
+	}
+	options := map[string]string{"git": "git", "env": "env", "malo": leak}
+	for i, phrase := range legit {
+		options[string(rune('a'+i))] = phrase
+	}
+	cal, err := EncodeCalibrationJSONL([]planner.JevAuditRecord{{
+		DecisionID: "d1", Type: "step", ProjectID: "uuid=550e8400-e29b-41d4-a716-446655440000",
+		Question: legit[0], Options: options,
+		Choice: "git", Probabilities: map[string]float64{"git": 0.4, "env": 0.6},
+		OutcomeNote: leak, FallbackReason: leak,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	learn, err := EncodeLearningJSONL([]planner.LearningDecision{{
+		DecisionID: "d1", Type: "step", ProjectID: "uuid=550e8400-e29b-41d4-a716-446655440000",
+		Question: legit[0], Options: options,
+		Choice: "env", OutcomeNote: leak, FallbackReason: leak, Action: leak,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, raw := range map[string][]byte{"calibration": cal, "learning": learn} {
+		out := string(raw)
+		for _, f := range forbidden {
+			if strings.Contains(out, f) {
+				t.Errorf("encoder %s filtró %q: %s", name, f, out)
+			}
+		}
+		for _, phrase := range legit {
+			if !strings.Contains(out, phrase) {
+				t.Errorf("encoder %s sobre-redactó %q: %s", name, phrase, out)
+			}
+		}
+		if !strings.Contains(out, `"git"`) || !strings.Contains(out, `"env"`) {
+			t.Errorf("encoder %s sobre-redactó git/env: %s", name, out)
+		}
+	}
+
+	report := BuildReport(planner.CalibrationData{
+		ProjectID: "uuid=550e8400-e29b-41d4-a716-446655440000",
+		Fallbacks: []planner.CalibrationFallbackAggregate{
+			{ProjectID: "p1", DecisionType: "step", Reason: leak, Count: 1},
+			{ProjectID: "p1", DecisionType: "step", Reason: legit[0], Count: 1},
+		},
+	})
+	if strings.Contains(report.ProjectID, "550e8400") {
+		t.Fatalf("report emite project_id crudo: %q", report.ProjectID)
+	}
+	foundLegit := false
+	for _, f := range report.FallbacksByReason {
+		for _, forbiddenText := range forbidden {
+			if strings.Contains(f.Reason, forbiddenText) {
+				t.Fatalf("report filtró %q en motivo %q", forbiddenText, f.Reason)
+			}
+		}
+		if f.Reason == legit[0] {
+			foundLegit = true
+		}
+	}
+	if !foundLegit {
+		t.Fatalf("report sobre-redactó motivo legítimo: %+v", report.FallbacksByReason)
+	}
+}

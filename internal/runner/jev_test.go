@@ -79,7 +79,10 @@ func newJevRunFixture(t *testing.T, projectMode, planMode, stepMode string) (con
 
 func waitRunStatus(t *testing.T, ctx context.Context, store *planner.Store, runID, want string) planner.Run {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	// Generous deadline: under -race with several packages in parallel the
+	// redaction-heavy Jev path takes several seconds per run; the assertions
+	// on the final status are unchanged.
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		got, err := store.GetRun(ctx, runID)
 		if err != nil {

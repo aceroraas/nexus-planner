@@ -74,11 +74,13 @@ func (s *Service) ReplyPermission(ctx context.Context, runID, requestID, decisio
 			if err != nil {
 				if opencode.IsDefinitivePermissionError(err) {
 					_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+				} else {
+					_ = s.store.MarkPermissionReplyUncertain(context.Background(), project.ID, run.ID, item.SessionID, item.ID)
 				}
 				return err
 			}
 			_, _ = s.store.MarkPermissionReplyCompletedOwned(context.Background(), item.SessionID, item.ID, claimOwner)
-			_ = s.store.ResolvePermissionDecision(ctx, project.ID, run.ID, "", item.ID, decision, s.store.TelemetryEnabled(ctx))
+			_ = s.store.ResolvePermissionDecision(ctx, project.ID, run.ID, item.SessionID, item.ID, decision, s.store.TelemetryEnabled(ctx))
 			return nil
 		}
 	}

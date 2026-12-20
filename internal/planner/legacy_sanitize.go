@@ -38,7 +38,26 @@ func (s *Store) sanitizeLegacyTelemetry(ctx context.Context) error {
 	if err := s.sanitizeLegacyAttempts(ctx); err != nil {
 		return err
 	}
+	if err := s.sanitizeLegacyClaims(ctx); err != nil {
+		return err
+	}
+	if err := s.sanitizeLegacyAggregates(ctx); err != nil {
+		return err
+	}
+	if err := s.sanitizeLegacyBaseline(ctx); err != nil {
+		return err
+	}
+	if err := s.sanitizeLegacyCompacted(ctx); err != nil {
+		return err
+	}
 	return nil
+}
+
+// redactMalformedJSON redacts a stored JSON payload that no longer parses.
+// Malformed rows must not keep raw secrets forever just because the struct
+// unmarshal failed; the redacted text replaces the payload in place.
+func redactMalformedJSON(raw string) string {
+	return RedactJevText(raw)
 }
 
 func (s *Store) sanitizeLegacyLearning(ctx context.Context) error {
@@ -130,6 +149,15 @@ func (s *Store) sanitizeLegacyPlanReviews(ctx context.Context) error {
 	for _, item := range list {
 		var r JevPlanReview
 		if json.Unmarshal([]byte(item.raw), &r) != nil {
+			newID, planID, projectID := RedactJevText(item.id), RedactJevText(item.planID), RedactJevText(item.projectID)
+			record := redactMalformedJSON(item.raw)
+			if record == item.raw && newID == item.id && planID == item.planID && projectID == item.projectID {
+				continue
+			}
+			if _, err := s.db.ExecContext(ctx, `UPDATE telemetry_plan_reviews SET id=?,plan_id=?,project_id=?,record=? WHERE id=?`,
+				newID, planID, projectID, record, item.id); err != nil {
+				return err
+			}
 			continue
 		}
 		r = sanitizePlanReview(r)
@@ -185,6 +213,15 @@ func (s *Store) sanitizeLegacyAssistantAudits(ctx context.Context) error {
 	for _, item := range list {
 		var rec JevPermissionDecision
 		if json.Unmarshal([]byte(item.raw), &rec) != nil {
+			newID, projectID, sessionID := RedactJevText(item.id), RedactJevText(item.projectID), RedactJevText(item.sessionID)
+			record := redactMalformedJSON(item.raw)
+			if record == item.raw && newID == item.id && projectID == item.projectID && sessionID == item.sessionID {
+				continue
+			}
+			if _, err := s.db.ExecContext(ctx, `UPDATE assistant_permission_audits SET id=?,project_id=?,session_id=?,record=? WHERE id=?`,
+				newID, projectID, sessionID, record, item.id); err != nil {
+				return err
+			}
 			continue
 		}
 		rec = sanitizePermissionDecision(rec)
@@ -237,6 +274,18 @@ func (s *Store) sanitizeLegacySecurityAudits(ctx context.Context) error {
 	for _, item := range list {
 		var rec JevPermissionDecision
 		if json.Unmarshal([]byte(item.raw), &rec) != nil {
+			newID := RedactJevText(item.id)
+			projectID, runID, stepID := RedactJevText(item.projectID), RedactJevText(item.runID), RedactJevText(item.stepID)
+			sessionID, requestID := RedactJevText(item.sessionID), RedactJevText(item.requestID)
+			record, human := redactMalformedJSON(item.raw), RedactJevText(item.human)
+			if record == item.raw && human == item.human && newID == item.id && projectID == item.projectID &&
+				runID == item.runID && stepID == item.stepID && sessionID == item.sessionID && requestID == item.requestID {
+				continue
+			}
+			if _, err := s.db.ExecContext(ctx, `UPDATE security_permission_audits SET id=?,project_id=?,run_id=?,step_id=?,session_id=?,request_id=?,record=?,human_decision=?,updated_at=? WHERE id=?`,
+				newID, projectID, runID, stepID, sessionID, requestID, record, human, stamp(now()), item.id); err != nil {
+				return err
+			}
 			continue
 		}
 		rec = sanitizePermissionDecision(rec)
@@ -301,6 +350,13 @@ func (s *Store) sanitizeLegacyRuns(ctx context.Context) error {
 	for _, item := range list {
 		var a JevAnalysis
 		if json.Unmarshal([]byte(item.raw), &a) != nil {
+			record := redactMalformedJSON(item.raw)
+			if record == item.raw {
+				continue
+			}
+			if _, err := s.db.ExecContext(ctx, `UPDATE runs SET jev_analysis=? WHERE id=?`, record, item.id); err != nil {
+				return err
+			}
 			continue
 		}
 		a = sanitizeRunAnalysis(a)
@@ -348,6 +404,8 @@ func (s *Store) sanitizeLegacyRunSteps(ctx context.Context) error {
 					if raw, err := json.Marshal(list); err == nil {
 						decisionRaw = string(raw)
 					}
+				} else {
+					decisionRaw = redactMalformedJSON(decisionRaw)
 				}
 			} else {
 				var d JevDecision
@@ -356,6 +414,8 @@ func (s *Store) sanitizeLegacyRunSteps(ctx context.Context) error {
 					if raw, err := json.Marshal(d); err == nil {
 						decisionRaw = string(raw)
 					}
+				} else {
+					decisionRaw = redactMalformedJSON(decisionRaw)
 				}
 			}
 		}
@@ -366,17 +426,23 @@ func (s *Store) sanitizeLegacyRunSteps(ctx context.Context) error {
 				if raw, err := json.Marshal(r); err == nil {
 					routingRaw = string(raw)
 				}
+			} else {
+				routingRaw = redactMalformedJSON(routingRaw)
 			}
 		}
 		if strings.TrimSpace(permissionsRaw) != "" && permissionsRaw != "[]" && permissionsRaw != "null" {
 			var perms []JevPermissionDecision
-			if json.Unmarshal([]byte(permissionsRaw), &perms) == nil && len(perms) > 0 {
-				for i := range perms {
-					perms[i] = sanitizePermissionDecision(perms[i])
+			if json.Unmarshal([]byte(permissionsRaw), &perms) == nil {
+				if len(perms) > 0 {
+					for i := range perms {
+						perms[i] = sanitizePermissionDecision(perms[i])
+					}
+					if raw, err := json.Marshal(perms); err == nil {
+						permissionsRaw = string(raw)
+					}
 				}
-				if raw, err := json.Marshal(perms); err == nil {
-					permissionsRaw = string(raw)
-				}
+			} else {
+				permissionsRaw = redactMalformedJSON(permissionsRaw)
 			}
 		}
 		if decisionRaw == item.decision && routingRaw == item.routing && permissionsRaw == item.permissions && sessionID == item.sessionID && stepID == item.stepID {
@@ -513,4 +579,412 @@ func (s *Store) sanitizeLegacyAttempts(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// --- identity tables ---------------------------------------------------------
+//
+// Claims, calibration aggregates, baseline/seen and compacted tombstones key
+// rows by identity (project/run/decision/session/request). Legacy rows may
+// carry raw identity (paths, tokens); rewriting them to the redacted form
+// can collide distinct raw identities, so merges preserve totals/state:
+// aggregates and baseline sum, a completed claim beats an active one, and
+// seen/compacted keep the earliest timestamp. Each rewrite runs in one
+// transaction so a live writer cannot interleave with the delete/insert.
+
+func (s *Store) sanitizeLegacyClaims(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// created_at may not exist on older schemas; preserve it when present.
+	hasCreatedAt := false
+	if prows, perr := tx.QueryContext(ctx, `PRAGMA table_info(permission_reply_claims)`); perr == nil {
+		for prows.Next() {
+			var cid, notnull, pk int
+			var name, typ string
+			var dflt any
+			if prows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk) == nil && name == "created_at" {
+				hasCreatedAt = true
+			}
+		}
+		prows.Close()
+	}
+	selectCols := `claim_key,owner,session_id,request_id,active,claimed_at`
+	if hasCreatedAt {
+		selectCols += `,created_at`
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT `+selectCols+` FROM permission_reply_claims`)
+	if err != nil {
+		return err
+	}
+	type claim struct {
+		key, owner, sessionID, requestID, claimedAt, createdAt string
+		active                                                 int
+	}
+	var list []claim
+	for rows.Next() {
+		var c claim
+		dest := []any{&c.key, &c.owner, &c.sessionID, &c.requestID, &c.active, &c.claimedAt}
+		if hasCreatedAt {
+			dest = append(dest, &c.createdAt)
+		}
+		if err := rows.Scan(dest...); err != nil {
+			rows.Close()
+			return err
+		}
+		list = append(list, c)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	cleanOf := func(c claim) claim {
+		// Canonical claim form is hashed (see permissionClaimKey): raw,
+		// already-redacted and already-hashed legacy rows all map to the
+		// same key/columns future lookups compute from the original ids,
+		// and the owner token is stored only as its hash.
+		sessionID, requestID := c.sessionID, c.requestID
+		key := ""
+		if c.sessionID != "" || c.requestID != "" {
+			key = permissionClaimKey(c.sessionID, c.requestID)
+			sessionID, requestID = permissionClaimIDPart(c.sessionID), permissionClaimIDPart(c.requestID)
+		} else if left, right, ok := strings.Cut(c.key, "/"); ok {
+			key = permissionClaimKey(left, right)
+			sessionID, requestID = permissionClaimIDPart(left), permissionClaimIDPart(right)
+		} else if isPermissionClaimHash(c.key, permissionClaimIDPrefix) {
+			key = c.key
+		} else {
+			key = permissionClaimHash(permissionClaimIDPrefix, c.key)
+			sessionID, requestID = "", ""
+		}
+		return claim{key: key, owner: permissionClaimOwnerHash(c.owner), sessionID: sessionID, requestID: requestID, active: c.active, claimedAt: c.claimedAt, createdAt: c.createdAt}
+	}
+	groups := map[string][]claim{}
+	var order []string
+	for _, c := range list {
+		clean := cleanOf(c)
+		if _, ok := groups[clean.key]; !ok {
+			order = append(order, clean.key)
+		}
+		groups[clean.key] = append(groups[clean.key], c)
+	}
+	for _, key := range order {
+		group := groups[key]
+		changed := len(group) > 1
+		winner := cleanOf(group[0])
+		for _, c := range group {
+			clean := cleanOf(c)
+			if clean != c {
+				changed = true
+			}
+			// A completed claim is a permanent duplicate guard and beats an
+			// active one; among equals the freshest lease wins.
+			if clean.active < winner.active || (clean.active == winner.active && clean.claimedAt > winner.claimedAt) {
+				winner = clean
+			}
+		}
+		if !changed {
+			continue
+		}
+		for _, c := range group {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM permission_reply_claims WHERE claim_key=?`, c.key); err != nil {
+				return err
+			}
+		}
+		insertCols := `claim_key,owner,session_id,request_id,active,claimed_at`
+		insertArgs := []any{winner.key, winner.owner, winner.sessionID, winner.requestID, winner.active, winner.claimedAt}
+		if hasCreatedAt {
+			insertCols += `,created_at`
+			insertArgs = append(insertArgs, winner.createdAt)
+		}
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(insertArgs)), ",")
+		if _, err := tx.ExecContext(ctx, `INSERT INTO permission_reply_claims(`+insertCols+`) VALUES(`+placeholders+`)`, insertArgs...); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) sanitizeLegacyAggregates(ctx context.Context) error {
+	const cols = `project_id,decision_type,bucket,total,labeled,hits,false_positives,false_negatives,human_gate_hits,damaging_false_positives,destructive_auto_approved,inconclusive,unlabeled,fallbacks,cost_usd,latency_ms_sum,latency_count,near_threshold,near_threshold_labeled,low_total,low_labeled,low_near_threshold_labeled,low_false_positives,low_damaging_false_positives`
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, `SELECT `+cols+` FROM jev_calibration_aggregates`)
+	if err != nil {
+		return err
+	}
+	type aggregate struct {
+		project, kind, bucket string
+		ints                  [20]int
+		cost                  float64
+	}
+	var list []aggregate
+	for rows.Next() {
+		var a aggregate
+		dest := []any{&a.project, &a.kind, &a.bucket}
+		for i := range a.ints {
+			if i == 11 { // cost_usd sits between fallbacks and latency_ms_sum
+				dest = append(dest, &a.cost)
+			}
+			dest = append(dest, &a.ints[i])
+		}
+		if err := rows.Scan(dest...); err != nil {
+			rows.Close()
+			return err
+		}
+		list = append(list, a)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	type key struct{ project, kind, bucket string }
+	groups := map[key][]aggregate{}
+	var order []key
+	for _, a := range list {
+		k := key{RedactJevText(a.project), RedactJevText(a.kind), RedactJevText(a.bucket)}
+		if _, ok := groups[k]; !ok {
+			order = append(order, k)
+		}
+		groups[k] = append(groups[k], a)
+	}
+	for _, k := range order {
+		group := groups[k]
+		changed := len(group) > 1
+		merged := aggregate{project: k.project, kind: k.kind, bucket: k.bucket}
+		for _, a := range group {
+			if a.project != k.project || a.kind != k.kind || a.bucket != k.bucket {
+				changed = true
+			}
+			for i := range merged.ints {
+				merged.ints[i] += a.ints[i]
+			}
+			merged.cost += a.cost
+		}
+		if !changed {
+			continue
+		}
+		for _, a := range group {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM jev_calibration_aggregates WHERE project_id=? AND decision_type=? AND bucket=?`, a.project, a.kind, a.bucket); err != nil {
+				return err
+			}
+		}
+		args := []any{merged.project, merged.kind, merged.bucket}
+		for i := range merged.ints {
+			if i == 11 {
+				args = append(args, merged.cost)
+			}
+			args = append(args, merged.ints[i])
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO jev_calibration_aggregates(`+cols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, args...); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) sanitizeLegacyBaseline(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// Baseline totals merge by redacted project identity.
+	rows, err := tx.QueryContext(ctx, `SELECT project_id,runs_total,runs_completed,runs_failed,runs_canceled,steps_total,steps_completed,steps_failed,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,reasoning_tokens,cost_usd,duration_ms_sum,duration_count,updated_at FROM jev_calibration_baseline`)
+	if err != nil {
+		return err
+	}
+	type baseline struct {
+		project, updatedAt string
+		ints               [14]int
+		cost               float64
+	}
+	var baselines []baseline
+	for rows.Next() {
+		var b baseline
+		dest := []any{&b.project}
+		for i := range b.ints {
+			if i == 12 { // cost_usd sits between reasoning_tokens and duration_ms_sum
+				dest = append(dest, &b.cost)
+			}
+			dest = append(dest, &b.ints[i])
+		}
+		dest = append(dest, &b.updatedAt)
+		if err := rows.Scan(dest...); err != nil {
+			rows.Close()
+			return err
+		}
+		baselines = append(baselines, b)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	groups := map[string][]baseline{}
+	var order []string
+	for _, b := range baselines {
+		k := RedactJevText(b.project)
+		if _, ok := groups[k]; !ok {
+			order = append(order, k)
+		}
+		groups[k] = append(groups[k], b)
+	}
+	for _, k := range order {
+		group := groups[k]
+		changed := len(group) > 1
+		merged := baseline{project: k}
+		for _, b := range group {
+			if b.project != k {
+				changed = true
+			}
+			for i := range merged.ints {
+				merged.ints[i] += b.ints[i]
+			}
+			merged.cost += b.cost
+			if b.updatedAt > merged.updatedAt {
+				merged.updatedAt = b.updatedAt
+			}
+		}
+		if !changed {
+			continue
+		}
+		for _, b := range group {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM jev_calibration_baseline WHERE project_id=?`, b.project); err != nil {
+				return err
+			}
+		}
+		args := []any{merged.project}
+		for i := range merged.ints {
+			if i == 12 {
+				args = append(args, merged.cost)
+			}
+			args = append(args, merged.ints[i])
+		}
+		args = append(args, merged.updatedAt)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO jev_calibration_baseline(project_id,runs_total,runs_completed,runs_failed,runs_canceled,steps_total,steps_completed,steps_failed,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,reasoning_tokens,cost_usd,duration_ms_sum,duration_count,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, args...); err != nil {
+			return err
+		}
+	}
+	// Seen runs merge by redacted run identity, keeping the earliest sighting.
+	srows, err := tx.QueryContext(ctx, `SELECT run_id,project_id,created_at FROM jev_calibration_baseline_seen`)
+	if err != nil {
+		return err
+	}
+	type seen struct{ runID, project, createdAt string }
+	var seens []seen
+	for srows.Next() {
+		var v seen
+		if err := srows.Scan(&v.runID, &v.project, &v.createdAt); err != nil {
+			srows.Close()
+			return err
+		}
+		seens = append(seens, v)
+	}
+	if err := srows.Err(); err != nil {
+		srows.Close()
+		return err
+	}
+	srows.Close()
+	seenGroups := map[string][]seen{}
+	var seenOrder []string
+	for _, v := range seens {
+		k := RedactJevText(v.runID)
+		if _, ok := seenGroups[k]; !ok {
+			seenOrder = append(seenOrder, k)
+		}
+		seenGroups[k] = append(seenGroups[k], v)
+	}
+	for _, k := range seenOrder {
+		group := seenGroups[k]
+		changed := len(group) > 1
+		winner := seen{runID: k, project: RedactJevText(group[0].project), createdAt: group[0].createdAt}
+		for _, v := range group {
+			if v.runID != k || RedactJevText(v.project) != v.project {
+				changed = true
+			}
+			if v.createdAt < winner.createdAt {
+				winner = seen{runID: k, project: RedactJevText(v.project), createdAt: v.createdAt}
+			}
+		}
+		if !changed {
+			continue
+		}
+		for _, v := range group {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM jev_calibration_baseline_seen WHERE run_id=?`, v.runID); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO jev_calibration_baseline_seen(run_id,project_id,created_at) VALUES(?,?,?)`, winner.runID, winner.project, winner.createdAt); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) sanitizeLegacyCompacted(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, `SELECT decision_id,compacted_at FROM jev_learning_compacted`)
+	if err != nil {
+		return err
+	}
+	type tombstone struct{ id, at string }
+	var list []tombstone
+	for rows.Next() {
+		var v tombstone
+		if err := rows.Scan(&v.id, &v.at); err != nil {
+			rows.Close()
+			return err
+		}
+		list = append(list, v)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	groups := map[string][]tombstone{}
+	var order []string
+	for _, v := range list {
+		k := RedactJevText(v.id)
+		if _, ok := groups[k]; !ok {
+			order = append(order, k)
+		}
+		groups[k] = append(groups[k], v)
+	}
+	for _, k := range order {
+		group := groups[k]
+		changed := len(group) > 1
+		earliest := group[0].at
+		for _, v := range group {
+			if v.id != k {
+				changed = true
+			}
+			if v.at < earliest {
+				earliest = v.at
+			}
+		}
+		if !changed {
+			continue
+		}
+		for _, v := range group {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM jev_learning_compacted WHERE decision_id=?`, v.id); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO jev_learning_compacted(decision_id,compacted_at) VALUES(?,?)`, k, earliest); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

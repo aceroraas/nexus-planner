@@ -1830,6 +1830,10 @@ func (s *Service) ReplyGlobalPermission(ctx context.Context, requestID, decision
 		if err != nil {
 			if opencode.IsDefinitivePermissionError(err) {
 				_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+			} else {
+				// Ambiguous: the human reply may already have been applied.
+				// Persist the uncertain state so the trace survives the lease.
+				_ = s.store.MarkPermissionReplyUncertain(context.Background(), "", "", item.SessionID, item.ID)
 			}
 			return err
 		}
@@ -1940,6 +1944,13 @@ func (s *Service) processGlobalPermissions(ctx context.Context, sessionID, proje
 func uuidString() string { return uuid.NewString() }
 
 func (s *Service) saveAssistantPermissionAudit(ctx context.Context, projectID string, record planner.JevPermissionDecision) error {
+	return s.saveAssistantPermissionAuditOwned(ctx, projectID, record, "")
+}
+
+// saveAssistantPermissionAuditOwned threads the reply claim owner so the
+// persistence-failure rollback can prove the active claim is its own; an
+// empty owner is blocked by any active takeover claim in the store.
+func (s *Service) saveAssistantPermissionAuditOwned(ctx context.Context, projectID string, record planner.JevPermissionDecision, claimOwner string) error {
 	telemetryOn := s.store.TelemetryEnabled(ctx)
 	if record.ID == "" {
 		record.ID = uuidString()
@@ -1970,7 +1981,7 @@ func (s *Service) saveAssistantPermissionAudit(ctx context.Context, projectID st
 		rollback.AutoApproved = false
 		rollback.SkippedReason = "no se pudo persistir la auditoría del asistente"
 		rollbackCtx, rollbackCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_, _ = s.store.RollbackAssistantPermissionAutoApproval(rollbackCtx, rollback, record.SessionID, record.RequestID, "")
+		_, _ = s.store.RollbackAssistantPermissionAutoApproval(rollbackCtx, rollback, record.SessionID, record.RequestID, claimOwner)
 		rollbackCancel()
 		return err
 	}
@@ -2105,7 +2116,7 @@ func (s *Service) handleAssistantPermission(ctx context.Context, projectID, root
 	// Audit before answering: a persistence failure or crash right after must
 	// never leave an auto-approval without a persisted record.
 	record.AutoApproved = true
-	if err := s.saveAssistantPermissionAudit(ctx, projectID, record); err != nil {
+	if err := s.saveAssistantPermissionAuditOwned(ctx, projectID, record, claimOwner); err != nil {
 		_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
 		s.logger.Warn("assistant.jev_permission_auto_rejected", "request", item.ID, "err", err)
 		return false
@@ -2131,13 +2142,23 @@ func (s *Service) handleAssistantPermission(ctx context.Context, projectID, root
 			s.rollbackAssistantAutoApproval(projectID, record, claimOwner)
 			_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
 		} else {
-			// Ambiguous failure: keep the auto-approval trace and the claim so
-			// a duplicate cannot race and the lease expires naturally.
+			// Ambiguous failure: the reply may already have been applied.
+			// Mark the trace uncertain so it survives the claim lease, a
+			// later human resolve and Vaciar aprendizaje until resolved.
+			record.SkippedReason = "respuesta incierta: puede haberse aplicado"
+			record.Fallback = true
+			record.FallbackReason = err.Error()
+			if markErr := s.store.MarkPermissionAutoApprovalUncertain(context.Background(), record, "", ""); markErr != nil {
+				s.logger.Warn("assistant.jev_permission_uncertain_mark", "request", item.ID, "err", markErr)
+			}
 			s.logger.Warn("assistant.jev_permission_reply_ambiguous", "request", item.ID, "err", err)
 		}
 		return false
 	}
 	_, _ = s.store.MarkPermissionReplyCompletedOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+	if markErr := s.store.MarkPermissionAutoApprovalCompleted(context.Background(), record, "", ""); markErr != nil {
+		s.logger.Warn("assistant.jev_permission_completed_mark", "request", item.ID, "err", markErr)
+	}
 	if telemetryOn && eventID != "" {
 		wait := int(time.Since(now).Milliseconds())
 		if wait < 0 {

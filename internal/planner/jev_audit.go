@@ -157,6 +157,20 @@ func (s *Store) SaveAssistantPermissionAudit(ctx context.Context, projectID stri
 			return err
 		}
 	}
+	if strings.TrimSpace(rec.HumanDecision) == "" && rec.ResolvedAt == nil {
+		var existingRaw string
+		err := tx.QueryRowContext(ctx, `SELECT record FROM assistant_permission_audits WHERE id=?`, rec.ID).Scan(&existingRaw)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err == nil {
+			var existing JevPermissionDecision
+			if json.Unmarshal([]byte(existingRaw), &existing) == nil &&
+				(existing.HumanDecision != "" || existing.ResolvedAt != nil) {
+				return nil
+			}
+		}
+	}
 	sessionID := rec.SessionID
 	if _, err := tx.ExecContext(ctx, `INSERT INTO assistant_permission_audits(id,project_id,session_id,record,created_at)
 		VALUES(?,?,?,?,?)
@@ -240,16 +254,19 @@ func (s *Store) ApplyRunOutcomes(ctx context.Context, runID, runStatus string) e
 	// API updates, so the security audit is the source of truth at close.
 	secHuman := map[string]JevPermissionDecision{}
 	secResolved := map[string]*time.Time{}
-	srows, serr := s.db.QueryContext(ctx, `SELECT record,resolved_at FROM security_permission_audits WHERE run_id=?`, runID)
+	srows, serr := s.db.QueryContext(ctx, `SELECT record,human_decision,resolved_at FROM security_permission_audits WHERE run_id=?`, RedactJevText(runID))
 	if serr == nil {
 		for srows.Next() {
-			var raw string
+			var raw, human string
 			var resolved sql.NullString
-			if err := srows.Scan(&raw, &resolved); err != nil {
+			if err := srows.Scan(&raw, &human, &resolved); err != nil {
 				continue
 			}
 			var rec JevPermissionDecision
-			if json.Unmarshal([]byte(raw), &rec) == nil && rec.RequestID != "" && rec.HumanDecision != "" {
+			if json.Unmarshal([]byte(raw), &rec) == nil {
+				overlaySecurityColumns(&rec, human, resolved)
+			}
+			if rec.RequestID != "" && rec.HumanDecision != "" {
 				secHuman[rec.RequestID] = rec
 				if parsed := parseStampPtr(resolved); parsed != nil {
 					secResolved[rec.RequestID] = parsed
@@ -294,7 +311,7 @@ func (s *Store) ApplyRunOutcomes(ctx context.Context, runID, runStatus string) e
 				d.LabeledAt = cloneTimePtr(nowTime)
 			}
 			if (d.Choice == "retry" || d.Choice == "escalate") && d.Applied && d.RetryOutcome == "" {
-				if next, ok := attemptByStep[rs.ID][d.Attempt+1]; ok {
+				if next, ok := attemptByStep[RedactJevText(rs.ID)][d.Attempt+1]; ok {
 					if next.Status == StepCompleted {
 						d.RetryOutcome = "worked"
 					} else {
@@ -458,7 +475,7 @@ func (s *Store) LabelJevDecision(ctx context.Context, decisionID, outcome, sourc
 			attemptByStep[a.StepID][a.Attempt] = a
 		}
 		metricFor := func(rs *RunStep, attempt int) TelemetryStepAttempt {
-			byAttempt := attemptByStep[rs.ID]
+			byAttempt := attemptByStep[RedactJevText(rs.ID)]
 			if len(byAttempt) == 0 {
 				m := TelemetryStepAttempt{
 					InputTokens:      rs.InputTokens + rs.PriorInputTokens,
@@ -715,7 +732,7 @@ func (s *Store) LabelJevDecision(ctx context.Context, decisionID, outcome, sourc
 
 	// 3) Security permission audit (minimal layer; never stores outcomes) and
 	// legacy assistant audits (full simple record, updated in sync).
-	rows, err = s.db.QueryContext(ctx, `SELECT project_id,run_id,step_id,record FROM security_permission_audits`)
+	rows, err = s.db.QueryContext(ctx, `SELECT project_id,run_id,step_id,record,human_decision,resolved_at FROM security_permission_audits`)
 	if err != nil {
 		return "", err
 	}
@@ -723,8 +740,9 @@ func (s *Store) LabelJevDecision(ctx context.Context, decisionID, outcome, sourc
 	var secPID, secRun, secStep string
 	foundSec := false
 	for rows.Next() {
-		var pid, runID, stepID, raw string
-		if err := rows.Scan(&pid, &runID, &stepID, &raw); err != nil {
+		var pid, runID, stepID, raw, human string
+		var resolved sql.NullString
+		if err := rows.Scan(&pid, &runID, &stepID, &raw, &human, &resolved); err != nil {
 			rows.Close()
 			return "", err
 		}
@@ -732,6 +750,7 @@ func (s *Store) LabelJevDecision(ctx context.Context, decisionID, outcome, sourc
 		if err := json.Unmarshal([]byte(raw), &rec); err != nil {
 			continue
 		}
+		overlaySecurityColumns(&rec, human, resolved)
 		if rec.ID == decisionID {
 			secRec = rec
 			secPID, secRun, secStep = pid, runID, stepID
@@ -983,20 +1002,40 @@ func (s *Store) ListJevAuditRecords(ctx context.Context, projectID string) ([]Je
 	return out, nil
 }
 
-// GetAssistantPermissionAudit returns the latest audit for one request, if any.
+// GetAssistantPermissionAudit returns the latest audit for one request, if
+// any. Project/request are canonicalized to their stored redacted form, so
+// raw secret/path-like ids still find their audit. The LIKE pattern escapes
+// %, _ and \ (and JSON-escapes the id) and candidates are verified exactly,
+// so wildcard characters in an id cannot match a different request.
 func (s *Store) GetAssistantPermissionAudit(ctx context.Context, projectID, requestID string) (JevPermissionDecision, bool, error) {
-	var raw string
-	err := s.db.QueryRowContext(ctx, `SELECT record FROM assistant_permission_audits WHERE project_id=? AND record LIKE ? ORDER BY created_at DESC LIMIT 1`,
-		projectID, `%"request_id":"`+requestID+`"%`).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return JevPermissionDecision{}, false, nil
-	}
+	projectID, requestID = RedactJevText(projectID), RedactJevText(requestID)
+	encoded, err := json.Marshal(requestID)
 	if err != nil {
 		return JevPermissionDecision{}, false, err
 	}
-	var rec JevPermissionDecision
-	if err := json.Unmarshal([]byte(raw), &rec); err != nil {
+	needle := `"request_id":` + string(encoded)
+	escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(needle)
+	rows, err := s.db.QueryContext(ctx, `SELECT record FROM assistant_permission_audits WHERE project_id=? AND record LIKE ? ESCAPE '\' ORDER BY created_at DESC`,
+		projectID, "%"+escaped+"%")
+	if err != nil {
 		return JevPermissionDecision{}, false, err
 	}
-	return sanitizePermissionDecision(rec), true, nil
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return JevPermissionDecision{}, false, err
+		}
+		var rec JevPermissionDecision
+		if err := json.Unmarshal([]byte(raw), &rec); err != nil {
+			continue
+		}
+		if rec.RequestID == requestID {
+			return sanitizePermissionDecision(rec), true, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return JevPermissionDecision{}, false, err
+	}
+	return JevPermissionDecision{}, false, nil
 }

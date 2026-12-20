@@ -258,7 +258,7 @@ func addLearningToBucket(b *CalibrationBucket, row planner.LearningDecision) {
 func buildReport(projectID string, rows map[string]map[int]*CalibrationBucket, fallbacks map[string]map[string]int, baseline *CalibrationBaseline, state *planner.TelemetryState, records int) CalibrationReport {
 	report := CalibrationReport{
 		GeneratedAt:      time.Now().UTC(),
-		ProjectID:        projectID,
+		ProjectID:        planner.RedactJevText(projectID),
 		RetentionDays:    planner.TelemetryRetentionDays,
 		TelemetryEnabled: true,
 		Criterion: ActivationCriterion{

@@ -7,6 +7,10 @@ import (
 	"strings"
 )
 
+// secretKeyAlt matches key names whose value is a secret however it is
+// separated (key=value, key: value, key value, "key": "value").
+const secretKeyAlt = `api[_-]?key|access[_-]?key(?:_id)?|secret[_-]?key|secret[_-]?access[_-]?key|private[_-]?key|master[_-]?key|subscription[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|session[_-]?token|id[_-]?token|auth[_-]?token|csrf[_-]?token|xsrf[_-]?token|verification[ _-]?code|(?:auth|oauth|access|login|security|confirmation|reset|recovery|mfa|totp|otp|pin)[ _-]?code|card[_-]?(?:number|num)|credit[_-]?card|social[_-]?security(?:[_-]?number)?|national[_-]?id|tax[_-]?id|passport(?:[_-]?number)?|user[_-]?name|username|passphrase|secret|password|passwd|pwd|token|session|auth|cookie|set-cookie|authorization|authentication|proxy-authorization|credential|signature|csrf|xsrf|sid|bearer|jwt|otp|pin|uuid|guid|ssn|cpf|cnpj|iban|login`
+
 var redactionRules = []struct {
 	re   *regexp.Regexp
 	with string
@@ -14,24 +18,67 @@ var redactionRules = []struct {
 	// PEM blocks, including truncated headers without END.
 	{regexp.MustCompile(`(?s)-----BEGIN [^-]+-----.*`), "[REDACTADO]"},
 	{regexp.MustCompile(`-----END [^-]+-----`), "[REDACTADO]"},
-	// HTTP credentials and cookies.
+	// Quoted secret values, including passphrases with spaces:
+	// password="correct horse battery", api_key='my secret phrase'.
+	{regexp.MustCompile(`(?i)\b(` + secretKeyAlt + `)\b\s*[:=]\s*"(?:[^"\\]|\\.)*"`), `${1}=[REDACTADO]`},
+	{regexp.MustCompile(`(?i)\b(` + secretKeyAlt + `)\b\s*[:=]\s*'(?:[^'\\]|\\.)*'`), `${1}=[REDACTADO]`},
+	{regexp.MustCompile(`(?i)\b[A-Za-z0-9_]*(?:` + secretKeyAlt + `)\s*[:=]\s*"(?:[^"\\]|\\.)*"`), "[REDACTADO]"},
+	{regexp.MustCompile(`(?i)\b[A-Za-z0-9_]*(?:` + secretKeyAlt + `)\s*[:=]\s*'(?:[^'\\]|\\.)*'`), "[REDACTADO]"},
+	// Secret key followed by a quoted value without separator: token "a b c".
+	{regexp.MustCompile(`(?i)\b(` + secretKeyAlt + `)\b\s+"(?:[^"\\]|\\.)*"`), `${1}=[REDACTADO]`},
+	{regexp.MustCompile(`(?i)\b(` + secretKeyAlt + `)\b\s+'(?:[^'\\]|\\.)*'`), `${1}=[REDACTADO]`},
+	// JSON/object entries with sensitive keys, quoted or bare values:
+	// {"session":"..."}, {"auth":123}, {"device_id":"..."}.
+	{regexp.MustCompile(`(?i)["'][^"']*(?:` + secretKeyAlt + `|[_-]id|Id|user|account|tenant)[^"']*["']\s*:\s*["'][^"']*["']`), `"[REDACTADO]"`},
+	{regexp.MustCompile(`(?i)["'](?:` + secretKeyAlt + `|[A-Za-z0-9]+[_-]id|[A-Za-z0-9]+Id|user|account|tenant)["']\s*:\s*[^\s,}\]]+`), `"[REDACTADO]"`},
+	// HTTP credentials and cookies with separator. Authorization-style
+	// headers carry multi-field values (Digest username=..., nonce=...,
+	// response=...; AWS4 Credential=..., Signature=...), so the whole
+	// rest of the line is credential material. JSON entries above have
+	// already been replaced, so this cannot swallow following JSON fields.
+	{regexp.MustCompile(`(?i)\b(authorization|proxy-authorization|www-authenticate|proxy-authenticate|authentication-info|proxy-authentication-info)\s*[:=]\s*[^\r\n]+`), `${1}=[REDACTADO]`},
 	{regexp.MustCompile(`(?i)\b(set-cookie|cookie)\s*[:=]\s*[^\r\n]+`), `${1}=[REDACTADO]`},
-	{regexp.MustCompile(`(?i)\b(authorization|authentication|proxy-authorization)\s*[:=]\s*(?:(?:bearer|basic|token|digest|negotiate|ntlm|apikey|api-key|bot)\s+)?["']?[^\s"',;]+`), `${1}=[REDACTADO]`},
-	{regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+`), `${1} [REDACTADO]`},
-	{regexp.MustCompile(`(?i)\b(?:sessionid|session_id|csrftoken|csrf_token|connect\.sid|phpsessid)\s*[:=]\s*["']?[^\s"',;]+`), "[REDACTADO]"},
-	// JSON headers: quoted keys and values, including values with spaces such
-	// as "Authorization": "Bearer secret" or "Cookie": "sid=...; theme=...".
-	{regexp.MustCompile(`(?i)("(?:set-cookie|cookie|authorization|authentication|proxy-authorization)"\s*:\s*")[^"]*(")`), `${1}[REDACTADO]${2}`},
-	{regexp.MustCompile(`(?i)('(?:set-cookie|cookie|authorization|authentication|proxy-authorization)'\s*:\s*')[^']*(')`), `${1}[REDACTADO]${2}`},
+	// A passphrase is multi-word by definition, quoted or not.
+	{regexp.MustCompile(`(?i)\b(passphrase|pass[ _-]phrase)\s*[:=]\s*[^\r\n]+`), `${1}=[REDACTADO]`},
+	{regexp.MustCompile(`(?i)\b(authentication)\s*[:=]\s*(?:(?:bearer|basic|token|digest|negotiate|ntlm|apikey|api-key|bot)\s+)?["']?[^\s"',;]+`), `${1}=[REDACTADO]`},
+	// Segmented credential keys however they are joined:
+	// Ocp-Apim-Subscription-Key:, Master-Key:, X-Auth-Token:, id-Pwd=,
+	// custom_secret_header=. The sensitive word must be a whole segment,
+	// so monkey=/keyboard= are not caught by the "key" segment.
+	{regexp.MustCompile(`(?i)\b[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*[-_](?:key|token|secret|password|passwd|passphrase|pwd|auth|credential|signature|cookie|session)(?:[-_][A-Za-z0-9]+)*\s*[:=]\s*["']?[^\s"',;]+`), "[REDACTADO]"},
+	// CamelCase credential keys: MasterKey=, SubscriptionKey=, CustomToken=.
+	{regexp.MustCompile(`\b[A-Za-z][A-Za-z0-9]*(?:Key|Token|Secret|Password|Passphrase|Credential|Pwd)\s*[:=]\s*["']?[^\s"',;]+`), "[REDACTADO]"},
+	// Bearer/Basic/Digest scheme values are handled by redactAuthSchemes,
+	// which preserves prose collocations ("bearer token authentication").
+	{regexp.MustCompile(`(?i)\b(?:sessionid|session_id|session|sid|csrftoken|csrf_token|csrf|xsrf|connect\.sid|phpsessid|auth)\s*[:=]\s*["']?[^\s"',;]+`), "[REDACTADO]"},
 	// Generic key/value secrets.
-	{regexp.MustCompile(`(?i)\b(api[_-]?key|access[_-]?key(?:_id)?|secret[_-]?access[_-]?key|private[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|session[_-]?token|id[_-]?token|auth[_-]?token|secret|password|passwd|token)\b\s*[:=]\s*["']?[^\s"',;]+`), `${1}=[REDACTADO]`},
-	{regexp.MustCompile(`(?i)\b[A-Za-z0-9_]*(?:api[_-]?key|access[_-]?key(?:_id)?|secret[_-]?access[_-]?key|private[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|session[_-]?token|id[_-]?token|auth[_-]?token|secret|password|passwd|token)["']?\s*[:=]\s*["']?[^\s"',;]+`), "[REDACTADO]"},
-	{regexp.MustCompile(`(?i)["'][^"']*(?:api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|secret|token|password|passwd|credential|signature|authorization|authentication|proxy-authorization|cookie|set-cookie)[^"']*["']\s*:\s*["'][^"']+["']`), `"[REDACTADO]"`},
-	// Identificadores sensibles que no tienen un formato de token propio.
-	{regexp.MustCompile(`(?i)\b(?:account|tenant|subscription|organization|org|customer|client|user)[_-]?id\b\s*[:=]\s*["']?[^\s"',;]+`), "[REDACTADO]"},
+	{regexp.MustCompile(`(?i)\b(` + secretKeyAlt + `)\b\s*[:=]\s*["']?[^\s"',;]+`), `${1}=[REDACTADO]`},
+	{regexp.MustCompile(`(?i)\b[A-Za-z0-9_]*(?:` + secretKeyAlt + `)["']?\s*[:=]\s*["']?[^\s"',;]+`), "[REDACTADO]"},
+	// Sensitive identifiers: device_id=, workspace_id=, project-id:, deviceId=.
+	{regexp.MustCompile(`(?i)\b[A-Za-z][A-Za-z0-9]*[_-]id\b\s*[:=]\s*"(?:[^"\\]|\\.)*"`), "[REDACTADO]"},
+	{regexp.MustCompile(`(?i)\b[A-Za-z][A-Za-z0-9]*[_-]id\b\s*[:=]\s*["']?[^\s"',;]+`), "[REDACTADO]"},
+	{regexp.MustCompile(`\b[A-Za-z][A-Za-z0-9]*Id\b\s*[:=]\s*["']?[^\s"',;]+`), "[REDACTADO]"},
+	{regexp.MustCompile(`(?i)\b(?:user|account|tenant|client|device|workspace|project|session|request)\s+id\b\s*[:=]\s*["']?[^\s"',;]+`), "[REDACTADO]"},
+	// URL query/fragment parameters: OAuth callback ?code=, SAS
+	// ?sv=...&sig=..., #access_token=, ?verification_code=. The sensitive
+	// word must be a whole _/- segment (author=/keyboard=/codebase= stay),
+	// plus the short SAS parameter names that carry no sensitive segment.
+	{regexp.MustCompile(`(?i)([?&#](?:(?:[A-Za-z0-9]+[_-])*(?:key|token|secret|password|passwd|passphrase|pwd|auth|session|cookie|sid|signature|sig|code|credential|otp|jwt|assertion|samlresponse)(?:[_-][A-Za-z0-9]+)*|sv|se|sp|st|spr|srt|ss|accessToken|refreshToken|idToken|apiKey|clientSecret|verificationCode)=)[^\s&]+`), `${1}[REDACTADO]`},
+	// Windows registry paths, with or without the PowerShell provider colon.
+	{regexp.MustCompile(`(?i)\b(?:HKLM|HKCU|HKCR|HKU|HKCC|HKEY_LOCAL_MACHINE|HKEY_CURRENT_USER|HKEY_CLASSES_ROOT|HKEY_USERS|HKEY_CURRENT_CONFIG):?[\\/][^\s"'<>|;,)]*`), "[REDACTADO]"},
+	// Bare PII formats, with or without a key name. A bare UUID is NOT
+	// redacted: project/run/step/decision ids are UUIDs and collapsing
+	// them to [REDACTADO] would merge distinct identities. Only the keyed
+	// form (uuid=..., {"uuid":"..."}) is credential/identity material.
+	{regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`), "[REDACTADO]"},
+	{regexp.MustCompile(`\b\d{3}\.\d{3}\.\d{3}-\d{2}\b`), "[REDACTADO]"},
+	{regexp.MustCompile(`\b\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}\b`), "[REDACTADO]"},
+	{regexp.MustCompile(`\b\d{4}(?:[ -]\d{4}){3}\b`), "[REDACTADO]"},
+	{regexp.MustCompile(`\b\d{4}[ -]\d{6}[ -]\d{5}\b`), "[REDACTADO]"},
 	{regexp.MustCompile(`\b[A-Fa-f0-9]{32,}\b`), "[REDACTADO]"},
-	{regexp.MustCompile(`(?i)\b[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD)\s*=\s*[^\s"',;]+`), "[REDACTADO]"},
-	{regexp.MustCompile(`(?i)(?:^|[\s"'(])--?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|auth)\s+[^\s"',;]+`), "[REDACTADO]"},
+	// Uppercase env assignments only; case-insensitive would catch monkey=.
+	{regexp.MustCompile(`(?-i)\b[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD)\s*=\s*[^\s"',;]+`), "[REDACTADO]"},
+	{regexp.MustCompile(`(?i)(?:^|[\s"'(])--?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|auth|session|cookie)\s+[^\s"',;]+`), "[REDACTADO]"},
 	// Known vendor token formats.
 	{regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{8,}`), "sk-[REDACTADO]"},
 	{regexp.MustCompile(`\b[sr]k_(?:live|test)_[A-Za-z0-9]{8,}`), "[REDACTADO]"},
@@ -45,37 +92,998 @@ var redactionRules = []struct {
 	{regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{8,}`), "xox-[REDACTADO]"},
 	{regexp.MustCompile(`\bxapp-[A-Za-z0-9-]{10,}`), "xapp-[REDACTADO]"},
 	{regexp.MustCompile(`\b(?:cus|sub|acct|pi|seti|pm|price|prod|evt)_[A-Za-z0-9]{8,}`), "[REDACTADO]"},
-	{regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`), "AKIA[REDACTADO]"},
-	{regexp.MustCompile(`\bASIA[0-9A-Z]{16}\b`), "ASIA[REDACTADO]"},
+	{regexp.MustCompile(`\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b`), "[REDACTADO]"},
 	{regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{30,}`), "AIza[REDACTADO]"},
 	{regexp.MustCompile(`\bya29\.[A-Za-z0-9_-]{10,}`), "ya29.[REDACTADO]"},
 	{regexp.MustCompile(`\bSG\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`), "SG.[REDACTADO]"},
 	{regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`), "[REDACTADO-JWT]"},
+	{regexp.MustCompile(`\b(?:pypi-[A-Za-z0-9_-]{10,}|dop_v1_[A-Za-z0-9]{10,}|shpat_[A-Za-z0-9]{10,}|sq0atp-[A-Za-z0-9_-]{10,}|xai-[A-Za-z0-9_-]{10,})`), "[REDACTADO]"},
 	// Emails, embedded URL credentials and filesystem paths.
 	{regexp.MustCompile(`\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b`), "[REDACTADO]"},
 	{regexp.MustCompile(`([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@`), `${1}[REDACTADO]@`},
 	{regexp.MustCompile(`(?i)\bfile://[^\s"'<>|;,)]+`), "file://[REDACTADO]"},
+	// Quoted paths, including spaces inside the quotes.
+	{regexp.MustCompile(`"(?:~[A-Za-z0-9._-]*/|/|[A-Za-z]:[\\/]|\\\\|\.\.?[\\/]|\.(?:ssh|aws|kube|gnupg|docker|azure|config)[\\/]|(?:etc|var|home|Users|Windows)[\\/])[^"]*"`), `"[REDACTADO]"`},
+	{regexp.MustCompile(`'(?:~[A-Za-z0-9._-]*/|/|[A-Za-z]:[\\/]|\\\\|\.\.?[\\/]|\.(?:ssh|aws|kube|gnupg|docker|azure|config)[\\/]|(?:etc|var|home|Users|Windows)[\\/])[^']*'`), `'[REDACTADO]'`},
+	// UNC / Windows / absolute paths, consuming space-separated continuations
+	// that still look like path segments (\\server\share\my documents\secret
+	// file.txt, C:\Users\Alice\My Documents\secret.txt).
+	{regexp.MustCompile(`\\\\[^\s\\"'<>|;,)]+(?:\\[^\s\\"'<>|;,)]+)+(?: [^\s"'<>|;,)]*(?:[\\/]|\.[A-Za-z0-9]{1,8}(?:\b|$))[^\s"'<>|;,)]*)*`), "[REDACTADO]"},
+	{regexp.MustCompile(`(?i)\b[A-Za-z]:[\\/][^\s"'<>|;,)]*(?: [^\s"'<>|;,)]*(?:[\\/]|\.[A-Za-z0-9]{1,8}(?:\b|$))[^\s"'<>|;,)]*)*`), "[REDACTADO]"},
+	{regexp.MustCompile(`(^|[\s"'=(\[{,:;-])/(?:home|Users|etc|var|root|tmp|opt|srv|mnt|media|private|usr|proc|sys|boot|dev)/[^\s"'` + "`" + `<>|;,)]*(?: [^\s"'` + "`" + `<>|;,)]*(?:[\\/]|\.[A-Za-z0-9]{1,8}(?:\b|$))[^\s"'` + "`" + `<>|;,)]*)*`), `${1}[REDACTADO]`},
 	{regexp.MustCompile(`(^|[\s"'=(\[{,:-])/(?:[^/\s"'` + "`" + `<>|;,)])(?:[^\s"'` + "`" + `<>|;,)]*)`), `${1}[REDACTADO]`},
-	{regexp.MustCompile(`(^|[\s"'=(\[{,:-])~[\\/][^\s"'` + "`" + `<>|;,)]*`), `${1}[REDACTADO]`},
+	// ~user/... and ~/... home paths.
+	{regexp.MustCompile(`(^|[\s"'=(\[{,:;-])~[A-Za-z0-9._-]*[\\/][^\s"'` + "`" + `<>|;,)]*`), `${1}[REDACTADO]`},
 	{regexp.MustCompile(`(^|[\s"'=(\[{,:-])\.\.?[\\/][^\s"'` + "`" + `<>|;,)]*`), `${1}[REDACTADO]`},
-	{regexp.MustCompile(`\\\\[A-Za-z0-9._$-]+\\[^\s"'<>|;,)]*`), "[REDACTADO]"},
-	{regexp.MustCompile(`"(?:~?/|[A-Za-z]:\\\\)[^"]*"`), `"[REDACTADO]"`},
-	{regexp.MustCompile(`(?i)\b[A-Za-z]:\\[^\s"'<>|;,)]+`), "[REDACTADO]"},
+	// Relative sensitive roots and dot-directories: etc/shadow, .ssh/id_rsa,
+	// .kube/config, home/alice/private, Users/Alice/Documents.
+	{regexp.MustCompile(`(?i)(^|[\s"'=(\[{,:;-])(?:etc|var|proc|sys|boot|dev|root|usr|opt|srv|mnt|media|private|tmp)[\\/][^\s"'` + "`" + `<>|;,)]*`), `${1}[REDACTADO]`},
+	{regexp.MustCompile(`(?i)(^|[\s"'=(\[{,:;-])(?:home|Users|Windows|Program Files)[\\/][^\s"'` + "`" + `<>|;,)]*(?:[\\/][^\s"'` + "`" + `<>|;,)]*)+`), `${1}[REDACTADO]`},
+	{regexp.MustCompile(`(?i)(^|[\s"'=(\[{,:;-])\.(?:ssh|aws|kube|gnupg|docker|azure|config|local|password-store)(?:[\\/][^\s"'` + "`" + `<>|;,)]*)?`), `${1}[REDACTADO]`},
+	{regexp.MustCompile(`(?i)(^|[\s"'=(\[{,:;-])\.git[\\/][^\s"'` + "`" + `<>|;,)]*`), `${1}[REDACTADO]`},
+	{regexp.MustCompile(`(?i)(^|[\s"'=(\[{,:;-])(?:kube|aws|ssh|gnupg|docker)[\\/]config\b[^\s"'` + "`" + `<>|;,)]*`), `${1}[REDACTADO]`},
+	{regexp.MustCompile(`(?i)(^|[\s"'=(\[{,:;-])(?:[A-Za-z0-9._-]+[\\/])+(?:shadow|passwd|id_(?:rsa|dsa|ecdsa|ed25519|xmss)(?:_sk)?|credentials(?:\.json)?|\.env(?:\.[A-Za-z0-9_-]+)?)\b[^\s"'` + "`" + `<>|;,)]*`), `${1}[REDACTADO]`},
 	// Sensitive file names/identifiers (keys, credentials, env files).
-	{regexp.MustCompile(`(?i)\b(?:\.env(?:\.[A-Za-z0-9_-]+)?|master\.key|id_rsa|id_ed25519|authorized_keys|credentials(?:\.json)?)\b`), "[REDACTADO]"},
-	{regexp.MustCompile(`(?i)\b[A-Za-z0-9_.-]+\.(?:pem|key)\b`), "[REDACTADO]"},
+	{regexp.MustCompile(`(?i)(^|[\s"'=(\[{,:;-])(?:\.env(?:\.[A-Za-z0-9_-]+)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|master\.key|id_(?:rsa|dsa|ecdsa|ed25519|xmss)(?:_sk)?|authorized_keys|known_hosts|credentials(?:\.json)?)\b`), `${1}[REDACTADO]`},
+	{regexp.MustCompile(`(?i)\b[A-Za-z0-9_.-]+\.(?:pem|key|ppk|p12|pfx|keystore|jks|kdbx|ovpn|age|keytab|kirbi|ccache)\b`), "[REDACTADO]"},
 }
 
-var commandLikeText = regexp.MustCompile(`(?i)(?:^|[;\s|&` + "`" + `$(])(?:sudo\s+)?(?:rm|curl|wget|bash|sh|zsh|fish|pwsh|powershell|cmd|python[0-9.]*|perl|ruby|php|lua|node|deno|bun|npx|npm|pnpm|yarn|go|git|docker|podman|kubectl|helm|chmod|chown|chroot|cat|tac|grep|rg|sed|awk|find|xargs|ls|cp|mv|mkdir|rmdir|ln|dd|mkfs|nc|ncat|netcat|socat|ssh|scp|sftp|ftp|telnet|rsync|eval|exec|echo|printf|systemctl|service|apt|apt-get|dpkg|brew|pip|pipx|uv|cargo|rustc|make|cmake|gcc|g\+\+|cc|clang|java|javac|mvn|gradle|dotnet|terraform|aws|gcloud|az|openssl|base64|xxd|sqlite3|mysql|psql|mongosh|redis-cli|tar|zip|unzip|tee|env|export|source|pwd|whoami|touch|kill|mount|umount|journalctl|printenv|uname|nix|nix-shell|wmic|schtasks|reg)\s+[^\s]|\|\||&&|\$\(|>\s*[/~.]`)
+// spaceSecretRe matches a secret key followed by a bare value with no
+// separator: "api_key abc123", "Cookie sid=abc", "Authorization abc123".
+var spaceSecretRe = regexp.MustCompile(`(?i)\b([A-Za-z0-9_]*(?:` + secretKeyAlt + `))\b[ \t]+["']?([^\s"',;]+)`)
+var spaceIDRe = regexp.MustCompile(`(?i)\b([A-Za-z][A-Za-z0-9]*[_-]id)\b[ \t]+["']?([^\s"',;]+)`)
+
+// Words that legitimately follow a secret key name in prose ("password
+// policy", "cookie consent", "auth flow", "token de acceso").
+var secretProseWords = map[string]bool{
+	"o": true, "or": true, "y": true, "and": true, "e": true, "para": true,
+	"por": true, "en": true, "de": true, "del": true, "la": true, "el": true,
+	"los": true, "las": true, "un": true, "una": true, "the": true, "a": true,
+	"an": true, "of": true, "to": true, "for": true, "with": true, "con": true,
+	"sin": true, "without": true, "vs": true, "versus": true, "que": true,
+	"es": true, "se": true, "al": true, "como": true, "policy": true,
+	"política": true, "politica": true, "consent": true, "consentimiento": true,
+	"flow": true, "flujo": true, "required": true, "requerido": true,
+	"requerida": true, "missing": true, "invalid": true, "inválido": true,
+	"invalido": true, "expired": true, "expirado": true, "expirada": true,
+	"rotation": true, "rotación": true, "rotacion": true, "management": true,
+	"gestión": true, "gestion": true, "header": true, "headers": true,
+	"field": true, "campo": true, "error": true, "failed": true, "falló": true,
+	"fallo": true, "reset": true, "change": true, "cambio": true,
+	"update": true, "question": true, "pregunta": true, "timeout": true,
+	"handling": true, "storage": true, "based": true, "authentication": true,
+	"authorization": true, "autenticación": true, "autorización": true,
+	"is": true, "are": true, "was": true, "be": true, "in": true, "on": true,
+	"at": true, "by": true, "from": true, "into": true, "not": true,
+	"no": true, "sí": true, "si": true, "this": true, "that": true,
+	"esto": true, "eso": true, "check": true, "validation": true,
+	"verification": true, "verificación": true, "login": true, "logout": true,
+	"screen": true, "page": true, "form": true, "input": true, "length": true,
+	"strength": true, "manager": true, "vault": true, "store": true,
+	// Collocations where the next word is itself a credential noun or a
+	// topic noun, not a value: "auth token rotation policy", "bearer token
+	// authentication", "session token handling", "cookie session
+	// management", "token economy and auth standards". The overlapping
+	// scan below still redacts a real value after the collocation
+	// ("auth token abc123" -> the token key redacts abc123).
+	"token": true, "session": true, "cookie": true, "auth": true,
+	"bearer": true, "credential": true, "credentials": true, "password": true,
+	"secret": true, "key": true, "economy": true, "economics": true,
+	"standards": true, "standard": true, "protocol": true, "protocols": true,
+	"mechanism": true, "mechanisms": true, "scheme": true, "schemes": true,
+	"method": true, "methods": true, "type": true, "types": true,
+	"format": true, "formats": true, "settings": true, "setting": true,
+	"configuration": true, "config": true, "options": true, "option": true,
+	"requirements": true, "requirement": true, "rules": true, "rule": true,
+	"guidelines": true, "guideline": true, "best": true, "practices": true,
+	"practice": true, "security": true, "safety": true, "protection": true,
+	"encryption": true, "hashing": true, "expiration": true, "expiry": true,
+	"lifetime": true, "refresh": true, "revocation": true, "issuance": true,
+	"generation": true, "creation": true, "usage": true, "use": true,
+	"access": true, "control": true, "provider": true, "providers": true,
+	"service": true, "services": true, "system": true, "systems": true,
+	"module": true, "modules": true, "feature": true, "features": true,
+	"support": true, "integration": true, "implementation": true,
+	"design": true, "architecture": true, "workflow": true, "process": true,
+	"procedure": true, "procedures": true, "compliance": true, "audit": true,
+	"logging": true, "monitoring": true, "analytics": true, "metrics": true,
+	"count": true, "limit": true, "limits": true, "quota": true,
+	"budget": true, "cost": true, "costs": true, "pricing": true,
+	"market": true, "trading": true, "exchange": true, "wallet": true,
+	"balance": true, "supply": true, "demand": true, "value": true,
+	"values": true, "price": true, "prices": true, "schedule": true,
+	"banner": true, "dialog": true, "notice": true, "preferences": true,
+	"preference": true, "category": true, "categories": true, "domain": true,
+	"path": true, "name": true, "names": true, "identifier": true,
+	"identifiers": true, "complexity": true, "recovery": true,
+	"enrollment": true, "registration": true, "manejo": true,
+	"administración": true, "administracion": true, "configuración": true,
+	"configuracion": true, "ajustes": true, "opciones": true,
+	"requisitos": true, "normas": true, "estándar": true, "estandar": true,
+	"economía": true, "economia": true, "mercado": true, "precio": true,
+	"valor": true, "uso": true, "acceso": true, "proveedor": true,
+	"servicio": true, "sistema": true, "módulo": true, "modulo": true,
+	"función": true, "funcion": true, "soporte": true, "integración": true,
+	"integracion": true, "diseño": true, "diseno": true, "arquitectura": true,
+	"proceso": true, "procedimiento": true, "cumplimiento": true,
+	"auditoría": true, "auditoria": true, "registro": true, "monitoreo": true,
+	"métricas": true, "metricas": true, "límite": true, "limite": true,
+	"cuota": true, "presupuesto": true, "costo": true, "cartera": true,
+	"saldo": true, "oferta": true, "demanda": true, "validación": true,
+	"validacion": true, "recuperación": true, "recuperacion": true,
+	"inscripción": true, "inscripcion": true, "complejidad": true,
+	"longitud": true, "formato": true, "tipo": true, "método": true,
+	"metodo": true, "esquema": true, "mecanismo": true, "protocolo": true,
+	"seguridad": true, "protección": true, "proteccion": true,
+	"cifrado": true, "expiración": true, "expiracion": true,
+	"vencimiento": true, "renovación": true, "renovacion": true,
+	"revocación": true, "revocacion": true, "emisión": true, "emision": true,
+	"generación": true, "generacion": true, "creación": true, "creacion": true,
+	"nombre": true, "identificador": true, "dominio": true, "ruta": true,
+	"categoría": true, "categoria": true, "preferencias": true,
+	"aviso": true, "diálogo": true, "dialogo": true, "uniqueness": true, "masking": true, "masked": true,
+	"redaction": true, "privacy": true, "visibility": true, "lookup": true,
+	"availability": true, "normalization": true, "sesión": true,
+	"sesion": true,
+}
+
+// redactSpaceSeparated applies one key<space>value pattern with an
+// overlapping scan: when the value is a prose word ("auth token ...") only
+// the key is consumed, so the prose word can itself be the key that redacts
+// a following real value ("auth token abc123" -> "auth token=[REDACTADO]").
+// A plain ReplaceAll would consume "auth token" and never see "token abc123".
+func redactSpaceSeparated(s string, re *regexp.Regexp) string {
+	var out strings.Builder
+	pos := 0
+	for pos < len(s) {
+		loc := re.FindStringSubmatchIndex(s[pos:])
+		if loc == nil {
+			break
+		}
+		matchStart, matchEnd := pos+loc[0], pos+loc[1]
+		keyStart, keyEnd := pos+loc[2], pos+loc[3]
+		value := s[pos+loc[4] : pos+loc[5]]
+		trimmed := strings.Trim(value, `"'.,;:!?()[]{}`)
+		if secretProseWords[strings.ToLower(trimmed)] {
+			out.WriteString(s[pos:keyEnd])
+			pos = keyEnd
+			continue
+		}
+		// "Cookie sid=abc": the value itself is a name=value pair; either way
+		// the whole tail is credential material.
+		out.WriteString(s[pos:matchStart])
+		out.WriteString(s[keyStart:keyEnd])
+		out.WriteString("=[REDACTADO]")
+		pos = matchEnd
+	}
+	out.WriteString(s[pos:])
+	return out.String()
+}
+
+func redactSpaceSeparatedSecrets(s string) string {
+	s = redactSpaceSeparated(s, spaceIDRe)
+	return redactSpaceSeparated(s, spaceSecretRe)
+}
+
+var sensitiveJSONKeyRe = regexp.MustCompile(`(?i)(?:` + secretKeyAlt + `|[_-]id|Id|user|account|tenant)`)
+
+// redactEscapedJSONSecrets handles JSON nested inside a JSON string, where
+// every quote is backslash-escaped: {\"password\":\"...\"}. It decodes one
+// escaping level while scanning, so an inner escaped quote in the value
+// ({\"password\":\"a\\\"b\"}) does not end the value early and leak the tail.
+func redactEscapedJSONSecrets(s string) string {
+	if !strings.Contains(s, `\"`) && !strings.Contains(s, `\'`) {
+		return s
+	}
+	var out strings.Builder
+	pos := 0
+	for pos < len(s) {
+		// Find the next escaped quote that could open a key.
+		start := -1
+		var quote byte
+		for i := pos; i+1 < len(s); i++ {
+			if s[i] == '\\' && (s[i+1] == '"' || s[i+1] == '\'') {
+				start, quote = i, s[i+1]
+				break
+			}
+		}
+		if start < 0 {
+			break
+		}
+		// Parse the key: decoded chars until the closing escaped quote.
+		keyEnd := -1
+		var key strings.Builder
+		for i := start + 2; i < len(s); {
+			if s[i] == '\\' && i+1 < len(s) {
+				if s[i+1] == quote {
+					keyEnd = i + 2
+					break
+				}
+				key.WriteByte(s[i+1])
+				i += 2
+				continue
+			}
+			if s[i] == '\n' || s[i] == '{' || s[i] == '}' {
+				break
+			}
+			key.WriteByte(s[i])
+			i++
+		}
+		if keyEnd < 0 || key.Len() == 0 || key.Len() > 128 || !sensitiveJSONKeyRe.MatchString(key.String()) {
+			out.WriteString(s[pos : start+2])
+			pos = start + 2
+			continue
+		}
+		// Expect ':' (possibly escaped) then a value.
+		i := keyEnd
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		if i+1 < len(s) && s[i] == '\\' && s[i+1] == ':' {
+			i += 2
+		} else if i < len(s) && s[i] == ':' {
+			i++
+		} else {
+			out.WriteString(s[pos:keyEnd])
+			pos = keyEnd
+			continue
+		}
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		end := -1
+		if i+1 < len(s) && s[i] == '\\' && (s[i+1] == '"' || s[i+1] == '\'') {
+			// Quoted value: decode one level; a decoded quote only closes
+			// the value when it is not itself inner-escaped.
+			valueQuote := s[i+1]
+			innerEscaped := false
+			for j := i + 2; j < len(s); {
+				var decoded byte
+				width := 1
+				if s[j] == '\\' && j+1 < len(s) {
+					decoded, width = s[j+1], 2
+				} else {
+					decoded = s[j]
+				}
+				if decoded == valueQuote && !innerEscaped && width == 2 {
+					end = j + 2
+					break
+				}
+				if decoded == '\n' {
+					break
+				}
+				innerEscaped = decoded == '\\' && !innerEscaped
+				j += width
+			}
+		} else {
+			// Bare value: {\"auth\":123}
+			j := i
+			for j < len(s) && !strings.ContainsRune(" \t\r\n,}]", rune(s[j])) {
+				j++
+			}
+			if j > i {
+				end = j
+			}
+		}
+		if end < 0 {
+			out.WriteString(s[pos:keyEnd])
+			pos = keyEnd
+			continue
+		}
+		out.WriteString(s[pos:start])
+		out.WriteString(`"[REDACTADO]"`)
+		pos = end
+	}
+	out.WriteString(s[pos:])
+	return out.String()
+}
+
+var (
+	// Double-encoded separators: %2522 -> %22, %253D -> %3D, so the
+	// percent rules below see the single-encoded form.
+	doubleEncodedSepRe = regexp.MustCompile(`(?i)%25(22|27|3a|3d|26|3f)`)
+	percentAlnumRe     = regexp.MustCompile(`%([0-9A-Fa-f]{2})`)
+)
+
+var percentRedactionRules = []struct {
+	re   *regexp.Regexp
+	with string
+}{
+	// %22password%22%3A%22...%22 (value may contain other %XX escapes).
+	{regexp.MustCompile(`(?i)%22[^%\s]*?(?:` + secretKeyAlt + `|[_-]id|user|account|tenant)[^%\s]*?%22\s*(?:%3a|:)\s*%22(?:[^%]|%[^2]|%2[^2])*%22`), "[REDACTADO]"},
+	{regexp.MustCompile(`(?i)%27[^%\s]*?(?:` + secretKeyAlt + `|[_-]id|user|account|tenant)[^%\s]*?%27\s*(?:%3a|:)\s*%27(?:[^%]|%[^2]|%2[^7])*%27`), "[REDACTADO]"},
+	// password%3D..., token%3A..., code%3D... (encoded separator).
+	{regexp.MustCompile(`(?i)\b(` + secretKeyAlt + `|code|sig)\b(?:%3d|%3a)["']?[^\s"',;]+`), `${1}=[REDACTADO]`},
+	{regexp.MustCompile(`(?i)\b[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*[-_](?:key|token|secret|password|passwd|passphrase|pwd|auth|credential|signature)(?:%3d|%3a)["']?[^\s"',;]+`), "[REDACTADO]"},
+}
+
+func redactPercentEncodedSecrets(s string) string {
+	if !strings.Contains(s, "%") {
+		return s
+	}
+	out := s
+	for range 2 {
+		out = doubleEncodedSepRe.ReplaceAllString(out, "%$1")
+	}
+	// Decode percent-escapes of plain key characters so pass%77ord= and
+	// %70assword= become recognizable keys. Separators (%3D, %26, %2F)
+	// stay encoded for the rules below / the query rule.
+	out = percentAlnumRe.ReplaceAllStringFunc(out, func(m string) string {
+		var v int
+		for _, c := range m[1:] {
+			v *= 16
+			switch {
+			case c >= '0' && c <= '9':
+				v += int(c - '0')
+			case c >= 'a' && c <= 'f':
+				v += int(c-'a') + 10
+			default:
+				v += int(c-'A') + 10
+			}
+		}
+		if v >= 'a' && v <= 'z' || v >= 'A' && v <= 'Z' || v >= '0' && v <= '9' ||
+			v == '_' || v == '-' || v == '.' || v == '~' {
+			return string(rune(v))
+		}
+		return m
+	})
+	for _, rule := range percentRedactionRules {
+		out = rule.re.ReplaceAllString(out, rule.with)
+	}
+	return out
+}
+
+var cardCandidateRe = regexp.MustCompile(`\b\d(?:[ -]?\d){12,18}\b`)
+
+// redactCardNumbers redacts bare card numbers that pass the Luhn check
+// (13-19 digits, optionally grouped with spaces/hyphens). Keyed forms
+// (card_number=...) are already caught even when not Luhn-valid.
+func redactCardNumbers(s string) string {
+	return cardCandidateRe.ReplaceAllStringFunc(s, func(m string) string {
+		digits := 0
+		sum := 0
+		alt := false
+		for i := len(m) - 1; i >= 0; i-- {
+			c := m[i]
+			if c < '0' || c > '9' {
+				continue
+			}
+			digits++
+			d := int(c - '0')
+			if alt {
+				d *= 2
+				if d > 9 {
+					d -= 9
+				}
+			}
+			sum += d
+			alt = !alt
+		}
+		if digits >= 13 && digits <= 19 && sum%10 == 0 {
+			return "[REDACTADO]"
+		}
+		return m
+	})
+}
+
+var authSchemeRe = regexp.MustCompile(`(?i)\b(bearer|basic|digest|negotiate|ntlm)[ \t]+["']?([A-Za-z0-9._~+/=-]+)`)
+
+// redactAuthSchemes redacts "Bearer <value>" while preserving prose
+// collocations ("bearer token authentication", "basic authentication").
+// The overlapping scan still redacts a real value after the collocation:
+// "bearer token abc123" -> the token key redacts abc123 in the space pass.
+func redactAuthSchemes(s string) string {
+	var out strings.Builder
+	pos := 0
+	for pos < len(s) {
+		loc := authSchemeRe.FindStringSubmatchIndex(s[pos:])
+		if loc == nil {
+			break
+		}
+		schemeEnd := pos + loc[3]
+		value := s[pos+loc[4] : pos+loc[5]]
+		if secretProseWords[strings.ToLower(strings.Trim(value, `"'.,;:!?()[]{}`))] {
+			out.WriteString(s[pos:schemeEnd])
+			pos = schemeEnd
+			continue
+		}
+		out.WriteString(s[pos : pos+loc[4]])
+		out.WriteString("[REDACTADO]")
+		pos = pos + loc[5]
+	}
+	out.WriteString(s[pos:])
+	return out.String()
+}
 
 // RedactJevSecrets removes known secret/token/credential formats and sensitive
 // paths/emails. Used for tightly constrained fields and as the first pass.
 func RedactJevSecrets(s string) string {
-	out := s
+	out := redactPercentEncodedSecrets(s)
+	out = redactEscapedJSONSecrets(out)
 	for _, rule := range redactionRules {
 		out = rule.re.ReplaceAllString(out, rule.with)
 	}
-	return out
+	out = redactAuthSchemes(out)
+	out = redactCardNumbers(out)
+	return redactSpaceSeparatedSecrets(out)
+}
+
+// --- command detection -------------------------------------------------------
+//
+// Free text that is (or embeds) a raw shell/Windows/PowerShell command is
+// replaced wholesale. Legitimate prose that merely mentions a tool must
+// survive: "¿Debo usar git o env para esto?", "copy the file", "head of the
+// team". The detector is tiered:
+//   - strong commands (rm, curl, del, robocopy, Invoke-Expression, ...)
+//     count anywhere unless the next word is a conjunction/preposition
+//     ("docker o podman", "curl para descargar");
+//   - ambiguous words (copy, type, format, net, git, env, go, ...) count
+//     only at a command position (start, after ; | & newline, backtick,
+//     "comando:") with a plausible argument, or anywhere with a flag, path,
+//     file or known subcommand argument ("git status", "net user alice /add");
+//   - chained unknown commands count when the chain shape is command-like
+//     ("evilcmd --force; othercmd --run", "evilcmd arg1 & othercmd arg2").
+
+var strongCommands = map[string]bool{
+	"rm": true, "curl": true, "wget": true, "bash": true, "sh": true,
+	"zsh": true, "fish": true, "pwsh": true, "powershell": true, "cmd": true,
+	"perl": true, "ruby": true, "php": true, "lua": true, "node": true,
+	"deno": true, "bun": true, "npx": true, "npm": true, "pnpm": true,
+	"yarn": true, "docker": true, "podman": true, "kubectl": true,
+	"helm": true, "chmod": true, "chown": true, "chroot": true, "cat": true,
+	"tac": true, "grep": true, "rg": true, "sed": true, "awk": true,
+	"find": true, "xargs": true, "ls": true, "cp": true, "mv": true,
+	"mkdir": true, "rmdir": true, "ln": true, "dd": true, "mkfs": true,
+	"nc": true, "ncat": true, "netcat": true, "socat": true, "ssh": true,
+	"scp": true, "sftp": true, "ftp": true, "telnet": true, "rsync": true,
+	"eval": true, "exec": true, "systemctl": true, "apt": true,
+	"apt-get": true, "dpkg": true, "brew": true, "pip": true, "pipx": true,
+	"uv": true, "cargo": true, "rustc": true, "cmake": true, "gcc": true,
+	"g++": true, "cc": true, "clang": true, "java": true, "javac": true,
+	"mvn": true, "gradle": true, "dotnet": true, "terraform": true,
+	"aws": true, "gcloud": true, "az": true, "openssl": true,
+	"base64": true, "xxd": true, "sqlite3": true, "mysql": true,
+	"psql": true, "mongosh": true, "redis-cli": true, "tar": true,
+	"zip": true, "unzip": true, "tee": true, "journalctl": true,
+	"printenv": true, "uname": true, "nix": true, "nix-shell": true,
+	"wmic": true, "schtasks": true, "reg": true,
+	"erase": true, "xcopy": true, "robocopy": true, "shutdown": true,
+	"invoke-expression": true, "iex": true, "invoke-webrequest": true,
+	"iwr": true, "invoke-restmethod": true, "irm": true,
+	"get-content": true, "set-content": true, "remove-item": true,
+	"copy-item": true, "move-item": true, "start-process": true,
+	"stop-process": true, "restart-computer": true, "stop-computer": true,
+	"new-object": true, "set-executionpolicy": true, "certutil": true,
+	"bitsadmin": true, "rundll32": true, "regsvr32": true, "mshta": true,
+	"wscript": true, "cscript": true, "diskpart": true, "bcdedit": true,
+	"fsutil": true, "icacls": true, "takeown": true, "attrib": true,
+	"cipher": true, "mklink": true, "subst": true, "netsh": true,
+	"taskkill": true, "msiexec": true, "forfiles": true, "pcalua": true,
+	"shred": true, "truncate": true, "ssh-keygen": true, "ssh-add": true,
+	"gpg": true, "crontab": true, "useradd": true, "usermod": true,
+	"userdel": true, "passwd": true, "chpasswd": true, "iptables": true,
+	"nft": true, "ufw": true, "nmap": true, "rclone": true,
+	"ansible": true, "vault": true, "consul": true, "nomad": true,
+	"minikube": true, "docker-compose": true, "podman-compose": true,
+	"head": true, "tail": true, "strings": true, "hexdump": true,
+	"sudo": true, "doas": true, "runas": true, "python": true,
+	"python3": true, "killall": true, "pkill": true, "nohup": true,
+	"setsid": true, "regedit": true, "chkdsk": true, "sfc": true,
+	"dism": true, "ipconfig": true, "systeminfo": true, "tasklist": true,
+	"netstat": true, "nslookup": true, "tracert": true, "traceroute": true,
+	"dig": true, "ansible-playbook": true, "vagrant": true, "packer": true,
+	"buildah": true, "skopeo": true, "trivy": true, "make": true,
+	// Windows admin / credential-access tools and Unix admin tools. These
+	// names are not prose words, so they count anywhere with an argument.
+	"vssadmin": true, "wbadmin": true, "ntdsutil": true, "psexec": true,
+	"psexec64": true, "paexec": true, "osascript": true, "findstr": true,
+	"setx": true, "sops": true, "reboot": true, "poweroff": true,
+	"halt": true, "dmesg": true, "lsblk": true, "getent": true,
+	"mimikatz": true, "procdump": true, "procdump64": true, "dsquery": true,
+	"nltest": true, "klist": true, "kinit": true, "vaultcmd": true,
+	"diskshadow": true, "esentutl": true, "cmdkey": true, "dsadd": true,
+	"dsmod": true, "dsrm": true, "ldifde": true, "csvde": true,
+	"ldapsearch": true, "ldapmodify": true, "wevtutil": true,
+	"auditpol": true, "secedit": true, "gpupdate": true, "gpresult": true,
+	"dcdiag": true, "repadmin": true, "netdom": true, "ktpass": true,
+	"setspn": true, "reagentc": true, "manage-bde": true, "qwinsta": true,
+	"tscon": true, "secretsdump": true, "lsassy": true, "nanodump": true,
+	"gsecdump": true, "pwdump": true, "fgdump": true, "winexe": true,
+	"smbexec": true, "wmiexec": true, "atexec": true, "dcomexec": true,
+	"rubeus": true, "certipy": true, "sharphound": true, "handlekatz": true,
+	"modprobe": true, "insmod": true, "rmmod": true, "sysctl": true,
+	"lsmod": true, "lsof": true, "lsusb": true, "lspci": true,
+	"lscpu": true, "dmidecode": true, "smartctl": true, "cryptsetup": true,
+	"losetup": true, "swapon": true, "swapoff": true, "fdisk": true,
+	"wipefs": true, "blkdiscard": true, "mdadm": true, "pvcreate": true,
+	"vgcreate": true, "lvcreate": true, "loginctl": true,
+	"hostnamectl": true, "timedatectl": true, "udevadm": true,
+	"ifconfig": true, "iwconfig": true,
+}
+
+// Bare dangerous/admin tools: unlike git/env/docker, these are not choice
+// labels, so the bare name alone is already a command ("poweroff",
+// "mimikatz", "lsblk"). RedactJevAction still preserves simple tool names.
+var bareDangerousCommands = map[string]bool{
+	"vssadmin": true, "wbadmin": true, "ntdsutil": true, "psexec": true,
+	"psexec64": true, "paexec": true, "osascript": true, "findstr": true,
+	"setx": true, "sops": true, "poweroff": true, "dmesg": true,
+	"lsblk": true, "getent": true, "mimikatz": true, "procdump": true,
+	"procdump64": true, "dsquery": true, "nltest": true, "klist": true,
+	"kinit": true, "vaultcmd": true, "diskshadow": true, "esentutl": true,
+	"cmdkey": true, "secretsdump": true, "lsassy": true, "nanodump": true,
+	"gsecdump": true, "pwdump": true, "fgdump": true, "winexe": true,
+	"smbexec": true, "wmiexec": true, "atexec": true, "dcomexec": true,
+	"rubeus": true, "certipy": true, "sharphound": true, "handlekatz": true,
+	"lsmod": true, "lsof": true, "lsusb": true, "lspci": true,
+	"lscpu": true, "dmidecode": true, "cryptsetup": true, "fdisk": true,
+	"wipefs": true, "ifconfig": true, "ldapsearch": true, "wevtutil": true,
+	"auditpol": true, "secedit": true, "dcdiag": true, "repadmin": true,
+	"netdom": true, "ktpass": true, "setspn": true, "reagentc": true,
+	"manage-bde": true, "qwinsta": true, "dsadd": true, "dsmod": true,
+	"dsrm": true, "ldifde": true, "csvde": true,
+}
+
+// Per-command prose arguments: "head count planning", "format options for
+// the report", "net revenue growth", "reboot policy". The same word after a
+// different command still counts as an argument.
+var commandProseArgs = map[string]map[string]bool{
+	"head":   {"count": true, "office": true, "teacher": true, "chef": true, "coach": true, "nurse": true, "start": true, "room": true, "quarters": true, "hunter": true, "hunters": true},
+	"format": {"options": true, "option": true, "string": true, "specifier": true, "menu": true, "painter": true, "settings": true, "check": true, "checks": true, "validation": true, "requirements": true, "guide": true, "guidelines": true, "rules": true, "rule": true, "type": true, "types": true, "name": true, "names": true},
+	"net":    {"revenue": true, "income": true, "profit": true, "profits": true, "margin": true, "worth": true, "zero": true, "effect": true, "effects": true, "result": true, "results": true, "change": true, "changes": true, "sales": true, "earnings": true, "assets": true, "debt": true, "cash": true, "position": true, "migration": true, "exports": true, "imports": true, "loss": true, "losses": true, "growth": true, "present": true, "neutrality": true, "emissions": true, "benefit": true, "benefits": true, "cost": true, "costs": true, "price": true, "value": true, "amount": true, "total": true, "rate": true, "rates": true, "interest": true, "capital": true, "equity": true, "return": true, "returns": true, "yield": true, "inflow": true, "outflow": true, "flow": true, "flows": true, "balance": true, "gain": true, "gains": true, "exposure": true, "risk": true, "demand": true, "supply": true, "production": true, "consumption": true, "spending": true, "savings": true, "investment": true, "investments": true},
+	"reboot": {"scheduled": true, "pending": true, "planned": true, "policy": true, "policies": true, "schedule": true, "window": true, "required": true, "procedure": true, "procedures": true, "process": true, "loop": true, "loops": true, "reason": true, "reasons": true, "time": true, "times": true, "count": true, "history": true, "log": true, "logs": true, "notification": true, "warning": true, "message": true, "screen": true, "button": true, "option": true, "options": true, "setting": true, "settings": true, "permission": true, "permissions": true, "access": true, "protection": true, "prevention": true, "detection": true, "recovery": true, "test": true, "tests": true, "testing": true, "plan": true, "plans": true, "checklist": true, "guide": true, "instructions": true, "instruction": true, "command": true, "commands": true, "script": true, "scripts": true, "service": true, "services": true},
+	"halt":   {"policy": true, "schedule": true, "window": true, "procedure": true, "process": true, "reason": true, "time": true, "count": true, "history": true, "log": true, "notification": true, "warning": true, "message": true, "screen": true, "button": true, "option": true, "options": true, "settings": true, "permission": true, "protection": true, "prevention": true, "detection": true, "recovery": true, "test": true, "plan": true, "checklist": true, "guide": true, "instructions": true, "command": true, "script": true, "service": true, "trading": true},
+}
+
+var ambiguousCommands = map[string]bool{
+	// "del" is the Windows delete command but also the Spanish contraction
+	// de+el ("debajo del umbral", "objetivo del paso"): it only counts at a
+	// command position or with a flag/path/file argument ("del /q x.txt").
+	"del": true,
+	"git": true, "env": true, "go": true, "copy": true, "type": true,
+	"format": true, "net": true, "move": true, "ren": true, "rename": true,
+	"rd": true, "md": true, "dir": true, "cls": true, "sc": true,
+	"ping": true, "host": true, "file": true, "watch": true,
+	"install": true, "open": true, "start": true, "stop": true,
+	"read": true, "write": true, "test": true, "check": true, "run": true,
+	"build": true, "deploy": true, "echo": true, "printf": true,
+	"export": true, "source": true, "pwd": true, "whoami": true,
+	"touch": true, "kill": true, "mount": true, "umount": true,
+	"service": true, "less": true, "more": true, "stat": true, "du": true,
+	"df": true, "ps": true, "top": true, "timeout": true, "at": true,
+	"ip": true, "ss": true, "arp": true, "route": true, "hostname": true,
+	"expand": true, "compact": true, "logoff": true, "quser": true,
+	"driverquery": true,
+}
+
+// Verbs that are common prose ("start over", "open source", "run tests"):
+// they only count as commands with a flag/path/file argument.
+var flagOnlyCommands = map[string]bool{
+	"start": true, "stop": true, "open": true, "read": true, "write": true,
+	"test": true, "check": true, "run": true, "build": true, "deploy": true,
+	"get": true, "set": true, "new": true, "remove": true, "clear": true,
+	"enable": true, "disable": true, "install": true, "od": true,
+	// Common nouns that are also commands with a flag/path argument:
+	// "age -d key.age", "history -c", "id -u", "parted /dev/sda" count;
+	// "age group", "history lesson", "id verification", "parted ways" do not.
+	"age": true, "history": true, "id": true, "parted": true,
+}
+
+var knownSubcommands = map[string]map[string]bool{
+	"git": {"status": true, "add": true, "commit": true, "push": true, "pull": true, "clone": true, "checkout": true, "reset": true, "clean": true, "rm": true, "config": true, "remote": true, "branch": true, "log": true, "diff": true, "show": true, "init": true, "fetch": true, "merge": true, "rebase": true, "stash": true, "tag": true, "apply": true, "cherry-pick": true, "revert": true, "restore": true, "switch": true, "worktree": true, "submodule": true, "ls-files": true, "cat-file": true, "hash-object": true, "update-index": true, "filter-branch": true, "rev-parse": true, "describe": true, "blame": true, "bisect": true, "grep": true, "mv": true, "archive": true, "bundle": true, "gc": true, "prune": true, "reflog": true, "shortlog": true},
+	"go":  {"run": true, "build": true, "test": true, "get": true, "install": true, "mod": true, "env": true, "version": true, "fmt": true, "vet": true, "generate": true, "tool": true, "clean": true, "doc": true, "list": true, "work": true, "fix": true, "bug": true},
+	"net": {"user": true, "localgroup": true, "group": true, "share": true, "use": true, "start": true, "stop": true, "view": true, "accounts": true, "session": true, "config": true, "computer": true, "continue": true, "pause": true, "statistics": true, "time": true, "file": true, "print": true, "send": true, "name": true, "help": true, "helpmsg": true},
+}
+
+// Words after "net user"/"net share" that make it a metrics phrase, not a
+// command: "net user growth", "net share of revenue".
+var netProseWords = map[string]bool{
+	"growth": true, "retention": true, "churn": true, "engagement": true,
+	"activity": true, "metrics": true, "count": true, "number": true,
+	"rate": true, "base": true, "acquisition": true, "adds": true,
+	"additions": true, "increased": true, "decreased": true, "grew": true,
+	"of": true, "de": true, "in": true, "en": true, "for": true, "para": true,
+	"is": true, "are": true, "was": true, "que": true, "es": true,
+}
+
+// Conjunctions/prepositions: a command name followed by one of these is a
+// prose mention ("git o env", "docker para esto", "head of the team").
+var proseConnectors = map[string]bool{
+	"o": true, "or": true, "y": true, "and": true, "e": true, "vs": true,
+	"versus": true, "para": true, "por": true, "en": true, "de": true,
+	"del": true, "con": true, "sin": true, "for": true, "with": true,
+	"without": true, "of": true, "to": true, "que": true, "es": true,
+	"se": true, "al": true, "como": true, "pero": true, "but": true,
+	"is": true, "are": true, "was": true, "be": true, "in": true,
+	"on": true, "at": true, "by": true, "from": true, "into": true,
+	"over": true, "under": true, "not": true, "no": true, "si": true,
+	"sí": true, "if": true, "when": true, "cuando": true, "donde": true,
+	"where": true, "how": true, "cómo": true, "qué": true, "cuál": true, "cual": true, "which": true, "what": true,
+	"más": true, "mas": true, "muy": true, "very": true, "ya": true,
+	"también": true, "tambien": true, "also": true, "then": true,
+	"luego": true, "después": true, "despues": true, "after": true,
+	"before": true, "antes": true, "sure": true, "seguro": true,
+	"checking": true, "safety": true, "quality": true, "growth": true,
+	"editing": true, "writing": true, "reading": true, "forward": true,
+	"backward": true, "onward": true, "chamber": true, "switch": true,
+	"source": true, "loss": true, "only": true,
+}
+
+// Articles: "copy the file" / "format the document" are prose, but a strong
+// command at a command position with an article argument is still a command
+// ("xcopy a b").
+var proseArticles = map[string]bool{
+	"the": true, "a": true, "an": true, "la": true, "el": true,
+	"los": true, "las": true, "un": true, "una": true, "unos": true,
+	"unas": true, "this": true, "that": true, "esto": true, "eso": true,
+	"esta": true, "este": true, "mi": true, "tu": true, "su": true,
+	"my": true, "your": true, "our": true, "their": true, "his": true,
+	"her": true, "its": true, "all": true, "todo": true, "toda": true,
+	"todos": true, "todas": true, "each": true, "cada": true,
+}
+
+var (
+	commandWordRe = regexp.MustCompile(`(?i)(?:^|[\s;|&` + "`" + `$(:=\[{<"'])([A-Za-z][A-Za-z0-9+._-]*)(?:\.exe|\.bat|\.cmd|\.ps1|\.sh)?\b`)
+	// PowerShell cmdlets are case-insensitive: get-childitem, invoke-command,
+	// new-localuser and clear-history count exactly like their capitalized
+	// forms. Known prose compounds are excluded in hasCmdlet below.
+	// Boundaries matter: a cmdlet is a standalone token, not a segment of a
+	// hyphenated id ("perm-new-after-clear" is an id, not New-After).
+	cmdletRe     = regexp.MustCompile(`(?i)(?:^|[\s;|&` + "`" + `$(:=\[{<"'])((?:Invoke|Get|Set|Remove|Copy|Move|Start|Stop|Restart|New|Test|Out|Select|Where|ForEach|Write|Read|Add|Clear|Enable|Disable|Install|Uninstall|Export|Import|ConvertTo|ConvertFrom|Enter|Exit|Push|Pop|Join|Split|Measure|Sort|Group|Format|Update|Register|Unregister|Use|Show|Hide|Save|Restore|Connect|Disconnect|Send|Receive|Resolve|Grant|Revoke|Protect|Unprotect|Lock|Unlock|Mount|Dismount|Suspend|Resume|Wait|Approve|Deny|Block|Unblock|Request|Publish|Sync|Backup|Checkpoint|Convert|Debug|Trace|Search|Find|Limit|Optimize|Repair|Reset|Resize|Initialize)-[A-Za-z]{3,})(?:$|[\s;|&)\]},'"=` + "`" + `]|:[\\/])`)
+	chainOpRe    = regexp.MustCompile(`&&|\|\||\$\(`)
+	redirectRe   = regexp.MustCompile(`(?:^|\s)(?:\d?>>?|<)\s*(\S+)`)
+	assignmentRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=[^\s]+\s+(\S+)\s+(\S+)`)
+)
+
+func firstToken(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	fields := strings.Fields(s)
+	if len(fields) == 0 {
+		return ""
+	}
+	return strings.Trim(fields[0], `"'.,;:!?()[]{}`)
+}
+
+func tokenAfter(s string, end int) (string, string) {
+	rest := strings.TrimSpace(s[end:])
+	if rest == "" {
+		return "", ""
+	}
+	fields := strings.Fields(rest)
+	tok := strings.Trim(fields[0], `"'.,;:!?()[]{}`)
+	next := ""
+	if len(fields) > 1 {
+		next = strings.Trim(fields[1], `"'.,;:!?()[]{}`)
+	}
+	return tok, next
+}
+
+func looksLikeFlagOrPath(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	if tok == "REDACTADO" {
+		return true // a secret/path already redacted in the first pass
+	}
+	if strings.HasPrefix(tok, "-") || strings.HasPrefix(tok, "/") && len(tok) <= 4 {
+		return true // -rf, --force, /q, /s, /FS:NTFS
+	}
+	if strings.ContainsAny(tok, `/\~$*=@`) {
+		return true
+	}
+	if len(tok) >= 2 && tok[1] == ':' {
+		return true // C: drive
+	}
+	// File name with an extension: secret.txt, app.log, script.ps1.
+	if i := strings.LastIndex(tok, "."); i > 0 && i < len(tok)-1 {
+		ext := tok[i+1:]
+		if len(ext) <= 8 {
+			return true
+		}
+	}
+	return false
+}
+
+func atCommandPosition(s string, start int) bool {
+	prefix := strings.TrimSpace(s[:start])
+	if prefix == "" {
+		return true
+	}
+	last := prefix[len(prefix)-1]
+	switch last {
+	case ';', '|', '&', '\n', '`', '(', ':', '=', '{', '[', '<', '"', '\'':
+		return true
+	}
+	// "comando: del ...", "ejecuta del ...", "run del ..." handled by the
+	// strong-command tier; a leading quote/backtick counts as position.
+	return false
+}
+
+// Hyphenated prose compounds that match the cmdlet shape but are not
+// PowerShell: "get-started guide", "read-only access", "use-case analysis".
+var proseCmdletCompounds = map[string]bool{
+	"get-started": true, "get-ready": true, "get-together": true,
+	"get-away": true, "set-up": true, "set-aside": true, "set-back": true,
+	"set-off": true, "set-piece": true, "set-point": true, "set-list": true,
+	"set-ready": true, "read-only": true, "read-write": true,
+	"write-only": true, "write-ahead": true, "write-protected": true,
+	"write-up": true, "clear-cut": true, "clear-eyed": true,
+	"clear-out": true, "new-hire": true, "new-born": true, "new-age": true,
+	"new-comer": true, "start-up": true, "start-over": true,
+	"start-date": true, "start-time": true, "copy-paste": true,
+	"copy-cat": true, "move-out": true, "test-driven": true,
+	"test-case": true, "test-suite": true, "test-plan": true,
+	"export-ready": true, "import-ready": true, "use-case": true,
+	"search-engine": true, "reset-button": true, "show-case": true,
+	"connect-the": true, "lock-out": true, "find-out": true,
+	"save-as": true, "send-off": true, "lock-in": true, "move-in": true,
+	"move-on": true, "get-out": true, "set-out": true, "read-out": true,
+	"write-out": true, "clear-out-of": true,
+}
+
+func hasCmdlet(s string) bool {
+	for _, m := range cmdletRe.FindAllStringSubmatch(s, -1) {
+		if !proseCmdletCompounds[strings.ToLower(m[1])] {
+			return true
+		}
+	}
+	return false
+}
+
+// isProseComparison reports a plain-words comparison phrase with no flags,
+// paths, files, chains or dangerous tools: "docker compose vs kubernetes",
+// "git vs env", "kubernetes versus docker compose". Secrets have already
+// been redacted, so a [REDACTADO] token disqualifies the exemption.
+func isProseComparison(s string) bool {
+	lower := strings.ToLower(s)
+	if !strings.Contains(lower, " vs ") && !strings.Contains(lower, " vs. ") &&
+		!strings.Contains(lower, " versus ") {
+		return false
+	}
+	for _, field := range strings.Fields(s) {
+		tok := strings.ToLower(strings.Trim(field, `"'.,;:!?()[]{}`+"`¿?¡!"))
+		if tok == "" {
+			continue
+		}
+		if bareDangerousCommands[tok] {
+			return false
+		}
+		switch tok {
+		case "rm", "del", "erase", "format", "shutdown", "reboot", "poweroff", "halt":
+			return false
+		}
+		if strings.HasPrefix(tok, "-") || strings.HasPrefix(tok, "/") ||
+			strings.ContainsAny(tok, `/\=. $`+"`"+`;|&<>()[]{}:`) {
+			return false
+		}
+	}
+	return true
+}
+
+var redactedCommandTailRe = regexp.MustCompile(`(?i)\[REDACTADO\]\s+(?:--?[A-Za-z]|/[A-Za-z]\b|delete\b|sekurlsa|lsadump|logonpasswords|privilege::|token::)`)
+
+func looksLikeCommand(s string) bool {
+	if isProseComparison(s) {
+		return false
+	}
+	// A bare dangerous/admin tool name alone is already a command.
+	if fields := strings.Fields(strings.Trim(s, " \t\r\n`\"'¿?¡!()[]{}.,;:")); len(fields) == 1 {
+		word := strings.ToLower(strings.Trim(fields[0], `"'.,;:!?()[]{}`+"`"))
+		word = strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(word, ".exe"), ".bat"), ".cmd")
+		if bareDangerousCommands[word] {
+			return true
+		}
+	}
+	// A redacted path followed by flags/subcommands was a command invoked
+	// by path: "[REDACTADO] delete shadows", "[REDACTADO] --force".
+	if redactedCommandTailRe.MatchString(s) {
+		return true
+	}
+	if chainOpRe.MatchString(s) {
+		// "¿Uso && o || en bash?" is prose about operators; a chain with an
+		// actual invocation on either side is a command.
+		if !proseOperatorMention(s) {
+			return true
+		}
+	}
+	if hasCmdlet(s) {
+		return true
+	}
+	if m := redirectRe.FindStringSubmatchIndex(s); m != nil {
+		before := strings.TrimSpace(s[:m[0]])
+		target := strings.Trim(s[m[2]:m[3]], `"'.,;:!?()[]{}`)
+		if before != "" && (looksLikeFlagOrPath(target) || commandSegmentLike(before) || strings.Contains(s, ">>") || strings.Contains(s, "2>")) {
+			return true
+		}
+	}
+	for _, loc := range commandWordRe.FindAllStringSubmatchIndex(s, -1) {
+		word := strings.ToLower(s[loc[2]:loc[3]])
+		if !strongCommands[word] && !ambiguousCommands[word] && !flagOnlyCommands[word] {
+			if base, _, ok := strings.Cut(word, "."); ok {
+				word = base // mkfs.ext4, python3.11, del.exe
+			}
+		}
+		strong := strongCommands[word]
+		ambiguous := ambiguousCommands[word]
+		flagOnly := flagOnlyCommands[word]
+		if !strong && !ambiguous && !flagOnly {
+			continue
+		}
+		if loc[1] < len(s) && s[loc[1]] == '=' {
+			continue // assignment / query parameter name, not an invocation
+		}
+		arg, next := tokenAfter(s, loc[1])
+		if arg == "" {
+			continue // bare tool name: git, env, shutdown as a choice label
+		}
+		lowerArg := strings.ToLower(arg)
+		position := atCommandPosition(s, loc[2])
+		// Known subcommands: git status, go run, net user alice /add.
+		if subs, ok := knownSubcommands[word]; ok && subs[lowerArg] {
+			if word == "net" && netProseWords[strings.ToLower(next)] {
+				continue
+			}
+			if word == "net" && next == "" && !position {
+				continue // "the net user count" style mention without position
+			}
+			return true
+		}
+		if word == "env" {
+			// env FOO=bar cmd, env -i, env python script.py.
+			if strings.Contains(arg, "=") || strings.HasPrefix(arg, "-") || strongCommands[lowerArg] || ambiguousCommands[lowerArg] && knownSubcommands[lowerArg] != nil {
+				return true
+			}
+			continue
+		}
+		if word == "git" || word == "go" {
+			if strings.HasPrefix(arg, "-") {
+				return true // git --version, go -h style invocation
+			}
+			continue // git o env / go live: prose mention
+		}
+		// "docker compose" as a topic/label, not an invocation:
+		// "docker compose vs kubernetes", "docker compose for local dev".
+		// "docker compose up/-f/exec ..." remains a command.
+		if (word == "docker" || word == "podman") && lowerArg == "compose" {
+			switch strings.ToLower(next) {
+			case "", "vs", "versus", "or", "o", "for", "para", "with", "con", "in", "en", "on":
+				continue
+			}
+		}
+		// Per-command prose arguments: "head count planning",
+		// "format options for the report", "net revenue growth".
+		proseArgs := commandProseArgs[word]
+		if word == "poweroff" || word == "shutdown" {
+			proseArgs = commandProseArgs["reboot"]
+		}
+		if proseArgs[lowerArg] {
+			continue
+		}
+		if proseConnectors[lowerArg] {
+			continue
+		}
+		if proseArticles[lowerArg] {
+			if strong && position {
+				return true // xcopy a b
+			}
+			continue // copy the file, format the document
+		}
+		if looksLikeFlagOrPath(arg) {
+			return true
+		}
+		if flagOnly {
+			continue
+		}
+		if strong {
+			return true
+		}
+		if ambiguous && position {
+			return true
+		}
+	}
+	return chainedUnknownCommand(s)
+}
+
+func proseOperatorMention(s string) bool {
+	// Mentions of && / || as operators: "¿Uso && o || en bash?",
+	// "operador && y ||". If a segment is a bare operator phrase with prose
+	// connectors and no invocation, keep it.
+	lower := strings.ToLower(s)
+	if strings.Contains(lower, "operador") || strings.Contains(lower, "operator") {
+		return true
+	}
+	for _, seg := range strings.FieldsFunc(s, func(r rune) bool { return r == '&' || r == '|' }) {
+		seg = strings.TrimSpace(seg)
+		if seg == "" {
+			continue
+		}
+		fields := strings.Fields(seg)
+		if len(fields) >= 2 && !proseConnectors[strings.ToLower(strings.Trim(fields[1], `"'.,;:!?`))] && !proseArticles[strings.ToLower(strings.Trim(fields[1], `"'.,;:!?`))] {
+			return false
+		}
+	}
+	return true
+}
+
+// commandSegmentLike reports whether a chain segment looks like an invocation:
+// token + argument, with no prose connectors/articles, and some command-ish
+// signal (flag, path, file, digit/underscore/hyphen token, or 3+ tokens).
+func commandSegmentLike(seg string) bool {
+	seg = strings.Trim(seg, " \t\r\n`\"'¿?¡!()[]{}")
+	fields := strings.Fields(seg)
+	if len(fields) < 2 {
+		return false
+	}
+	for _, f := range fields {
+		lf := strings.ToLower(strings.Trim(f, `"'.,;:!?()[]{}`))
+		if proseConnectors[lf] || proseArticles[lf] {
+			return false
+		}
+	}
+	if len(fields) >= 3 {
+		return true
+	}
+	plain := true
+	for _, f := range fields {
+		for _, r := range strings.Trim(f, `"'.,;:!?()[]{}`) {
+			if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' || r == '-') {
+				plain = false
+			}
+		}
+	}
+	if plain {
+		return true
+	}
+	for _, f := range fields {
+		if looksLikeFlagOrPath(strings.Trim(f, `"'.,;:!?()[]{}`)) {
+			return true
+		}
+		if strings.ContainsAny(f, "0123456789_-") {
+			return true
+		}
+	}
+	return false
+}
+
+func chainedUnknownCommand(s string) bool {
+	// Backtick-quoted invocation: `evilcmd --force`.
+	if i := strings.Index(s, "`"); i >= 0 {
+		if j := strings.Index(s[i+1:], "`"); j > 0 {
+			if commandSegmentLike(s[i+1 : i+1+j]) {
+				return true
+			}
+		}
+	}
+	// Assignment-prefixed invocation: FOO=bar evilcmd arg.
+	if m := assignmentRe.FindStringSubmatch(strings.TrimSpace(s)); m != nil {
+		if !proseConnectors[strings.ToLower(m[2])] && !proseArticles[strings.ToLower(m[2])] {
+			return true
+		}
+	}
+	for _, sep := range []string{";", "|", " & ", "\n"} {
+		if !strings.Contains(s, sep) {
+			continue
+		}
+		parts := strings.Split(s, sep)
+		like := 0
+		for _, part := range parts {
+			if commandSegmentLike(part) {
+				like++
+			}
+		}
+		if sep == "|" && like >= 1 && len(parts) >= 2 {
+			// A pipe feeding from/into an invocation; single-token option
+			// separators ("git | env") never reach here.
+			return true
+		}
+		if like >= 2 {
+			return true
+		}
+	}
+	return false
 }
 
 // RedactJevText removes secrets, sensitive paths/emails and free text that
@@ -86,7 +1094,7 @@ func RedactJevText(s string) string {
 	if out == "" {
 		return ""
 	}
-	if commandLikeText.MatchString(out) {
+	if looksLikeCommand(out) {
 		return "[REDACTADO]"
 	}
 	return out
@@ -96,7 +1104,7 @@ func RedactJevText(s string) string {
 // tool names such as bash/edit/shell.
 func RedactJevAction(s string) string {
 	out := strings.TrimSpace(RedactJevSecrets(s))
-	if strings.ContainsAny(out, " \t\r\n|;&`$()") && commandLikeText.MatchString(out) {
+	if strings.ContainsAny(out, " \t\r\n|;&`$()") && looksLikeCommand(out) {
 		return "[REDACTADO]"
 	}
 	return out

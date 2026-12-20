@@ -1317,13 +1317,36 @@ func (r *Runner) autoApprovePermission(ctx context.Context, projectRoot, runID s
 			_ = r.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
 		} else {
 			// Ambiguous failure (timeout, network, 5xx): the reply may already
-			// have been applied. Keep the auto-approval trace and the claim so
-			// no duplicate can race and the lease expires naturally.
+			// have been applied. Mark the trace uncertain so it survives the
+			// claim lease, a later human resolve and Vaciar aprendizaje
+			// until a human decision resolves it.
+			record.SkippedReason = "respuesta incierta: puede haberse aplicado"
+			record.Fallback = true
+			record.FallbackReason = err.Error()
+			if markErr := r.store.MarkPermissionAutoApprovalUncertain(context.Background(), record, runID, rs.ID); markErr != nil {
+				r.logger.Warn("run.jev_permission_uncertain_mark", "run", runID, "step", rs.ID, "request", item.ID, "err", markErr)
+			}
+			for i := range rs.JevPermissions {
+				if rs.JevPermissions[i].ID == record.ID {
+					rs.JevPermissions[i].ReplyState = planner.PermissionReplyStateUncertain
+					rs.JevPermissions[i].SkippedReason = record.SkippedReason
+					rs.JevPermissions[i].Fallback = true
+					rs.JevPermissions[i].FallbackReason = record.FallbackReason
+				}
+			}
 			r.logger.Warn("run.jev_permission_reply_ambiguous", "run", runID, "step", rs.ID, "request", item.ID, "err", err)
 		}
 		return false
 	}
 	_, _ = r.store.MarkPermissionReplyCompletedOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+	if markErr := r.store.MarkPermissionAutoApprovalCompleted(context.Background(), record, runID, rs.ID); markErr != nil {
+		r.logger.Warn("run.jev_permission_completed_mark", "run", runID, "step", rs.ID, "request", item.ID, "err", markErr)
+	}
+	for i := range rs.JevPermissions {
+		if rs.JevPermissions[i].ID == record.ID {
+			rs.JevPermissions[i].ReplyState = planner.PermissionReplyStateCompleted
+		}
+	}
 	r.logger.Info("jev.permission_auto_approved", "run", runID, "step", rs.ID, "action", item.Action, "probability", decision.Probability)
 	return true
 }
@@ -1347,6 +1370,7 @@ func (r *Runner) rollbackAutoApprovedPermission(runID string, rs *planner.RunSte
 				continue
 			}
 			p.AutoApproved = false
+			p.ReplyState = planner.PermissionReplyStateNotApplied
 			if record.SkippedReason != "" {
 				p.SkippedReason = record.SkippedReason
 			}

@@ -32,6 +32,20 @@ const (
 	JevOutcomeSourcePostHoc   = "post_hoc"
 )
 
+// Permission reply states recorded on a JevPermissionDecision. Empty means
+// the reply has not been attempted yet (or a legacy record predates the
+// field). Uncertain means the reply may already have been applied (ambiguous
+// timeout/network failure, or a crash reconciled on Open): the auto-approval
+// trace must survive the claim lease, a human resolve and Vaciar aprendizaje
+// until a human decision resolves it. Completed means the reply is known to
+// have been applied. NotApplied means a definitive failure proved the reply
+// was not applied, so AutoApproved was rolled back.
+const (
+	PermissionReplyStateUncertain  = "uncertain"
+	PermissionReplyStateCompleted  = "completed"
+	PermissionReplyStateNotApplied = "not_applied"
+)
+
 // MaxProjectDescription is the compact brief budget for a project. The runner
 // sends this text with every step, so it must stay short enough to be useful
 // without repeating a full repository survey on every step.
@@ -296,6 +310,7 @@ type JevPermissionDecision struct {
 	Allowlisted      bool               `json:"allowlisted"`
 	Destructive      bool               `json:"destructive"`
 	AutoApproved     bool               `json:"auto_approved"`
+	ReplyState       string             `json:"reply_state,omitempty"`
 	SkippedReason    string             `json:"skipped_reason,omitempty"`
 	Fallback         bool               `json:"fallback"`
 	FallbackReason   string             `json:"fallback_reason,omitempty"`
