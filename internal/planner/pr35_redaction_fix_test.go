@@ -1168,3 +1168,106 @@ func TestRedactionRound6PreservesLegit(t *testing.T) {
 		}
 	}
 }
+
+// Round 7: cumpleaños/birthday/aniversário with a parenthesis, bracket,
+// hyphen or quote between key and date (or wrapping the key), YMD dates
+// with / and . separators, and bare IBANs grouped with / or _.
+func TestRedactionRound7LeaksAndSiblings(t *testing.T) {
+	cases := []struct {
+		name      string
+		in        string
+		forbidden []string
+	}{
+		{"cumpleanos parentesis", `cumpleaños (15/01/1990)`, []string{"15/01/1990"}},
+		{"cumpleanos parentesis sin espacio", `cumpleaños(15/01/1990)`, []string{"15/01/1990"}},
+		{"cumpleanos parentesis mes", `cumpleaños (15 de enero de 1990)`, []string{"enero", "1990"}},
+		{"birthday corchete", `birthday [1990-01-15]`, []string{"1990-01-15"}},
+		{"birthday corchete sin espacio", `birthday[1990-01-15]`, []string{"1990-01-15"}},
+		{"birthday corchete mes", `birthday [January 15, 1990]`, []string{"January", "1990"}},
+		{"aniversario guion", `aniversário - 15/01/1990`, []string{"15/01/1990"}},
+		{"aniversario guion sin espacios", `aniversário-15/01/1990`, []string{"15/01/1990"}},
+		{"birthday guion largo", "birthday – 1990-01-15", []string{"1990-01-15"}},
+		{"birthday comilla doble", `birthday "1990-01-15"`, []string{"1990-01-15"}},
+		{"cumpleanos comilla simple", `cumpleaños '15/01/1990'`, []string{"15/01/1990"}},
+		{"aniversario comilla mes", `aniversário "15 de janeiro de 1990"`, []string{"janeiro", "1990"}},
+		{"birthday comilla sin espacio", `birthday"1990-01-15"`, []string{"1990-01-15"}},
+		{"birthday clave entrecomillada", `"birthday" 1990-01-15`, []string{"1990-01-15"}},
+		{"cumpleanos clave parentesis", `(cumpleaños) 15/01/1990`, []string{"15/01/1990"}},
+		{"birthday clave corchete", `[birthday]: 1990-01-15`, []string{"1990-01-15"}},
+		{"birthday dos puntos parentesis", `birthday: (1990-01-15)`, []string{"1990-01-15"}},
+		{"cumpleanos es el parentesis", `mi cumpleaños es el (15/01/1990)`, []string{"15/01/1990"}},
+		{"birthday is corchete", `my birthday is [January 15, 1990]`, []string{"January", "1990"}},
+		{"birthday ymd slash", `birthday: 1990/01/15`, []string{"1990/01/15"}},
+		{"cumpleanos ymd slash", `cumpleaños 1990/01/15`, []string{"1990/01/15"}},
+		{"aniversario ymd punto", `aniversário: 1990.01.15`, []string{"1990.01.15"}},
+		{"birthday ymd punto parentesis", `birthday (1990.01.15)`, []string{"1990.01.15"}},
+		{"cumpleanos ymd slash guion", `cumpleaños - 1990/01/15`, []string{"1990/01/15"}},
+		{"birthday ymd slash comilla", `birthday "1990/01/15"`, []string{"1990/01/15"}},
+		{"birthday comilla curva", "birthday “1990-01-15”", []string{"1990-01-15"}},
+		{"birthday guion bajo", `birthday_1990-01-15`, []string{"1990-01-15"}},
+		{"birthday ymd slash un digito", `birthday: 1990/1/5`, []string{"1990/1/5"}},
+		{"birthday parentesis comilla", `birthday ("1990-01-15")`, []string{"1990-01-15"}},
+		{"birthday corchete clave comilla", `["birthday"]: 1990-01-15`, []string{"1990-01-15"}},
+		{"birthday dos puntos guion", `birthday: - 1990-01-15`, []string{"1990-01-15"}},
+		{"iban slash", `DE89/3704/0044/0532/0130/00`, []string{"DE89", "3704", "0130"}},
+		{"iban underscore", `DE89_3704_0044_0532_0130_00`, []string{"DE89", "3704", "0130"}},
+		{"iban slash minusculas", `de89/3704/0044/0532/0130/00`, []string{"de89", "3704", "0130"}},
+		{"iban underscore minusculas", `de89_3704_0044_0532_0130_00`, []string{"de89", "3704", "0130"}},
+		{"iban br slash", `BR97/0036/0305/0000/1000/9795/4931/4`, []string{"BR97", "0036", "9795", "4931"}},
+		{"iban br underscore", `BR97_0036_0305_0000_1000_9795_4931_4`, []string{"BR97", "0036", "9795", "4931"}},
+		{"iban gb slash", `GB29/NWBK/6016/1331/9268/19`, []string{"GB29", "NWBK", "9268"}},
+		{"iban gb underscore", `GB29_NWBK_6016_1331_9268_19`, []string{"GB29", "NWBK", "9268"}},
+		{"iban mixto slash underscore", `DE89/3704_0044-0532.0130 00`, []string{"DE89", "3704", "0130"}},
+		{"iban slash checksum malo", `ES92/2100/0418/4502/0005/1332`, []string{"ES92", "2100", "1332"}},
+		{"iban underscore checksum malo", `ES92_2100_0418_4502_0005_1332`, []string{"ES92", "2100", "1332"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := RedactJevText(tc.in)
+			for _, forbidden := range tc.forbidden {
+				if strings.Contains(got, forbidden) {
+					t.Fatalf("quedó %q en %q (entrada %q)", forbidden, got, tc.in)
+				}
+			}
+		})
+	}
+	// A trailing prose word after a complete IBAN is not swallowed,
+	// whatever separator joins it to the last group.
+	for in, word := range map[string]string{
+		`BE68/5390/0754/7034/bank`: "bank",
+		`BE68_5390_0754_7034_bank`: "bank",
+	} {
+		if got := RedactJevText(in); !strings.Contains(got, word) {
+			t.Errorf("palabra tras IBAN tragada: %q -> %q", in, got)
+		}
+	}
+}
+
+// Round 7 legitimate phrases stay: a birthday party or a company
+// anniversary without a full date (four-digit year) is prose, wrapped
+// or not, and an unknown-country grouped id is not a bare IBAN.
+func TestRedactionRound7PreservesLegit(t *testing.T) {
+	for _, in := range []string{
+		"birthday party tomorrow",
+		"birthday party (tomorrow)",
+		"birthday (party) tomorrow",
+		`birthday "party" tomorrow`,
+		"birthday - party tomorrow",
+		"birthday: January 15",
+		"birthday (January 15)",
+		"cumpleaños mañana",
+		"cumpleaños - mañana",
+		"cumpleaños: 15 de enero",
+		"cumpleaños (15 de enero)",
+		"aniversário da empresa",
+		"aniversário da empresa [sem data]",
+		"aniversário: 15/01",
+		"aniversário (15/01)",
+		"version AB12/3456/7890/1234 build",
+		"version AB12_3456_7890_1234 build",
+	} {
+		if got := RedactJevText(in); got != in {
+			t.Errorf("texto legítimo redactado: %q -> %q", in, got)
+		}
+	}
+}

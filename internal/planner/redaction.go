@@ -25,8 +25,9 @@ const dateValueAlt = `(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|(?:` 
 // words also name a party or a company anniversary, so only a complete
 // date with its year is birth-date material ("birthday: January 15,
 // 1990" redacts, "birthday party tomorrow" and "cumpleaños: 15 de
-// enero" stay).
-const fullDateValueAlt = `(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|(?:` + monthAlt + `)\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}|\d{1,2}(?:st|nd|rd|th)?\s+(?:de\s+)?(?:` + monthAlt + `)\.?(?:\s+de)?\s+\d{4})`
+// enero" stay). The YMD form takes -, / or . separators
+// (1990-01-15, 1990/01/15, 1990.01.15).
+const fullDateValueAlt = `(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|(?:` + monthAlt + `)\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}|\d{1,2}(?:st|nd|rd|th)?\s+(?:de\s+)?(?:` + monthAlt + `)\.?(?:\s+de)?\s+\d{4})`
 
 // winEnvVarAlt matches a Windows environment variable name inside %...%:
 // a known variable in any case, or any uppercase name.
@@ -87,11 +88,16 @@ var redactionRules = []struct {
 	// (four-digit year mandatory, see fullDateValueAlt): cumpleaños:
 	// 15/01/1990, mi cumpleaños es el 15 de enero de 1990, aniversário
 	// em 15 de janeiro de 1990, my birthday is January 15, 1990, and the
-	// quoted/entity/escaped-JSON key forms. The connector chain
-	// (es el, é no dia, is on) is optional; a party or company
-	// anniversary without a full date is prose and stays. These keys
-	// stay out of secretKeyAlt so "birthday party" is never a value.
-	{regexp.MustCompile(`(?i)\b(cumpleaños|cumpleanos|aniversário|aniversario|birthday)\b(?:\\?["']|&(?:amp;)?(?:quot;|apos;))?\s*(?:[:=]\s*(?:\\?["']|&(?:amp;)?(?:quot;|apos;))?|(?:\s+(?:es|é|is|on|el|em|en|no|dia))+\s+|\s+)` + fullDateValueAlt), `${1}=[REDACTADO]`},
+	// quoted/entity/escaped-JSON key forms. Between key and date a
+	// parenthesis, bracket, hyphen or quote may wrap or separate them
+	// (cumpleaños (15/01/1990), birthday [1990-01-15], aniversário -
+	// 15/01/1990, birthday "1990-01-15", [birthday]: 1990-01-15), with
+	// or without spaces. The connector chain (es el, é no dia, is on)
+	// is optional; a party or company anniversary without a full date
+	// is prose and stays ("birthday (party) tomorrow", "aniversário da
+	// empresa", "cumpleaños (15 de enero)"). These keys stay out of
+	// secretKeyAlt so "birthday party" is never a value.
+	{regexp.MustCompile(`(?i)\b(cumpleaños|cumpleanos|aniversário|aniversario|birthday)(?:\b|_)(?:\\?["'”’»)\]}]|&(?:amp;)?(?:quot;|apos;)){0,2}\s*(?:[:=]\s*(?:[-–—]\s*)?|(?:\s+(?:es|é|is|on|el|em|en|no|dia))+\s+|\s*(?:[-–—]\s*)?)(?:(?:\\?["'“‘«(\[{]|&(?:amp;)?(?:quot;|apos;))\s*){0,2}` + fullDateValueAlt), `${1}=[REDACTADO]`},
 	// Generic key/value secrets.
 	{regexp.MustCompile(`(?i)\b(` + secretKeyAlt + `)\b\s*[:=]\s*["']?[^\s"',;]+`), `${1}=[REDACTADO]`},
 	{regexp.MustCompile(`(?i)\b[A-Za-z0-9_]*(?:` + secretKeyAlt + `)["']?\s*[:=]\s*["']?[^\s"',;]+`), "[REDACTADO]"},
@@ -811,8 +817,10 @@ func redactXMLSecrets(s string) string {
 // --- IBAN --------------------------------------------------------------------
 //
 // Bare IBANs, electronic (DE89370400440532013000) and grouped with
-// spaces, tabs, non-breaking spaces, double spaces, hyphens or dots
-// (DE89 3704 0044 0532 0130 00, DE89.3704.0044.0532.0130.00). The gate
+// spaces, tabs, non-breaking spaces, double spaces, hyphens, dots,
+// slashes or underscores (DE89 3704 0044 0532 0130 00,
+// DE89.3704.0044.0532.0130.00, DE89/3704/0044/0532/0130/00,
+// DE89_3704_0044_0532_0130_00). The gate
 // is structure, not the checksum: a known country code at exactly that
 // country's IBAN length is account PII even when a digit was mistyped
 // and mod-97 fails (ES92 2100 0418 4502 0005 1332, the reported BR97
@@ -827,8 +835,8 @@ func redactXMLSecrets(s string) string {
 
 // ibanSepAlt separates IBAN groups: a run of whitespace (spaces, tabs,
 // non-breaking spaces, a line wrap; double space included), or one
-// hyphen/dot.
-const ibanSepAlt = `(?:[ \t\r\n\x{00A0}\x{202F}]+|[-.])`
+// hyphen/dot/slash/underscore.
+const ibanSepAlt = `(?:[ \t\r\n\x{00A0}\x{202F}]+|[-./_])`
 
 const ibanCandidateAlt = `[A-Za-z]{2}\d{2}(?:` + ibanSepAlt + `?[A-Za-z0-9]{4}){2,7}(?:` + ibanSepAlt + `?[A-Za-z0-9]{1,3})?`
 
@@ -903,7 +911,7 @@ func ibanRedactLen(match string, keyed bool) int {
 		if plausibleIBAN(compactIBAN(match[:cut])) {
 			return cut
 		}
-		if i := strings.LastIndexAny(match[:cut], " \t\r\n\u00a0\u202f-."); i > 0 {
+		if i := strings.LastIndexAny(match[:cut], " \t\r\n\u00a0\u202f-./_"); i > 0 {
 			cut = i
 		} else {
 			cut--
