@@ -807,7 +807,7 @@ func TestLegacyMalformedXMLPhoneIBANFallOnOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload := `{"question":"<password>xmlsecret1</password> <token>xmlsecret2</token> $HOME/.config/app/credentials %USERPROFILE%\Documents\secret.txt birth_date=1990-01-15 dob=1990-01-15 +55 51 99999-8888 DE89370400440532013000 DE89 3704 0044 0532 0130 00 service-account.json systeminfo",`
+	payload := `{"question":"<password>xmlsecret1</password> <token>xmlsecret2</token> $HOME/.config/app/credentials %USERPROFILE%\Documents\secret.txt birth_date=1990-01-15 dob=1990-01-15 +55 51 99999-8888 DE89370400440532013000 DE89 3704 0044 0532 0130 00 service-account.json systeminfo BR970036030500001000979549314 BR97 0036 0305 0000 1000 9795 4931 4 DE89.3704.0044.0532.0130.00 (51)999998888 51 9 9999-8888 +54 9 11 1234-5678 &quot;password&quot;:&quot;entitysecret1&quot; fecha_nacimiento: 15/01/1990 born on 1990-01-15 %HOMEDRIVE%%HOMEPATH%\secret.txt",`
 	nowRaw := stamp(time.Now().UTC())
 	stmts := []struct {
 		query string
@@ -850,7 +850,9 @@ func TestLegacyMalformedXMLPhoneIBANFallOnOpen(t *testing.T) {
 	forbidden := []string{
 		"xmlsecret1", "xmlsecret2", "$HOME", "USERPROFILE", "secret.txt",
 		"1990-01-15", "99999-8888", "DE89370400440532013000", "3704",
-		"service-account", "systeminfo",
+		"service-account", "systeminfo", "BR970036030500001000979549314",
+		"9795", "4931", "999998888", "1234-5678", "entitysecret1",
+		"15/01/1990", "HOMEDRIVE", "HOMEPATH",
 	}
 	for _, q := range queries {
 		raw := dumpTableText(t, store, q)
@@ -859,5 +861,180 @@ func TestLegacyMalformedXMLPhoneIBANFallOnOpen(t *testing.T) {
 				t.Fatalf("legacy malformado conservó %q con %s: %s", f, q, raw)
 			}
 		}
+	}
+}
+
+// Round 5: BR/dotted IBANs, BR mobile without hyphen and split-9
+// international mobiles, entity-encoded JSON secrets, Spanish/Portuguese
+// birth-date keys and chained Windows env vars must not survive.
+func TestRedactionRound5LeaksAndSiblings(t *testing.T) {
+	cases := []struct {
+		name      string
+		in        string
+		forbidden []string
+	}{
+		{"iban br entero", `BR970036030500001000979549314`, []string{"BR970036030500001000979549314", "979549314"}},
+		{"iban br espacios", `BR97 0036 0305 0000 1000 9795 4931 4`, []string{"BR97", "0036", "9795", "4931"}},
+		{"iban br guiones", `BR97-0036-0305-0000-1000-9795-4931-4`, []string{"BR97", "0036", "9795", "4931"}},
+		{"iban br puntos", `BR97.0036.0305.0000.1000.9795.4931.4`, []string{"BR97", "0036", "9795", "4931"}},
+		{"iban br minusculas", `br97 0036 0305 0000 1000 9795 4931 4`, []string{"br97", "9795", "4931"}},
+		{"iban de puntos", `DE89.3704.0044.0532.0130.00`, []string{"DE89", "3704", "0130"}},
+		{"iban gb puntos", `GB29.NWBK.6016.1331.9268.19`, []string{"GB29", "NWBK", "9268"}},
+		{"iban mixto", `DE89 3704.0044-0532 0130.00`, []string{"DE89", "3704", "0130"}},
+		{"telefono br parentesis sin guion", `(51)999998888`, []string{"999998888", "51"}},
+		{"telefono br parentesis espacio sin guion", `(51) 999998888`, []string{"999998888", "51"}},
+		{"telefono br ddd sin guion", `51 999998888`, []string{"999998888"}},
+		{"telefono br 9 separado", `51 9 9999-8888`, []string{"9999-8888"}},
+		{"telefono br intl 9 separado", `+55 51 9 9999-8888`, []string{"+55", "9999-8888"}},
+		{"telefono ar intl 9", `+54 9 11 1234-5678`, []string{"+54", "1234-5678"}},
+		{"telefono br parentesis 9 separado", `(51) 9 9999-8888`, []string{"9999-8888"}},
+		{"telefono br guion sin guion movil", `51-999998888`, []string{"999998888"}},
+		{"telefono br intl sin guion", `+55 51 999998888`, []string{"+55", "999998888"}},
+		{"telefono br 00 sin guion", `0055 51 999998888`, []string{"0055", "999998888"}},
+		{"telefono br intl parentesis 9", `+55 (51) 9 9999-8888`, []string{"+55", "9999-8888"}},
+		{"telefono br intl 9 espacios", `+55 51 9 9999 8888`, []string{"+55", "9999"}},
+		{"telefono ar 00 9", `0054 9 11 1234-5678`, []string{"0054", "1234-5678"}},
+		{"telefono mx intl 1", `+52 1 55 1234 5678`, []string{"+52", "1234"}},
+		{"telefono br otro ddd sin guion", `(11)987654321`, []string{"987654321"}},
+		{"telefono br movil 9 separado desnudo", `9 9999-8888`, []string{"9999-8888"}},
+		{"telefono br intl ddd movil juntos", `+55 51999998888`, []string{"+55", "51999998888"}},
+		{"telefono ar intl abonado junto", `+54 9 1112345678`, []string{"+54", "1112345678"}},
+		{"json entidad quot", `&quot;password&quot;:&quot;entitysecret1&quot;`, []string{"entitysecret1"}},
+		{"json entidad numerica", `&#34;password&#34;:&#34;entitysecret2&#34;`, []string{"entitysecret2"}},
+		{"json entidad hex", `&#x22;api_key&#x22;:&#x22;entitysecret3&#x22;`, []string{"entitysecret3"}},
+		{"json entidad apos", `&apos;password&apos;:&apos;entitysecret4&apos;`, []string{"entitysecret4"}},
+		{"json entidad apos numerica", `&#39;token&#39;:&#39;entitysecret5&#39;`, []string{"entitysecret5"}},
+		{"json entidad apos hex", `&#x27;secret&#x27;:&#x27;entitysecret6&#x27;`, []string{"entitysecret6"}},
+		{"json entidad frase", `&quot;db_password&quot; : &quot;entity secret phrase&quot;`, []string{"entity secret", "phrase"}},
+		{"json entidad valor desnudo", `&quot;password&quot;:123456`, []string{"123456"}},
+		{"json entidad dob", `&quot;dob&quot;:&quot;1990-01-15&quot;`, []string{"1990-01-15"}},
+		{"json entidad user id", `&quot;user_id&quot;:&quot;entitysecret7&quot;`, []string{"entitysecret7"}},
+		{"json entidad mixta", `&quot;password&#34;:&apos;entitysecret8&#39;`, []string{"entitysecret8"}},
+		{"json entidad colon", `&quot;password&quot;&#58;&quot;entitysecret9&quot;`, []string{"entitysecret9"}},
+		{"json entidad anidada", `{"x":"&quot;password&quot;:&quot;entitysecret10&quot;"}`, []string{"entitysecret10"}},
+		{"json entidad sin cerrar", `&quot;password&quot;:&quot;entitysecret11`, []string{"entitysecret11"}},
+		{"json entidad doble", `&amp;quot;password&amp;quot;:&amp;quot;entitysecret12&amp;quot;`, []string{"entitysecret12"}},
+		{"clave valor entidad", `password:&quot;entity secret phrase&quot;`, []string{"entity secret", "phrase"}},
+		{"fecha nacimiento sin de", `fecha_nacimiento: 15/01/1990`, []string{"15/01/1990"}},
+		{"data nascimento sin de", `data_nascimento: 15/01/1990`, []string{"15/01/1990"}},
+		{"nacimiento igual", `nacimiento=15/01/1990`, []string{"15/01/1990"}},
+		{"nascimento igual", `nascimento=15/01/1990`, []string{"15/01/1990"}},
+		{"born igual", `born=1990-01-15`, []string{"1990-01-15"}},
+		{"born on iso", `born on 1990-01-15`, []string{"1990-01-15"}},
+		{"born on barras", `born on 15/01/1990`, []string{"15/01/1990"}},
+		{"fecha nacimiento camel", `fechaNacimiento=15/01/1990`, []string{"15/01/1990"}},
+		{"data nascimento camel", `dataNascimento=15/01/1990`, []string{"15/01/1990"}},
+		{"fecha de nacimiento espacios", `fecha de nacimiento: 15/01/1990`, []string{"15/01/1990"}},
+		{"data de nascimento espacios", `data de nascimento: 15/01/1990`, []string{"15/01/1990"}},
+		{"birth date espacios", `birth date: 1990-01-15`, []string{"1990-01-15"}},
+		{"date of birth espacios", `date of birth: 1990-01-15`, []string{"1990-01-15"}},
+		{"nacimiento json", `{"fecha_nacimiento":"15/01/1990"}`, []string{"15/01/1990"}},
+		{"born json", `{"born":"1990-01-15"}`, []string{"1990-01-15"}},
+		{"nacimiento xml", `<nacimiento>15/01/1990</nacimiento>`, []string{"15/01/1990"}},
+		{"nacido el", `nacido el 15/01/1990`, []string{"15/01/1990"}},
+		{"nascido em", `nascido em 15/01/1990`, []string{"15/01/1990"}},
+		{"born on mes", `born on January 15, 1990`, []string{"January", "1990"}},
+		{"fecha nacimiento mes", `fecha_nacimiento: 15 de enero de 1990`, []string{"enero", "1990"}},
+		{"fecha nacimiento espacio", `fecha_nacimiento 15/01/1990`, []string{"15/01/1990"}},
+		{"nacimiento query", `https://app.example/x?nacimiento=15/01/1990&ok=1`, []string{"15/01/1990"}},
+		{"nacimiento pct", `nacimiento%3D15/01/1990`, []string{"15/01/1990"}},
+		{"nacimiento entidad json", `&quot;nacimiento&quot;:&quot;15/01/1990&quot;`, []string{"15/01/1990"}},
+		{"born in ano", `born in 1990`, []string{"1990"}},
+		{"nacimiento en ano", `nacimiento en 1990`, []string{"1990"}},
+		{"homedrive homepath", `%HOMEDRIVE%%HOMEPATH%\secret.txt`, []string{"HOMEDRIVE", "HOMEPATH", "secret.txt"}},
+		{"homedrive homepath minusculas", `%homedrive%%homepath%\secret.txt`, []string{"homedrive", "homepath", "secret.txt"}},
+		{"homedrive homepath slash", `%HOMEDRIVE%%HOMEPATH%/secret.txt`, []string{"HOMEDRIVE", "secret.txt"}},
+		{"homedrive homepath espacios", `%HOMEDRIVE%%HOMEPATH%\My Documents\secret file.txt`, []string{"HOMEDRIVE", "Documents", "secret file"}},
+		{"systemdrive homepath", `%SystemDrive%%HOMEPATH%\secret.txt`, []string{"SystemDrive", "HOMEPATH", "secret.txt"}},
+		{"env encadenadas genericas", `%FOO%%BAR%\secret.txt`, []string{"FOO", "BAR", "secret.txt"}},
+		{"homedrive homepath sin slash", `%HOMEDRIVE%%HOMEPATH%secret.txt`, []string{"HOMEDRIVE", "HOMEPATH", "secret.txt"}},
+		{"userprofile sin slash", `%USERPROFILE%Documents\secret.txt`, []string{"USERPROFILE", "Documents", "secret.txt"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := RedactJevText(tc.in)
+			for _, forbidden := range tc.forbidden {
+				if strings.Contains(got, forbidden) {
+					t.Fatalf("quedó %q en %q (entrada %q)", forbidden, got, tc.in)
+				}
+			}
+		})
+	}
+}
+
+// Legitimate ports/years/orders and prose around the round-5 patterns stay.
+func TestRedactionRound5PreservesLegit(t *testing.T) {
+	for _, in := range []string{
+		"puerto 8080 año 2026 pedido 12345 código 123456",
+		"pedido 51 123456789",
+		"pedido 999998888",
+		"código 51 99998888",
+		"tel 51 1234",
+		"suma +54 9 11 manzanas",
+		"+55 51 9 vidas del gato",
+		"DE88.3704.1111.2222.3333.44",
+		"version AB12.3456.7890.1234 build",
+		"&quot;title&quot;:&quot;hola mundo&quot;",
+		"&quot;password&quot; policy review",
+		"born in Cachoeirinha",
+		"born on Monday",
+		"born yesterday",
+		"newborn baby care",
+		"fecha de nacimiento es requerida",
+		"nacimiento de la empresa",
+		"data de nascimento é obrigatória",
+		"%HOMEDRIVE%",
+		"%HOMEPATH%",
+		"%HOMEDRIVE%%HOMEPATH%",
+		"50%% increase/decrease ratio",
+		"IBAN policy review",
+		"typesafe/jev-1.14-20261014",
+	} {
+		if got := RedactJevText(in); got != in {
+			t.Errorf("texto legítimo redactado: %q -> %q", in, got)
+		}
+	}
+}
+
+// Round 5 patterns must not reach the DB on the learning write path
+// (outcomes, aggregates or fallbacks), and a legitimate question stays.
+func TestWriteSanitizesRound5LeaksInDB(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(filepath.Join(t.TempDir(), "nexus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	_, _ = store.SetTelemetryPreference(ctx, true)
+	leak := `BR970036030500001000979549314 DE89.3704.0044.0532.0130.00 (51)999998888 +54 9 11 1234-5678 &quot;password&quot;:&quot;entitysecret1&quot; fecha_nacimiento: 15/01/1990 born on 1990-01-15 %HOMEDRIVE%%HOMEPATH%\secret.txt`
+	legit := "puerto 8080 año 2026 pedido 12345"
+	if err := store.UpsertLearningDecision(ctx, LearningDecision{
+		DecisionID: "round5-1", Type: "step", ProjectID: leak,
+		Question: legit, Options: map[string]string{"git": "git", "malo": leak},
+		Choice: "git", Probability: 0.95, Threshold: 0.9,
+		Fallback: true, FallbackReason: leak, OutcomeNote: leak,
+		CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	forbidden := []string{
+		"BR970036030500001000979549314", "3704", "999998888",
+		"1234-5678", "entitysecret1", "15/01/1990", "1990-01-15",
+		"HOMEDRIVE", "HOMEPATH", "secret.txt",
+	}
+	for _, q := range []string{
+		`SELECT decision_id || project_id || question || options || choice || fallback_reason || outcome_note FROM jev_learning_outcomes`,
+		`SELECT project_id || decision_type || bucket FROM jev_calibration_aggregates`,
+		`SELECT project_id || decision_type || reason FROM jev_calibration_fallbacks`,
+	} {
+		raw := dumpTableText(t, store, q)
+		for _, f := range forbidden {
+			if strings.Contains(raw, f) {
+				t.Fatalf("escritura DB conservó %q con %s: %s", f, q, raw)
+			}
+		}
+	}
+	if raw := dumpTableText(t, store, `SELECT question FROM jev_learning_outcomes`); !strings.Contains(raw, legit) {
+		t.Fatalf("escritura DB sobre-redactó pregunta legítima: %s", raw)
 	}
 }
