@@ -21,7 +21,7 @@ type promptStatusOC struct {
 }
 
 func (f *promptStatusOC) Prompt(context.Context, string, string, []string, []opencode.PromptFile) error {
-	return &opencode.HTTPError{Method: "POST", Path: "/api/session/ses_1/prompt", Status: f.status, Detail: "rechazado"}
+	return &opencode.HTTPError{Method: "POST", Path: "/api/session/ses_1/prompt", StatusCode: f.status, Detail: "rechazado"}
 }
 
 func (f *promptStatusOC) Interrupt(context.Context, string) error {

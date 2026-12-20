@@ -13,6 +13,9 @@ func TestJevOutcomesIDsCalibrationProjectionAndAssistantAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
+	if _, err := store.SetTelemetryPreference(ctx, true); err != nil {
+		t.Fatal(err)
+	}
 	project, _ := store.CreateProject(ctx, Project{Name: "Demo", Path: t.TempDir(), JevMode: JevModeOn})
 	plan, _ := store.CreatePlan(ctx, Plan{ProjectID: project.ID, Name: "Plan", Enabled: true, Steps: []Step{{Title: "Uno", Prompt: "uno"}}})
 	run, _ := store.CreateRun(ctx, plan.ID, "", "manual")

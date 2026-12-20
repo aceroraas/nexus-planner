@@ -15,6 +15,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"nexus/internal/jev"
 	"nexus/internal/opencode"
 	"nexus/internal/permissions"
@@ -310,6 +312,7 @@ outer:
 				failure = "cancelado"
 				break outer
 			}
+			rs.Attempt++
 			rs.Status = planner.StepRunning
 			now := time.Now().UTC()
 			rs.StartedAt = &now
@@ -318,6 +321,12 @@ outer:
 
 			attemptErr := r.runStepAttempt(ctx, plan, project, &run, task, rs, i, len(run.Steps), lastOutput, activeModel, effort)
 			if errors.Is(attemptErr, errRunCanceled) {
+				// finishStepCanceled may already have run with a detail
+				// (e.g. a captured question form); do not overwrite it.
+				if rs.Status != planner.StepFailed || !strings.HasPrefix(rs.Error, "cancelado") {
+					r.finishStepCanceled(ctx, rs)
+				}
+				r.recordAttemptTelemetry(ctx, plan, project, run.ID, rs)
 				failure = "cancelado"
 				break outer
 			}
@@ -325,6 +334,7 @@ outer:
 			// juzga, no registra y no puede anular la decisión de la persona.
 			if errors.Is(attemptErr, errStepRejected) {
 				r.failStep(rs, errStepRejected)
+				r.recordAttemptTelemetry(ctx, plan, project, run.ID, rs)
 				failure = rs.Title + ": rechazado"
 				break outer
 			}
@@ -377,7 +387,6 @@ outer:
 						dec.Applied = true
 						stepReruns[rs.ID]++
 						retriesRun++
-						resetStepForRerun(rs)
 						attemptFailure = ""
 						rerun = true
 					}
@@ -398,7 +407,6 @@ outer:
 						activeModel = target
 						stepReruns[rs.ID]++
 						retriesRun++
-						resetStepForRerun(rs)
 						attemptFailure = ""
 						rerun = true
 					}
@@ -406,8 +414,14 @@ outer:
 					dec.Applied = true
 					r.syncLastDecision(rs)
 					_ = r.store.UpdateRunStep(ctx, *rs)
-					gateErr := r.gateStep(ctx, plan, &run, rs)
+					_, gateWaitMS, gateErr := r.gateStep(ctx, plan, &run, rs, "jev_human")
+					dec.WaitMS = gateWaitMS
 					if gateErr != nil {
+						if errors.Is(gateErr, errRunCanceled) {
+							dec.HumanDecision = "canceled"
+						} else {
+							dec.HumanDecision = "rejected"
+						}
 						if errors.Is(gateErr, errStepRejected) {
 							r.failStep(rs, errStepRejected)
 							failure = rs.Title + ": rechazado"
@@ -417,6 +431,7 @@ outer:
 						}
 						stopRun = true
 					} else {
+						dec.HumanDecision = "approved"
 						rs.Status = planner.StepCompleted
 						rs.Error = ""
 						finished := time.Now().UTC()
@@ -434,11 +449,16 @@ outer:
 				}
 			}
 			if stopRun {
+				r.recordAttemptTelemetry(ctx, plan, project, run.ID, rs)
 				break outer
 			}
 			if rerun {
+				r.recordAttemptTelemetry(ctx, plan, project, run.ID, rs)
+				resetStepForRerun(rs)
+				_ = r.store.UpdateRunStep(ctx, *rs)
 				continue attempts
 			}
+			r.recordAttemptTelemetry(ctx, plan, project, run.ID, rs)
 			if attemptFailure != "" {
 				failure = attemptFailure
 				break outer
@@ -476,76 +496,86 @@ outer:
 }
 
 func (r *Runner) finalizeRun(ctx context.Context, plan planner.Plan, project planner.Project, runID, status string) {
-	if r.jev == nil {
+	if !r.store.TelemetryEnabled(ctx) {
 		return
 	}
 	if err := r.store.ApplyRunOutcomes(ctx, runID, status); err != nil {
 		r.logger.Warn("run.jev_outcomes", "run", runID, "err", err)
 	}
-	if status == planner.RunCanceled || status == planner.RunQueued || status == planner.RunRunning {
-		return
-	}
-	mode := strings.TrimSpace(plan.JevMode)
-	if mode == "" {
-		mode = strings.TrimSpace(project.JevMode)
-	}
-	if mode != planner.JevModeShadow && mode != planner.JevModeOn {
-		return
-	}
-	analyzer, ok := r.jev.(JevAnalyzer)
-	if !ok {
-		return
+	if status != planner.RunCanceled && status != planner.RunQueued && status != planner.RunRunning && r.jev != nil {
+		mode := strings.TrimSpace(plan.JevMode)
+		if mode == "" {
+			mode = strings.TrimSpace(project.JevMode)
+		}
+		if mode == planner.JevModeShadow || mode == planner.JevModeOn {
+			if analyzer, ok := r.jev.(JevAnalyzer); ok {
+				run, err := r.store.GetRun(ctx, runID)
+				if err != nil {
+					r.logger.Warn("run.jev_analysis_load", "run", runID, "err", err)
+				} else {
+					decision, err := analyzer.AnalyzeRun(ctx, buildRunAnalysisInput(run, plan, project))
+					now := time.Now().UTC()
+					var record planner.JevAnalysis
+					if err != nil {
+						if !errors.Is(err, jev.ErrNotConfigured) {
+							record = planner.JevAnalysis{
+								Mode: mode, Threshold: r.jev.Threshold(), Fallback: true,
+								FallbackReason: err.Error(), Model: jev.ModelOpenRouterJev, CreatedAt: now,
+							}
+						}
+					} else {
+						simple := simpleRunForAnalysis(run)
+						record = planner.JevAnalysis{
+							Mode: mode, Cause: decision.Cause, CauseProbability: decision.CauseProbability,
+							CauseProbabilities: decision.CauseProbabilities,
+							PlanAdjustment:     decision.PlanAdjustment, PlanAdjustProbability: decision.PlanAdjustmentProbability,
+							PlanAdjustProbabilities: decision.PlanAdjustmentProbabilities,
+							RetryRecommendation:     decision.RetryRecommendation, RetryProbability: decision.RetryProbability,
+							RetryProbabilities: decision.RetryProbabilities,
+							WeakStep:           decision.WeakStep, WeakStepProbability: decision.WeakStepProbability,
+							WeakStepProbabilities: decision.WeakStepProbabilities,
+							WeakStepIndex:         decision.WeakStepIndex, WeakStepTitle: decision.WeakStepTitle,
+							Options: decision.Options, Threshold: decision.Threshold, ThresholdMet: decision.ThresholdMet,
+							SimpleRun: simple, Model: decision.Model, ModelUsed: decision.ModelUsed,
+							InputTokens: decision.Usage.InputTokens, OutputTokens: decision.Usage.OutputTokens,
+							CacheReadTokens: decision.Usage.CacheReadTokens, CacheWriteTokens: decision.Usage.CacheWriteTokens,
+							CostUSD: decision.Usage.Cost, LatencyMS: decision.LatencyMS, CreatedAt: now,
+						}
+						switch {
+						case mode == planner.JevModeShadow:
+							record.SkippedReason = "modo sombra: resultado tipado guardado para comparar contra el análisis LLM"
+						case !decision.ThresholdMet:
+							record.SkippedReason = fmt.Sprintf("probabilidad debajo del umbral %.2f: fallback al análisis LLM", decision.Threshold)
+						case !simple:
+							record.SkippedReason = "run no simple: fallback al análisis LLM"
+						default:
+							record.ReplacedLLM = true
+						}
+					}
+					if record.Mode != "" {
+						if err := r.store.SaveRunAnalysis(ctx, runID, &record); err != nil {
+							r.logger.Warn("run.jev_analysis_save", "run", runID, "err", err)
+						} else if err := r.store.ApplyRunOutcomes(ctx, runID, status); err != nil {
+							r.logger.Warn("run.jev_outcomes", "run", runID, "err", err)
+						}
+					}
+				}
+			}
+		}
 	}
 	run, err := r.store.GetRun(ctx, runID)
 	if err != nil {
-		r.logger.Warn("run.jev_analysis_load", "run", runID, "err", err)
+		r.logger.Warn("run.learning_load", "run", runID, "err", err)
 		return
 	}
-	decision, err := analyzer.AnalyzeRun(ctx, buildRunAnalysisInput(run, plan, project))
-	now := time.Now().UTC()
-	var record planner.JevAnalysis
-	if err != nil {
-		if errors.Is(err, jev.ErrNotConfigured) {
-			return
-		}
-		record = planner.JevAnalysis{
-			Mode: mode, Threshold: r.jev.Threshold(), Fallback: true,
-			FallbackReason: err.Error(), Model: jev.ModelOpenRouterJev, CreatedAt: now,
-		}
-	} else {
-		simple := simpleRunForAnalysis(run)
-		record = planner.JevAnalysis{
-			Mode: mode, Cause: decision.Cause, CauseProbability: decision.CauseProbability,
-			CauseProbabilities: decision.CauseProbabilities,
-			PlanAdjustment:     decision.PlanAdjustment, PlanAdjustProbability: decision.PlanAdjustmentProbability,
-			PlanAdjustProbabilities: decision.PlanAdjustmentProbabilities,
-			RetryRecommendation:     decision.RetryRecommendation, RetryProbability: decision.RetryProbability,
-			RetryProbabilities: decision.RetryProbabilities,
-			WeakStep:           decision.WeakStep, WeakStepProbability: decision.WeakStepProbability,
-			WeakStepProbabilities: decision.WeakStepProbabilities,
-			WeakStepIndex:         decision.WeakStepIndex, WeakStepTitle: decision.WeakStepTitle,
-			Options: decision.Options, Threshold: decision.Threshold, ThresholdMet: decision.ThresholdMet,
-			SimpleRun: simple, Model: decision.Model, ModelUsed: decision.ModelUsed,
-			InputTokens: decision.Usage.InputTokens, OutputTokens: decision.Usage.OutputTokens,
-			CostUSD: decision.Usage.Cost, LatencyMS: decision.LatencyMS, CreatedAt: now,
-		}
-		switch {
-		case mode == planner.JevModeShadow:
-			record.SkippedReason = "modo sombra: resultado tipado guardado para comparar contra el análisis LLM"
-		case !decision.ThresholdMet:
-			record.SkippedReason = fmt.Sprintf("probabilidad debajo del umbral %.2f: fallback al análisis LLM", decision.Threshold)
-		case !simple:
-			record.SkippedReason = "run no simple: fallback al análisis LLM"
-		default:
-			record.ReplacedLLM = true
-		}
+	// FinishRun runs right after finalizeRun; pass the final status in-memory so
+	// baseline/learning see the real outcome.
+	run.Status = status
+	if err := r.store.RecordRunLearning(ctx, project.ID, plan.ID, run); err != nil {
+		r.logger.Warn("run.learning_save", "run", runID, "err", err)
 	}
-	if err := r.store.SaveRunAnalysis(ctx, runID, &record); err != nil {
-		r.logger.Warn("run.jev_analysis_save", "run", runID, "err", err)
-		return
-	}
-	if err := r.store.ApplyRunOutcomes(ctx, runID, status); err != nil {
-		r.logger.Warn("run.jev_outcomes", "run", runID, "err", err)
+	if err := r.store.RecordRunBaseline(ctx, project.ID, run); err != nil {
+		r.logger.Warn("run.baseline_save", "run", runID, "err", err)
 	}
 }
 
@@ -579,11 +609,16 @@ func buildRunAnalysisInput(run planner.Run, plan planner.Plan, project planner.P
 		in.Steps = append(in.Steps, jev.RunAnalysisStep{
 			Position: st.Position, Title: st.Title, Status: st.Status, Model: model,
 			Error: st.Error, Output: st.Output, InputTokens: st.InputTokens,
-			OutputTokens: st.OutputTokens, CostUSD: st.CostUSD,
+			OutputTokens: st.OutputTokens, CacheReadTokens: st.CacheReadTokens,
+			CacheWriteTokens: st.CacheWriteTokens, ReasoningTokens: st.ReasoningTokens,
+			CostUSD: st.CostUSD,
 		})
-		in.TotalInputTokens += st.InputTokens
-		in.TotalOutputTokens += st.OutputTokens
-		in.TotalCostUSD += st.CostUSD
+		in.TotalInputTokens += st.InputTokens + st.PriorInputTokens
+		in.TotalOutputTokens += st.OutputTokens + st.PriorOutputTokens
+		in.TotalCacheReadTokens += st.CacheReadTokens + st.PriorCacheReadTokens
+		in.TotalCacheWriteTokens += st.CacheWriteTokens + st.PriorCacheWriteTokens
+		in.TotalReasoningTokens += st.ReasoningTokens + st.PriorReasoningTokens
+		in.TotalCostUSD += st.CostUSD + st.PriorCostUSD
 	}
 	return in
 }
@@ -594,7 +629,7 @@ func (r *Runner) runStepAttempt(ctx context.Context, plan planner.Plan, project 
 		return err
 	}
 	if rs.Approval {
-		if err := r.gateStep(ctx, plan, run, rs); err != nil {
+		if _, _, err := r.gateStep(ctx, plan, run, rs, "step_approval"); err != nil {
 			return err
 		}
 		rs.Status = planner.StepRunning
@@ -687,6 +722,11 @@ func (r *Runner) runStepAttempt(ctx context.Context, plan planner.Plan, project 
 		rs.InputTokens = info.Tokens.Input
 		rs.OutputTokens = info.Tokens.Output
 		rs.CostUSD = info.Cost
+		if r.store.TelemetryEnabled(ctx) {
+			rs.CacheReadTokens = info.Tokens.Cache.Read
+			rs.CacheWriteTokens = info.Tokens.Cache.Write
+			rs.ReasoningTokens = info.Tokens.Reasoning
+		}
 		if info.Model != nil {
 			rs.ModelUsed = info.Model.ProviderID + "/" + info.Model.ID
 			if info.Model.Variant != "" {
@@ -718,12 +758,13 @@ func (r *Runner) runStepAttempt(ctx context.Context, plan planner.Plan, project 
 	return nil
 }
 
-func (r *Runner) gateStep(ctx context.Context, plan planner.Plan, run *planner.Run, rs *planner.RunStep) error {
+func (r *Runner) gateStep(ctx context.Context, plan planner.Plan, run *planner.Run, rs *planner.RunStep, kind string) (bool, int, error) {
+	start := time.Now()
 	rs.Status = planner.StepWaiting
 	_ = r.store.UpdateRunStep(ctx, *rs)
 	run.Status = planner.RunWaiting
 	if err := r.store.UpdateRun(ctx, *run); err != nil {
-		return err
+		return false, 0, err
 	}
 	if r.notify != nil {
 		go r.notify(context.Background(), plan.ProjectID, run.ID, rs.ID, rs.Title)
@@ -742,14 +783,41 @@ func (r *Runner) gateStep(ctx context.Context, plan planner.Plan, run *planner.R
 	r.mu.Lock()
 	delete(r.approvals, key)
 	r.mu.Unlock()
+	waitMS := int(time.Since(start).Milliseconds())
+	if waitMS < 0 {
+		waitMS = 0
+	}
+	canceled := ctx.Err() != nil
+	decision := "rejected"
+	if approved {
+		decision = "approved"
+	} else if canceled {
+		decision = "canceled"
+	}
+	auditCtx := ctx
+	if canceled {
+		auditCtx = context.Background()
+	}
+	if r.store.TelemetryEnabled(auditCtx) {
+		rs.HumanWaitMS += waitMS
+		nowTime := time.Now().UTC()
+		_ = r.store.RecordTelemetryEvent(auditCtx, planner.TelemetryEvent{
+			ProjectID: plan.ProjectID, RunID: run.ID, StepID: rs.ID, Kind: kind,
+			Actor: "human", Decision: decision, WaitMS: waitMS, CreatedAt: nowTime, ResolvedAt: &nowTime,
+		})
+		_ = r.store.UpdateRunStep(auditCtx, *rs)
+	}
+	if canceled {
+		return false, waitMS, errRunCanceled
+	}
 	if !approved {
-		return errStepRejected
+		return false, waitMS, errStepRejected
 	}
 	run.Status = planner.RunRunning
 	if err := r.store.UpdateRun(ctx, *run); err != nil {
-		return err
+		return false, waitMS, err
 	}
-	return nil
+	return true, waitMS, nil
 }
 
 func (r *Runner) canRerun(stepID string, stepReruns map[string]int, retriesRun int) bool {
@@ -769,6 +837,9 @@ func retryCapReason(stepID string, retriesRun int, stepReruns map[string]int) st
 func resetStepForRerun(rs *planner.RunStep) {
 	rs.PriorInputTokens += rs.InputTokens
 	rs.PriorOutputTokens += rs.OutputTokens
+	rs.PriorCacheReadTokens += rs.CacheReadTokens
+	rs.PriorCacheWriteTokens += rs.CacheWriteTokens
+	rs.PriorReasoningTokens += rs.ReasoningTokens
 	rs.PriorCostUSD += rs.CostUSD
 	if rs.SessionID != "" {
 		rs.PriorSessionIDs = append(rs.PriorSessionIDs, rs.SessionID)
@@ -780,7 +851,12 @@ func resetStepForRerun(rs *planner.RunStep) {
 	rs.ModelUsed = ""
 	rs.InputTokens = 0
 	rs.OutputTokens = 0
+	rs.CacheReadTokens = 0
+	rs.CacheWriteTokens = 0
+	rs.ReasoningTokens = 0
 	rs.CostUSD = 0
+	rs.HumanWaitMS = 0
+	rs.PermissionWaitMS = 0
 	rs.StartedAt = nil
 	rs.FinishedAt = nil
 }
@@ -822,14 +898,20 @@ func (r *Runner) judgeStep(ctx context.Context, rs *planner.RunStep) judgeOutcom
 	if mode != planner.JevModeShadow && mode != planner.JevModeOn {
 		return judgeOutcome{}
 	}
+	if !r.store.TelemetryEnabled(ctx) {
+		return judgeOutcome{}
+	}
 	decision, err := r.jev.JudgeStep(ctx, jev.StepInput{
-		Title:        rs.Title,
-		Objective:    rs.Prompt,
-		Output:       rs.Output,
-		Error:        rs.Error,
-		InputTokens:  rs.InputTokens,
-		OutputTokens: rs.OutputTokens,
-		CostUSD:      rs.CostUSD,
+		Title:            rs.Title,
+		Objective:        rs.Prompt,
+		Output:           rs.Output,
+		Error:            rs.Error,
+		InputTokens:      rs.InputTokens,
+		OutputTokens:     rs.OutputTokens,
+		CacheReadTokens:  rs.CacheReadTokens,
+		CacheWriteTokens: rs.CacheWriteTokens,
+		ReasoningTokens:  rs.ReasoningTokens,
+		CostUSD:          rs.CostUSD,
 	})
 	now := time.Now().UTC()
 	var record planner.JevDecision
@@ -846,6 +928,7 @@ func (r *Runner) judgeStep(ctx context.Context, rs *planner.RunStep) judgeOutcom
 			FallbackReason: err.Error(),
 			Model:          jev.ModelOpenRouterJev,
 			CreatedAt:      now,
+			Attempt:        rs.Attempt,
 		}
 	} else {
 		record = planner.JevDecision{
@@ -864,9 +947,12 @@ func (r *Runner) judgeStep(ctx context.Context, rs *planner.RunStep) judgeOutcom
 			ModelUsed:           decision.ModelUsed,
 			InputTokens:         decision.Usage.InputTokens,
 			OutputTokens:        decision.Usage.OutputTokens,
+			CacheReadTokens:     decision.Usage.CacheReadTokens,
+			CacheWriteTokens:    decision.Usage.CacheWriteTokens,
 			CostUSD:             decision.Usage.Cost,
 			LatencyMS:           decision.LatencyMS,
 			CreatedAt:           now,
+			Attempt:             rs.Attempt,
 			FailureClass:        decision.FailureClass,
 			FailureProbability:  decision.FailureProbability,
 			FailureThresholdMet: decision.FailureThresholdMet,
@@ -1191,9 +1277,25 @@ func (r *Runner) waitStepWithPoller(ctx context.Context, sessionID, directory, p
 	}
 	ticker := time.NewTicker(permissionPollInterval)
 	defer ticker.Stop()
+	telemetryOn := r.store.TelemetryEnabled(ctx)
+	eventIDs := []string{}
+	finishWait := func() {
+		if !telemetryOn {
+			return
+		}
+		for _, id := range eventIDs {
+			qctx, qcancel := context.WithTimeout(context.Background(), 2*time.Second)
+			wait := r.store.TelemetryEventWaitMS(qctx, id)
+			qcancel()
+			if wait > 0 {
+				rs.PermissionWaitMS += wait
+			}
+		}
+	}
 	for {
 		select {
 		case err := <-done:
+			finishWait()
 			if formPoller != nil {
 				if waitCtx.Err() == nil && err == nil {
 					if finalErr := formPoller.finalPoll(waitCtx); finalErr != nil {
@@ -1211,6 +1313,7 @@ func (r *Runner) waitStepWithPoller(ctx context.Context, sessionID, directory, p
 			}
 			return err
 		case <-ctx.Done():
+			finishWait()
 			if formPoller != nil {
 				formPoller.captureFinal()
 			}
@@ -1237,12 +1340,27 @@ func (r *Runner) waitStepWithPoller(ctx context.Context, sessionID, directory, p
 			if err != nil {
 				continue
 			}
+			nowTime := time.Now()
 			for _, item := range items {
 				if item.SessionID != sessionID || seen[item.ID] {
 					continue
 				}
 				seen[item.ID] = true
+				eventID := ""
+				if telemetryOn {
+					id, err := r.store.OpenTelemetryEventID(ctx, planner.TelemetryEvent{
+						ProjectID: projectID, RunID: runID, StepID: rs.ID, SessionID: sessionID,
+						Kind: "permission", RefID: item.ID, CreatedAt: nowTime.UTC(),
+					})
+					if err == nil && id != "" {
+						eventID = id
+						eventIDs = append(eventIDs, id)
+					}
+				}
 				if r.autoApprovePermission(ctx, directory, runID, rs, item) {
+					if telemetryOn && eventID != "" {
+						_ = r.store.ResolveTelemetryEventID(ctx, eventID, "jev", "once", nowTime.UTC(), 0)
+					}
 					continue
 				}
 				if r.onPermission != nil {
@@ -1274,6 +1392,9 @@ func (r *Runner) routeStep(ctx context.Context, plan planner.Plan, rs *planner.R
 	if mode != planner.JevModeShadow && mode != planner.JevModeOn {
 		return current
 	}
+	if !r.store.TelemetryEnabled(ctx) {
+		return current
+	}
 	router, ok := r.jev.(JevRouter)
 	if !ok {
 		return current
@@ -1295,7 +1416,7 @@ func (r *Runner) routeStep(ctx context.Context, plan planner.Plan, rs *planner.R
 			Mode: mode, Question: jev.RouteQuestion, Options: jev.RouteCriteria(),
 			Threshold: r.jev.Threshold(), Fallback: true, FallbackReason: err.Error(),
 			SkippedReason: "Jev no disponible: fallback al modelo actual",
-			Model:         jev.ModelOpenRouterJev, PreviousModel: current, CreatedAt: now,
+			Model:         jev.ModelOpenRouterJev, PreviousModel: current, CreatedAt: now, Attempt: rs.Attempt + 1,
 		}
 	} else {
 		record = planner.JevRouting{
@@ -1305,7 +1426,8 @@ func (r *Runner) routeStep(ctx context.Context, plan planner.Plan, rs *planner.R
 			ThresholdMet: decision.ThresholdMet, PreviousModel: current,
 			Model: decision.Model, ModelUsed: decision.ModelUsed,
 			InputTokens: decision.Usage.InputTokens, OutputTokens: decision.Usage.OutputTokens,
-			CostUSD: decision.Usage.Cost, LatencyMS: decision.LatencyMS, CreatedAt: now,
+			CacheReadTokens: decision.Usage.CacheReadTokens, CacheWriteTokens: decision.Usage.CacheWriteTokens,
+			CostUSD: decision.Usage.Cost, LatencyMS: decision.LatencyMS, CreatedAt: now, Attempt: rs.Attempt + 1,
 		}
 		target := ""
 		switch decision.Choice {
@@ -1338,11 +1460,79 @@ func (r *Runner) routeStep(ctx context.Context, plan planner.Plan, rs *planner.R
 	return current
 }
 
-func (r *Runner) appendPermissionDecision(rs *planner.RunStep, record planner.JevPermissionDecision) {
-	rs.JevPermissions = append(rs.JevPermissions, record)
-	if err := r.store.UpdateRunStep(context.Background(), *rs); err != nil {
-		r.logger.Warn("run.jev_permission_save", "step", rs.ID, "err", err)
+func (r *Runner) appendPermissionDecision(ctx context.Context, projectID, runID string, rs *planner.RunStep, record planner.JevPermissionDecision) error {
+	return r.appendPermissionDecisionOwned(ctx, projectID, runID, rs, record, "")
+}
+
+func (r *Runner) appendPermissionDecisionOwned(ctx context.Context, projectID, runID string, rs *planner.RunStep, record planner.JevPermissionDecision, claimOwner string) error {
+	if record.ID == "" {
+		record.ID = uuid.NewString()
 	}
+	if !r.store.TelemetryEnabled(ctx) {
+		// Minimal security audit when telemetry is off: only classification,
+		// risk/probability and auto-approval; never raw resources or improvement
+		// metrics/outcome.
+		record.Question = ""
+		record.Options = nil
+		record.Action = ""
+		record.Resources = nil
+		record.Probabilities = nil
+		record.SkippedReason = ""
+		record.FallbackReason = ""
+		record.Model = ""
+		record.ModelUsed = ""
+		record.InputTokens, record.OutputTokens = 0, 0
+		record.CacheReadTokens, record.CacheWriteTokens = 0, 0
+		record.CostUSD = 0
+		record.LatencyMS = 0
+		record.Outcome, record.OutcomeSource, record.OutcomeNote = "", "", ""
+		record.LabeledAt = nil
+		record.Damaging = false
+		record.WaitMS, record.ResolvedAt = 0, nil
+	}
+	// Security audit first: if persistence fails (barrier or DB error), do not
+	// mutate the embedded step or let a caller auto-approve.
+	if err := r.store.SaveSecurityPermissionAudit(ctx, record, runID, rs.ID, projectID); err != nil {
+		r.logger.Warn("run.jev_permission_security", "step", rs.ID, "err", err)
+		return err
+	}
+	next := *rs
+	next.JevPermissions = append([]planner.JevPermissionDecision(nil), rs.JevPermissions...)
+	idx := -1
+	for i := range next.JevPermissions {
+		existing := next.JevPermissions[i]
+		// Match by record id or raw-id identity hash, never by the
+		// redacted request id alone: distinct ids can share a placeholder.
+		sameRequest := record.RequestID != "" &&
+			((existing.RequestHash != "" && existing.RequestHash == planner.PermissionRawIDHash(record.RequestID)) ||
+				(existing.RequestHash == "" && existing.RequestID == record.RequestID &&
+					existing.SessionID == record.SessionID))
+		if (record.ID != "" && existing.ID == record.ID) || sameRequest {
+			idx = i
+			break
+		}
+	}
+	if idx >= 0 {
+		next.JevPermissions[idx] = record
+	} else {
+		next.JevPermissions = append(next.JevPermissions, record)
+	}
+	if err := r.store.UpdateRunStep(ctx, next); err != nil {
+		r.logger.Warn("run.jev_permission_save", "step", rs.ID, "err", err)
+		// Roll back the security audit conditionally so a failed persistence
+		// never leaves a ghost auto-approval, without ever overwriting a human
+		// takeover. If the learning barrier raced us, the wipe has already
+		// removed the security row and nothing is resurrected.
+		rollback := record
+		rollback.AutoApproved = false
+		rollback.SkippedReason = "no se pudo persistir el permiso en el paso"
+		rollbackCtx, rollbackCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, _, _ = r.store.RollbackPermissionAutoApproval(rollbackCtx, rollback, runID, rs.ID, record.SessionID, record.RequestID, claimOwner)
+		rollbackCancel()
+		return err
+	}
+	*rs = next
+	return nil
 }
 
 // autoApprovePermission implements the E4 permission pre-classification.
@@ -1366,14 +1556,22 @@ func (r *Runner) autoApprovePermission(ctx context.Context, projectRoot, runID s
 	if checker, ok := judge.(interface{ Configured(context.Context) bool }); ok && !checker.Configured(ctx) {
 		return false
 	}
+	projectID := ""
+	if strings.TrimSpace(runID) != "" {
+		if run, err := r.store.GetRun(ctx, runID); err == nil {
+			if plan, err := r.store.GetPlan(ctx, run.PlanID); err == nil {
+				projectID = plan.ProjectID
+			}
+		}
+	}
 	now := time.Now().UTC()
 	classification := permissions.Classify(item, projectRoot)
 	allowlisted := classification.Allowlisted
 	destructive := classification.Destructive
 	record := planner.JevPermissionDecision{
-		RequestID: item.ID, SessionID: item.SessionID, Mode: mode, Question: jev.PermissionQuestion, Options: jev.PermissionCriteria(),
+		ID: uuid.NewString(), RequestID: item.ID, SessionID: item.SessionID, Mode: mode, Question: jev.PermissionQuestion, Options: jev.PermissionCriteria(),
 		Action: item.Action, Resources: append([]string(nil), item.Resources...),
-		Threshold: r.jev.Threshold(), Allowlisted: allowlisted, Destructive: destructive, CreatedAt: now,
+		Threshold: r.jev.Threshold(), Allowlisted: allowlisted, Destructive: destructive, CreatedAt: now, Attempt: rs.Attempt,
 	}
 	// A destructively-classified request is always human and never sent to Jev
 	// for a verdict (§ allowlist first), in every mode. Shadow still audits the
@@ -1385,14 +1583,21 @@ func (r *Runner) autoApprovePermission(ctx context.Context, projectRoot, runID s
 			record.SkippedReason = "modo sombra: " + classification.Reason
 		}
 		r.logger.Warn("jev.permission_destructive_human", "run", runID, "step", rs.ID, "action", item.Action)
-		r.appendPermissionDecision(rs, record)
+		r.appendPermissionDecision(ctx, projectID, runID, rs, record)
 		return false
 	}
 	// Mode on: anything outside the deterministic allowlist is always human
 	// and never sent to Jev for a verdict.
 	if mode == planner.JevModeOn && !allowlisted {
 		record.SkippedReason = "fuera de allowlist segura: siempre requiere humano"
-		r.appendPermissionDecision(rs, record)
+		r.appendPermissionDecision(ctx, projectID, runID, rs, record)
+		return false
+	}
+	// Shadow is a pure improvement measurement. With telemetry off it must not
+	// call Jev at all; keep only the deterministic minimal security audit.
+	if mode == planner.JevModeShadow && !r.store.TelemetryEnabled(ctx) {
+		record.SkippedReason = "telemetría apagada: sombra no consulta Jev"
+		r.appendPermissionDecision(ctx, projectID, runID, rs, record)
 		return false
 	}
 	decision, err := judge.JudgePermission(ctx, jev.PermissionInput{
@@ -1406,7 +1611,7 @@ func (r *Runner) autoApprovePermission(ctx context.Context, projectRoot, runID s
 		record.FallbackReason = err.Error()
 		record.Model = jev.ModelOpenRouterJev
 		record.SkippedReason = "Jev no disponible: fallback a humano"
-		r.appendPermissionDecision(rs, record)
+		r.appendPermissionDecision(ctx, projectID, runID, rs, record)
 		return false
 	}
 	record.Question = decision.Question
@@ -1420,11 +1625,13 @@ func (r *Runner) autoApprovePermission(ctx context.Context, projectRoot, runID s
 	record.ModelUsed = decision.ModelUsed
 	record.InputTokens = decision.Usage.InputTokens
 	record.OutputTokens = decision.Usage.OutputTokens
+	record.CacheReadTokens = decision.Usage.CacheReadTokens
+	record.CacheWriteTokens = decision.Usage.CacheWriteTokens
 	record.CostUSD = decision.Usage.Cost
 	record.LatencyMS = decision.LatencyMS
 	if mode == planner.JevModeShadow {
 		record.SkippedReason = "modo sombra: sugerencia registrada sin aplicar"
-		r.appendPermissionDecision(rs, record)
+		r.appendPermissionDecision(ctx, projectID, runID, rs, record)
 		return false
 	}
 	switch {
@@ -1436,23 +1643,159 @@ func (r *Runner) autoApprovePermission(ctx context.Context, projectRoot, runID s
 		record.SkippedReason = fmt.Sprintf("probabilidad debajo del umbral %.2f", decision.Threshold)
 	}
 	if record.SkippedReason != "" {
-		r.appendPermissionDecision(rs, record)
+		r.appendPermissionDecision(ctx, projectID, runID, rs, record)
 		return false
 	}
-	replyCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	// Claim exactly one reply before persisting the approval audit. The owner
+	// token is unique to this attempt and is re-checked immediately before
+	// answering opencode so a delayed original cannot reply after a takeover.
+	claimOwner := planner.NewPermissionClaimOwner("runner")
+	claimed, claimErr := r.store.ClaimPermissionReply(ctx, item.SessionID, item.ID, claimOwner)
+	if claimErr != nil {
+		r.logger.Warn("run.jev_permission_claim", "run", runID, "step", rs.ID, "err", claimErr)
+		return false
+	}
+	if !claimed {
+		r.logger.Info("run.jev_permission_already_claimed", "run", runID, "step", rs.ID, "request", item.ID)
+		return false
+	}
+	// Persist the audit before replying to opencode: a crash or persistence
+	// failure after the reply must never leave an auto-approval without a record.
+	record.AutoApproved = true
+	if err := r.appendPermissionDecisionOwned(ctx, projectID, runID, rs, record, claimOwner); err != nil {
+		_ = r.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+		r.logger.Warn("run.jev_permission_auto_rejected", "run", runID, "step", rs.ID, "err", err)
+		return false
+	}
+	owned, ownErr := r.store.RenewPermissionReplyClaim(ctx, item.SessionID, item.ID, claimOwner)
+	if ownErr != nil || !owned {
+		r.rollbackLostPermissionClaim(context.Background(), projectID, runID, rs, item, record, claimOwner)
+		r.logger.Info("run.jev_permission_claim_lost", "run", runID, "step", rs.ID, "request", item.ID)
+		return false
+	}
+	replyCtx, cancel := context.WithTimeout(ctx, planner.PermissionReplyTimeout)
 	err = replier.ReplyPermission(replyCtx, item.SessionID, item.ID, "once", "")
 	cancel()
 	if err != nil {
-		record.SkippedReason = "no se pudo responder a opencode: " + err.Error()
-		record.Fallback = true
-		record.FallbackReason = err.Error()
-		r.appendPermissionDecision(rs, record)
+		if opencode.IsDefinitivePermissionError(err) {
+			// Definitive rejection (4xx): opencode did not apply the reply, so
+			// clearing the auto-approval trace and releasing the claim is safe.
+			record.AutoApproved = false
+			record.SkippedReason = "no se pudo responder a opencode: " + err.Error()
+			record.Fallback = true
+			record.FallbackReason = err.Error()
+			r.rollbackAutoApprovedPermission(runID, rs, record, claimOwner)
+			_ = r.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+		} else {
+			// Ambiguous failure (timeout, network, 5xx): the reply may already
+			// have been applied. Mark the trace uncertain so it survives the
+			// claim lease, a later human resolve and Vaciar aprendizaje
+			// until a human decision resolves it.
+			record.SkippedReason = "respuesta incierta: puede haberse aplicado"
+			record.Fallback = true
+			record.FallbackReason = err.Error()
+			if markErr := r.store.MarkPermissionAutoApprovalUncertain(context.Background(), record, runID, rs.ID); markErr != nil {
+				r.logger.Warn("run.jev_permission_uncertain_mark", "run", runID, "step", rs.ID, "request", item.ID, "err", markErr)
+			}
+			for i := range rs.JevPermissions {
+				if rs.JevPermissions[i].ID == record.ID {
+					rs.JevPermissions[i].ReplyState = planner.PermissionReplyStateUncertain
+					rs.JevPermissions[i].SkippedReason = record.SkippedReason
+					rs.JevPermissions[i].Fallback = true
+					rs.JevPermissions[i].FallbackReason = record.FallbackReason
+				}
+			}
+			r.logger.Warn("run.jev_permission_reply_ambiguous", "run", runID, "step", rs.ID, "request", item.ID, "err", err)
+		}
 		return false
 	}
-	record.AutoApproved = true
-	r.appendPermissionDecision(rs, record)
+	_, _ = r.store.MarkPermissionReplyCompletedOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+	if markErr := r.store.MarkPermissionAutoApprovalCompleted(context.Background(), record, runID, rs.ID); markErr != nil {
+		r.logger.Warn("run.jev_permission_completed_mark", "run", runID, "step", rs.ID, "request", item.ID, "err", markErr)
+	}
+	for i := range rs.JevPermissions {
+		if rs.JevPermissions[i].ID == record.ID {
+			rs.JevPermissions[i].ReplyState = planner.PermissionReplyStateCompleted
+		}
+	}
 	r.logger.Info("jev.permission_auto_approved", "run", runID, "step", rs.ID, "action", item.Action, "probability", decision.Probability)
 	return true
+}
+
+func (r *Runner) rollbackAutoApprovedPermission(runID string, rs *planner.RunStep, record planner.JevPermissionDecision, claimOwner string) bool {
+	rollbackCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	uploadSession, uploadRequest := record.SessionID, record.RequestID
+	applied, stepChanged, err := r.store.RollbackPermissionAutoApproval(rollbackCtx, record, runID, rs.ID, uploadSession, uploadRequest, claimOwner)
+	if err != nil {
+		r.logger.Warn("run.jev_permission_rollback", "run", runID, "step", rs.ID, "err", err)
+		return false
+	}
+	if stepChanged {
+		for i := range rs.JevPermissions {
+			p := &rs.JevPermissions[i]
+			sameRequest := record.RequestID != "" &&
+				((p.RequestHash != "" && p.RequestHash == planner.PermissionRawIDHash(record.RequestID)) ||
+					(p.RequestHash == "" && p.RequestID == record.RequestID && p.SessionID == record.SessionID))
+			if !((record.ID != "" && p.ID == record.ID) || sameRequest) {
+				continue
+			}
+			if !p.AutoApproved || p.HumanDecision != "" || p.ResolvedAt != nil {
+				continue
+			}
+			p.AutoApproved = false
+			p.ReplyState = planner.PermissionReplyStateNotApplied
+			if record.SkippedReason != "" {
+				p.SkippedReason = record.SkippedReason
+			}
+			if record.Fallback {
+				p.Fallback = true
+				p.FallbackReason = record.FallbackReason
+			}
+		}
+	}
+	return applied
+}
+
+func (r *Runner) rollbackLostPermissionClaim(ctx context.Context, projectID, runID string, rs *planner.RunStep, item opencode.PermissionRequest, record planner.JevPermissionDecision, claimOwner string) {
+	record.AutoApproved = false
+	record.SkippedReason = "claim de respuesta vencido antes de responder"
+	r.rollbackAutoApprovedPermission(runID, rs, record, claimOwner)
+	releaseCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = r.store.ReleasePermissionReplyOwned(releaseCtx, item.SessionID, item.ID, claimOwner)
+}
+
+func (r *Runner) recordAttemptTelemetry(ctx context.Context, plan planner.Plan, project planner.Project, runID string, rs *planner.RunStep) {
+	// Cancellation cancels the run context; the attempt row still belongs to
+	// the run history and baseline, so persist it with a live context.
+	if ctx == nil || ctx.Err() != nil {
+		ctx = context.Background()
+	}
+	if !r.store.TelemetryEnabled(ctx) {
+		return
+	}
+	duration := 0
+	if rs.StartedAt != nil {
+		end := time.Now()
+		if rs.FinishedAt != nil {
+			end = *rs.FinishedAt
+		}
+		duration = int(end.Sub(*rs.StartedAt).Milliseconds())
+		if duration < 0 {
+			duration = 0
+		}
+	}
+	if err := r.store.RecordStepAttempt(ctx, planner.TelemetryStepAttempt{
+		RunID: runID, StepID: rs.ID, ProjectID: project.ID, PlanID: plan.ID, Attempt: rs.Attempt,
+		Status: rs.Status, ModelUsed: rs.ModelUsed, InputTokens: rs.InputTokens,
+		CacheReadTokens: rs.CacheReadTokens, CacheWriteTokens: rs.CacheWriteTokens,
+		OutputTokens: rs.OutputTokens, ReasoningTokens: rs.ReasoningTokens, CostUSD: rs.CostUSD,
+		DurationMS: duration, HumanWaitMS: rs.HumanWaitMS, PermissionWaitMS: rs.PermissionWaitMS,
+		StartedAt: rs.StartedAt, FinishedAt: rs.FinishedAt,
+	}); err != nil {
+		r.logger.Warn("run.telemetry_attempt", "step", rs.ID, "err", err)
+	}
 }
 
 func (r *Runner) emitStep(projectID, runID, runTitle, stepTitle string, position, total int, status, detail string) {

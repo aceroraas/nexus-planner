@@ -128,6 +128,10 @@ func New(d Deps) *Server {
 	mux.HandleFunc("GET /api/jev/calibration/export", s.jevCalibrationExport)
 	mux.HandleFunc("POST /api/jev/decisions/{decisionID}/outcome", s.jevDecisionOutcome)
 	mux.HandleFunc("POST /api/permissions/classify", s.classifyPermission)
+	mux.HandleFunc("GET /api/telemetry", s.telemetryState)
+	mux.HandleFunc("PUT /api/telemetry", s.updateTelemetry)
+	mux.HandleFunc("DELETE /api/telemetry", s.clearTelemetry)
+	mux.HandleFunc("DELETE /api/telemetry/learning", s.clearLearning)
 	mux.HandleFunc("GET /api/projects/{id}/channels", s.listChannels)
 	mux.HandleFunc("POST /api/projects/{id}/channels", s.createChannel)
 	mux.HandleFunc("PATCH /api/channels/{id}", s.updateChannel)
@@ -163,6 +167,7 @@ func New(d Deps) *Server {
 	mux.HandleFunc("DELETE /api/plans/{id}", s.deletePlan)
 	mux.HandleFunc("POST /api/plans/{id}/run", s.runPlan)
 	mux.HandleFunc("POST /api/plans/{id}/review", s.planReview)
+	mux.HandleFunc("GET /api/plans/{id}/reviews", s.planReviews)
 	mux.HandleFunc("GET /api/runs/{id}", s.getRun)
 	mux.HandleFunc("DELETE /api/runs/{id}", s.deleteRun)
 	mux.HandleFunc("POST /api/runs/delete", s.deleteRuns)
@@ -1392,12 +1397,12 @@ func (s *Server) jevCalibration(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	records, err := s.store.ListJevAuditRecords(r.Context(), projectID)
+	data, err := s.store.GetCalibrationData(r.Context(), projectID)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, jev.Calibrate(projectID, records))
+	writeJSON(w, http.StatusOK, jev.BuildReport(data))
 }
 
 func (s *Server) jevCalibrationExport(w http.ResponseWriter, r *http.Request) {
@@ -1408,12 +1413,16 @@ func (s *Server) jevCalibrationExport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	records, err := s.store.ListJevAuditRecords(r.Context(), projectID)
+	if !s.store.TelemetryEnabled(r.Context()) {
+		writeError(w, http.StatusConflict, "telemetría apagada", "activá la recolección para exportar")
+		return
+	}
+	rows, err := s.store.ListLearningDecisions(r.Context(), projectID)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	raw, err := jev.EncodeCalibrationJSONL(records)
+	raw, err := jev.EncodeLearningJSONL(rows)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -1426,6 +1435,76 @@ func (s *Server) jevCalibrationExport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
+}
+
+func (s *Server) telemetryState(w http.ResponseWriter, r *http.Request) {
+	state, err := s.store.TelemetryState(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, state)
+}
+
+func (s *Server) updateTelemetry(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Enabled       *bool `json:"enabled"`
+		RetentionDays *int  `json:"retention_days"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if in.Enabled == nil && in.RetentionDays == nil {
+		writeError(w, http.StatusBadRequest, "enabled o retention_days requerido", "")
+		return
+	}
+	if in.Enabled != nil {
+		if _, err := s.store.SetTelemetryPreference(r.Context(), *in.Enabled); err != nil {
+			s.fail(w, err)
+			return
+		}
+	}
+	if in.RetentionDays != nil {
+		if err := s.store.SetTelemetryRetention(r.Context(), *in.RetentionDays); err != nil {
+			writeError(w, http.StatusBadRequest, "retención inválida", err.Error())
+			return
+		}
+	}
+	state, err := s.store.TelemetryState(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, state)
+}
+
+func (s *Server) clearTelemetry(w http.ResponseWriter, r *http.Request) {
+	cleared, err := s.store.ClearTelemetryRecords(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	state, _ := s.store.TelemetryState(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{"cleared": cleared, "state": state})
+}
+
+func (s *Server) clearLearning(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Confirm bool `json:"confirm"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if !in.Confirm {
+		writeError(w, http.StatusBadRequest, "confirmación requerida", "usá {\"confirm\":true} para vaciar el aprendizaje")
+		return
+	}
+	if err := s.store.ClearLearning(r.Context()); err != nil {
+		s.fail(w, err)
+		return
+	}
+	state, _ := s.store.TelemetryState(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": state})
 }
 
 func (s *Server) jevDecisionOutcome(w http.ResponseWriter, r *http.Request) {
@@ -1461,6 +1540,10 @@ func (s *Server) jevDecisionOutcome(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, planner.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "decisión no encontrada", "")
+			return
+		}
+		if errors.Is(err, planner.ErrTelemetryDisabled) {
+			writeError(w, http.StatusConflict, "telemetría apagada", "activá la recolección para etiquetar resultados")
 			return
 		}
 		s.fail(w, err)
@@ -1914,6 +1997,7 @@ func (s *Server) updatePlan(w http.ResponseWriter, r *http.Request) {
 }
 
 type planReviewSuggestion struct {
+	ID            string             `json:"id,omitempty"`
 	Available     bool               `json:"available"`
 	Fallback      bool               `json:"fallback,omitempty"`
 	Reason        string             `json:"reason,omitempty"`
@@ -1942,15 +2026,34 @@ type planReviewResponse struct {
 // advisory keep/adjust/human suggestion. It never edits the plan. Without a
 // Jev key it still returns the deterministic history and signals.
 func (s *Server) planReview(w http.ResponseWriter, r *http.Request) {
-	history, err := s.store.PlanHistory(r.Context(), r.PathValue("id"), 20)
+	planID := r.PathValue("id")
+	history, err := s.store.PlanHistory(r.Context(), planID, 20)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
 	issues := append([]string{}, history.Signals...)
 	resp := planReviewResponse{History: history, Issues: issues}
+	plan, _ := s.store.GetPlan(r.Context(), planID)
+	projectID := plan.ProjectID
+	mode := strings.TrimSpace(plan.JevMode)
+	if mode == "" && projectID != "" {
+		if project, err := s.store.GetProject(r.Context(), projectID); err == nil {
+			mode = strings.TrimSpace(project.JevMode)
+		}
+	}
 	if s.jev == nil {
 		resp.Suggestion = &planReviewSuggestion{Available: false, Reason: "Jev no disponible"}
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+	if !s.store.TelemetryEnabled(r.Context()) {
+		resp.Suggestion = &planReviewSuggestion{Available: false, Reason: "Telemetría apagada"}
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+	if !s.jev.Configured(r.Context()) {
+		resp.Suggestion = &planReviewSuggestion{Available: false, Reason: "Jev no configurado"}
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}
@@ -1969,17 +2072,44 @@ func (s *Server) planReview(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	decision, err := s.jev.ReviewPlan(r.Context(), input)
+	now := time.Now().UTC()
 	if err != nil {
 		if errors.Is(err, jev.ErrNotConfigured) {
 			resp.Suggestion = &planReviewSuggestion{Available: false, Reason: "Jev no configurado"}
+			writeJSON(w, http.StatusOK, resp)
+			return
+		}
+		rec := planner.JevPlanReview{
+			PlanID: planID, ProjectID: projectID, Mode: mode, Question: jev.PlanReviewQuestion,
+			Options: jev.PlanReviewCriteria(), Threshold: s.jev.Threshold(), Fallback: true,
+			FallbackReason: err.Error(), SkippedReason: "fallback: revisión no disponible",
+			Model: jev.ModelOpenRouterJev, CreatedAt: now,
+		}
+		if saved, saveErr := s.store.SavePlanReview(r.Context(), rec); saveErr == nil {
+			resp.Suggestion = &planReviewSuggestion{ID: saved.ID, Available: true, Fallback: true, Reason: err.Error(), Threshold: s.jev.Threshold()}
 		} else {
+			s.logger.Warn("plan.review_save", "plan", planID, "err", saveErr)
 			resp.Suggestion = &planReviewSuggestion{Available: true, Fallback: true, Reason: err.Error()}
 		}
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}
+	rec := planner.JevPlanReview{
+		PlanID: planID, ProjectID: projectID, Mode: mode, Question: decision.Question,
+		Options: decision.Options, Choice: decision.Choice, Probability: decision.Probability,
+		Probabilities: decision.Probabilities, Threshold: decision.Threshold, ThresholdMet: decision.ThresholdMet,
+		Applied: false, SkippedReason: "revisión advisory: no aplica cambios",
+		Model: decision.Model, ModelUsed: decision.ModelUsed,
+		InputTokens: decision.Usage.InputTokens, OutputTokens: decision.Usage.OutputTokens,
+		CacheReadTokens: decision.Usage.CacheReadTokens, CacheWriteTokens: decision.Usage.CacheWriteTokens,
+		CostUSD: decision.Usage.Cost, LatencyMS: decision.LatencyMS, CreatedAt: now,
+	}
+	saved, saveErr := s.store.SavePlanReview(r.Context(), rec)
+	if saveErr != nil {
+		s.logger.Warn("plan.review_save", "plan", planID, "err", saveErr)
+	}
 	resp.Suggestion = &planReviewSuggestion{
-		Available: true, Question: decision.Question, Options: decision.Options,
+		ID: saved.ID, Available: true, Question: decision.Question, Options: decision.Options,
 		Choice: decision.Choice, Probability: decision.Probability, Probabilities: decision.Probabilities,
 		Threshold: decision.Threshold, ThresholdMet: decision.ThresholdMet,
 		Model: decision.Model, ModelUsed: decision.ModelUsed,
@@ -1987,6 +2117,19 @@ func (s *Server) planReview(w http.ResponseWriter, r *http.Request) {
 		CostUSD: decision.Usage.Cost, LatencyMS: decision.LatencyMS,
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) planReviews(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.store.GetPlan(r.Context(), r.PathValue("id")); err != nil {
+		s.fail(w, err)
+		return
+	}
+	reviews, err := s.store.ListPlanReviews(r.Context(), r.PathValue("id"), 20)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": reviews})
 }
 
 func (s *Server) deletePlan(w http.ResponseWriter, r *http.Request) {
@@ -2273,6 +2416,10 @@ func (s *Server) replyGlobalAssistantPermission(w http.ResponseWriter, r *http.R
 		return
 	}
 	if err := s.assistant.ReplyGlobalPermission(r.Context(), r.PathValue("requestID"), in.Decision, in.Message); err != nil {
+		if errors.Is(err, planner.ErrPermissionClaimed) {
+			writeError(w, http.StatusConflict, "el permiso ya fue respondido", err.Error())
+			return
+		}
 		s.fail(w, err)
 		return
 	}
@@ -2523,7 +2670,7 @@ func (s *Server) replyRunPermission(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "opencode no disponible", opencode.ErrUnavailable.Error())
 		return
 	}
-	_, project, sessions, ok := s.runScope(w, r)
+	run, project, sessions, ok := s.runScope(w, r)
 	if !ok {
 		return
 	}
@@ -2545,13 +2692,41 @@ func (s *Server) replyRunPermission(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, item := range items {
 		if item.ID == r.PathValue("requestID") && sessions[item.SessionID] {
-			if err := s.oc.Client().ReplyPermission(r.Context(), item.SessionID, item.ID, in.Decision, in.Message); err != nil {
+			claimOwner := planner.NewPermissionClaimOwner("human-run")
+			claimed, claimErr := s.store.ClaimPermissionReply(r.Context(), item.SessionID, item.ID, claimOwner)
+			if claimErr != nil {
+				s.fail(w, claimErr)
+				return
+			}
+			if !claimed {
+				writeError(w, http.StatusConflict, "el permiso ya fue respondido", planner.ErrPermissionClaimed.Error())
+				return
+			}
+			owned, ownErr := s.store.RenewPermissionReplyClaim(r.Context(), item.SessionID, item.ID, claimOwner)
+			if ownErr != nil || !owned {
+				_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+				writeError(w, http.StatusConflict, "el permiso ya fue respondido", planner.ErrPermissionClaimed.Error())
+				return
+			}
+			replyCtx, cancel := context.WithTimeout(r.Context(), planner.PermissionReplyTimeout)
+			err = s.oc.Client().ReplyPermission(replyCtx, item.SessionID, item.ID, in.Decision, in.Message)
+			cancel()
+			if err != nil {
+				if opencode.IsDefinitivePermissionError(err) {
+					_ = s.store.ReleasePermissionReplyOwned(context.Background(), item.SessionID, item.ID, claimOwner)
+				} else {
+					// Ambiguous: the human reply may already have been
+					// applied; persist the uncertain trace past the lease.
+					_ = s.store.MarkPermissionReplyUncertain(context.Background(), project.ID, run.ID, item.SessionID, item.ID)
+				}
 				s.fail(w, err)
 				return
 			}
+			_, _ = s.store.MarkPermissionReplyCompletedOwned(context.Background(), item.SessionID, item.ID, claimOwner)
 			if in.Decision == "always" {
 				_ = s.store.SetToolPolicy(r.Context(), project.ID, item.Action, "allow")
 			}
+			_ = s.store.ResolvePermissionDecision(r.Context(), project.ID, run.ID, item.SessionID, item.ID, in.Decision, s.store.TelemetryEnabled(r.Context()))
 			if s.resolver != nil {
 				go s.resolver.ResolvePermission(context.Background(), r.PathValue("id"), item.ID, in.Decision)
 			}

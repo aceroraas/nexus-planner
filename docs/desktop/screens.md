@@ -453,6 +453,15 @@ key; el asistente aplica el mismo flujo de allowlist/Jev en modo sombra/on.
 **Hecho (Entrega 8):** tarjeta de análisis tipado en el run (causa, ajuste,
 reintento, paso débil, si reemplazó al análisis LLM, costo y resultado real).
 
+**Hecho (E6 telemetría, 2026-12-15):** panel **Telemetría para mejoras** en
+Decisiones con Jev con estado, preferencia explícita/default según key Jev,
+ventana, retención 365 días, contadores, toggle, **Borrar telemetría guardada**
+(solo registros simples) y **Vaciar aprendizaje** (borrado total manual con
+confirmación, incluida auditoría de seguridad). Calibración ampliada por tipo y
+bucket con FN, gate humano, fallbacks por motivo, latencia, cota Wilson y línea
+base de éxitos; run muestra caché/razonamiento, intento/reintento, esperas y
+decisiones humanas.
+
 **Prioridad:** completo (seguimiento de resultados con runs reales).
 
 ---

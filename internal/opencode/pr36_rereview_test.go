@@ -11,7 +11,7 @@ import (
 // ambiguous failure must still interrupt.
 func TestPromptDefinitivelyRejectedClassification(t *testing.T) {
 	for _, status := range []int{400, 401, 403, 404, 409, 422, 429} {
-		err := &HTTPError{Method: http.MethodPost, Path: "/api/session/ses_1/prompt", Status: status, Detail: "no"}
+		err := &HTTPError{Method: http.MethodPost, Path: "/api/session/ses_1/prompt", StatusCode: status, Detail: "no"}
 		if !PromptDefinitivelyRejected(err) {
 			t.Fatalf("HTTP %d debía ser rechazo definitivo", status)
 		}
@@ -20,7 +20,7 @@ func TestPromptDefinitivelyRejectedClassification(t *testing.T) {
 		}
 	}
 	for _, status := range []int{402, 408, 413, 500, 502, 503} {
-		err := &HTTPError{Method: http.MethodPost, Path: "/api/session/ses_1/prompt", Status: status, Detail: "quizás"}
+		err := &HTTPError{Method: http.MethodPost, Path: "/api/session/ses_1/prompt", StatusCode: status, Detail: "quizás"}
 		if PromptDefinitivelyRejected(err) {
 			t.Fatalf("HTTP %d es ambiguo, no definitivo", status)
 		}
@@ -38,7 +38,7 @@ func TestPromptDefinitivelyRejectedClassification(t *testing.T) {
 	}
 	// A 5xx body mentioning a definitive code must not fool the classifier:
 	// the typed status wins over body text.
-	err := &HTTPError{Method: http.MethodPost, Path: "/prompt", Status: 500, Detail: "HTTP 400 not found"}
+	err := &HTTPError{Method: http.MethodPost, Path: "/prompt", StatusCode: 500, Detail: "HTTP 400 not found"}
 	if PromptDefinitivelyRejected(err) {
 		t.Fatal("500 con cuerpo engañoso clasificado como definitivo")
 	}

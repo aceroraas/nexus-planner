@@ -11,8 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
-
 	"nexus/internal/opencode"
 	"nexus/internal/planner"
 )
@@ -50,8 +48,6 @@ func isTransientVerifyError(err error) bool {
 	return errors.Is(err, errRewindVerifyTransient) ||
 		errors.Is(err, errSessionBusy) || errors.Is(err, errSessionPending)
 }
-
-func uuidString() string { return uuid.NewString() }
 
 func encodeStoredPage(page *PageContext) string {
 	if page == nil {

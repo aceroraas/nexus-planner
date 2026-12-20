@@ -73,7 +73,7 @@ func (f *scriptedOC) Prompt(context.Context, string, string, []string, []opencod
 }
 func (f *scriptedOC) Wait(context.Context, string) error { return nil }
 func (f *scriptedOC) Session(_ context.Context, id string) (opencode.Session, error) {
-	return opencode.Session{ID: id, Outcome: "succeeded", Tokens: opencode.Tokens{Input: 12, Output: 7}, Model: &opencode.ModelRef{ProviderID: "test", ID: "modelo"}}, nil
+	return opencode.Session{ID: id, Outcome: "succeeded", Tokens: opencode.Tokens{Input: 12, Output: 7, Reasoning: 3, Cache: opencode.TokensCache{Read: 5, Write: 2}}, Model: &opencode.ModelRef{ProviderID: "test", ID: "modelo"}}, nil
 }
 func (f *scriptedOC) Messages(_ context.Context, id string) ([]opencode.Message, error) {
 	f.mu.Lock()
@@ -133,6 +133,9 @@ func e3Fixture(t *testing.T, projectMode, planModel string, steps []planner.Step
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
+	if _, err := store.SetTelemetryPreference(ctx, true); err != nil {
+		t.Fatal(err)
+	}
 	project, err := store.CreateProject(ctx, planner.Project{Name: "Demo", Path: t.TempDir(), JevMode: projectMode})
 	if err != nil {
 		t.Fatal(err)

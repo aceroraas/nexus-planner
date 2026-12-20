@@ -69,10 +69,6 @@ func TestNilClientReturnsErrUnavailable(t *testing.T) {
 			return err
 		},
 		"Prompt":          func() error { return client.Prompt(ctx, "ses_1", "hola", nil, nil) },
-		"PromptMessage":   func() error { _, err := client.PromptMessage(ctx, "ses_1", "hola", nil, nil); return err },
-		"RevertStage":     func() error { return client.RevertStage(ctx, "ses_1", "msg_1", false) },
-		"RevertCommit":    func() error { return client.RevertCommit(ctx, "ses_1") },
-		"RevertClear":     func() error { return client.RevertClear(ctx, "ses_1") },
 		"Wait":            func() error { return client.Wait(ctx, "ses_1") },
 		"Session":         func() error { _, err := client.Session(ctx, "ses_1"); return err },
 		"Messages":        func() error { _, err := client.Messages(ctx, "ses_1"); return err },
@@ -80,10 +76,6 @@ func TestNilClientReturnsErrUnavailable(t *testing.T) {
 		"DeleteSession":   func() error { return client.DeleteSession(ctx, "ses_1") },
 		"Permissions":     func() error { _, err := client.Permissions(ctx, ""); return err },
 		"ReplyPermission": func() error { return client.ReplyPermission(ctx, "ses_1", "req_1", "once", "") },
-		"Forms":           func() error { _, err := client.Forms(ctx, "ses_1"); return err },
-		"CancelForm":      func() error { return client.CancelForm(ctx, "ses_1", "frm_1", "") },
-		"Message":         func() error { _, err := client.Message(ctx, "ses_1", "msg_1"); return err },
-		"UserMessages":    func() error { _, err := client.UserMessages(ctx, "ses_1", 10); return err },
 		"ListSecrets":     func() error { _, err := client.ListSecrets(ctx, ""); return err },
 		"SetSecret":       func() error { return client.SetSecret(ctx, "X", "v", "global", "") },
 		"DeleteSecret":    func() error { return client.DeleteSecret(ctx, "X", "global", "") },
@@ -101,6 +93,46 @@ func TestNilClientReturnsErrUnavailable(t *testing.T) {
 	empty := &Client{}
 	if _, err := empty.CreateSession(ctx, "demo", "/tmp", "", "", nil); !errors.Is(err, ErrUnavailable) {
 		t.Errorf("CreateSession on empty client: err = %v, want ErrUnavailable", err)
+	}
+}
+
+func TestHTTPErrorStatusClassificationAndMessage(t *testing.T) {
+	cases := []struct {
+		status     int
+		definitive bool
+	}{
+		{http.StatusBadRequest, true},
+		{http.StatusNotFound, true},
+		{http.StatusConflict, true},
+		{http.StatusRequestTimeout, false},
+		{http.StatusTooManyRequests, false},
+		{http.StatusInternalServerError, false},
+		{http.StatusServiceUnavailable, false},
+	}
+	for _, tc := range cases {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "detalle", tc.status)
+		}))
+		client := NewClient(srv.URL, "")
+		err := client.ReplyPermission(context.Background(), "ses", "req", "once", "")
+		srv.Close()
+		if err == nil {
+			t.Fatalf("HTTP %d: error esperado", tc.status)
+		}
+		status, ok := HTTPStatus(err)
+		if !ok || status != tc.status {
+			t.Fatalf("HTTP %d: status = %d %v", tc.status, status, ok)
+		}
+		wantPrefix := "opencode POST /api/session/ses/permission/req/reply: HTTP "
+		if !strings.HasPrefix(err.Error(), wantPrefix) {
+			t.Fatalf("HTTP %d: formato de error cambió: %q", tc.status, err.Error())
+		}
+		if got := IsDefinitivePermissionError(err); got != tc.definitive {
+			t.Fatalf("HTTP %d: definitivo = %v, quería %v", tc.status, got, tc.definitive)
+		}
+	}
+	if IsDefinitivePermissionError(context.DeadlineExceeded) || IsDefinitivePermissionError(ErrUnavailable) {
+		t.Fatal("timeout/no disponible no deben clasificarse como definitivos")
 	}
 }
 

@@ -76,6 +76,15 @@ func (d *jevDaemon) handle(w http.ResponseWriter, r *http.Request) {
 			},
 			"notes": []string{},
 		})
+	case "GET /api/telemetry":
+		encode(map[string]any{"enabled": false, "explicit": "", "derived_from_jev": false, "retention_days": 365, "simple_records": 0, "learned_outcomes": 0, "security_records": 0})
+	case "PUT /api/telemetry":
+		enabled, _ := d.bodies["PUT /api/telemetry"]["enabled"].(bool)
+		encode(map[string]any{"enabled": enabled, "explicit": map[bool]string{true: "on", false: "off"}[enabled], "derived_from_jev": false, "retention_days": 365})
+	case "DELETE /api/telemetry":
+		encode(map[string]any{"cleared": 0, "state": map[string]any{"enabled": false, "retention_days": 365}})
+	case "DELETE /api/telemetry/learning":
+		encode(map[string]any{"ok": true, "state": map[string]any{"enabled": false, "retention_days": 365}})
 	case "POST /api/jev/activate":
 		if d.bodies["POST /api/jev/activate"]["api_key"] != "sk-or-buena" {
 			w.WriteHeader(http.StatusUnprocessableEntity)
@@ -188,4 +197,29 @@ func TestJevScreenActivateTestAndRemove(t *testing.T) {
 	if st := a.snapshot(); st.jev.KeySet || st.jev.Activated {
 		t.Fatalf("estado tras quitar = %+v", st.jev)
 	}
+}
+
+func TestJevTelemetryPanelTogglesAndClears(t *testing.T) {
+	server, daemon := newJevDaemon(t)
+	a := New(nexusapi.New(server.URL, "nexus", ""))
+	tt := ui.NewTester(a.View, 1280, 900)
+	waitText(t, tt, "Decisiones con Jev")
+	click(t, tt, "Decisiones con Jev")
+	waitText(t, tt, "Telemetría para mejoras")
+	click(t, tt, "Recolectar telemetría: apagada")
+	waitText(t, tt, "Telemetría: encendida.")
+	if st := a.snapshot(); !st.jevTelemetry.Enabled || st.jevTelemetry.Explicit != "on" {
+		t.Fatalf("telemetría tras toggle = %+v", st.jevTelemetry)
+	}
+	if got := daemon.body("PUT /api/telemetry"); got["enabled"] != true {
+		t.Fatalf("body telemetry = %v", got)
+	}
+	click(t, tt, "Borrar telemetría guardada")
+	waitText(t, tt, "¿Borrar los registros simples de telemetría?")
+	click(t, tt, "Sí, borrar telemetría")
+	waitText(t, tt, "Telemetría simple borrada")
+	click(t, tt, "Vaciar aprendizaje")
+	waitText(t, tt, "¿Vaciar todo el aprendizaje y la auditoría de seguridad?")
+	click(t, tt, "Sí, vaciar aprendizaje")
+	waitText(t, tt, "Aprendizaje y auditoría de seguridad vaciados.")
 }
