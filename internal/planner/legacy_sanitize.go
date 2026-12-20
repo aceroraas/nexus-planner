@@ -191,15 +191,15 @@ func (s *Store) sanitizeLegacyPlanReviews(ctx context.Context) error {
 }
 
 func (s *Store) sanitizeLegacyAssistantAudits(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,project_id,session_id,record FROM assistant_permission_audits`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,project_id,session_id,session_hash,request_hash,record FROM assistant_permission_audits`)
 	if err != nil {
 		return err
 	}
-	type legacyRow struct{ id, projectID, sessionID, raw string }
+	type legacyRow struct{ id, projectID, sessionID, sessionHash, requestHash, raw string }
 	var list []legacyRow
 	for rows.Next() {
 		var r legacyRow
-		if err := rows.Scan(&r.id, &r.projectID, &r.sessionID, &r.raw); err != nil {
+		if err := rows.Scan(&r.id, &r.projectID, &r.sessionID, &r.sessionHash, &r.requestHash, &r.raw); err != nil {
 			rows.Close()
 			return err
 		}
@@ -215,15 +215,32 @@ func (s *Store) sanitizeLegacyAssistantAudits(ctx context.Context) error {
 		if json.Unmarshal([]byte(item.raw), &rec) != nil {
 			newID, projectID, sessionID := RedactJevText(item.id), RedactJevText(item.projectID), RedactJevText(item.sessionID)
 			record := redactMalformedJSON(item.raw)
-			if record == item.raw && newID == item.id && projectID == item.projectID && sessionID == item.sessionID {
+			sessionHash := item.sessionHash
+			if !isPermissionIDHash(sessionHash) && item.sessionID != "" {
+				sessionHash = permissionRawIDHash(item.sessionID)
+			}
+			if record == item.raw && newID == item.id && projectID == item.projectID && sessionID == item.sessionID && sessionHash == item.sessionHash {
 				continue
 			}
-			if _, err := s.db.ExecContext(ctx, `UPDATE assistant_permission_audits SET id=?,project_id=?,session_id=?,record=? WHERE id=?`,
-				newID, projectID, sessionID, record, item.id); err != nil {
+			if _, err := s.db.ExecContext(ctx, `UPDATE assistant_permission_audits SET id=?,project_id=?,session_id=?,session_hash=?,record=? WHERE id=?`,
+				newID, projectID, sessionID, sessionHash, record, item.id); err != nil {
 				return err
 			}
 			continue
 		}
+		// Stamp raw identity before redacting: distinct ids that redact to
+		// the same placeholder keep distinct hashes; already-redacted ids
+		// degrade to the legacy alias.
+		if rec.SessionID == "" {
+			rec.SessionID = item.sessionID
+		}
+		if rec.SessionHash == "" {
+			rec.SessionHash = item.sessionHash
+		}
+		if rec.RequestHash == "" {
+			rec.RequestHash = item.requestHash
+		}
+		stampPermissionIdentity(&rec)
 		rec = sanitizePermissionDecision(rec)
 		newID := RedactJevText(item.id)
 		if rec.ID != "" {
@@ -238,11 +255,12 @@ func (s *Store) sanitizeLegacyAssistantAudits(ctx context.Context) error {
 			rec.SessionID = sessionID
 		}
 		raw, err := json.Marshal(rec)
-		if err != nil || (string(raw) == item.raw && newID == item.id && projectID == item.projectID && sessionID == item.sessionID) {
+		if err != nil || (string(raw) == item.raw && newID == item.id && projectID == item.projectID && sessionID == item.sessionID &&
+			rec.SessionHash == item.sessionHash && rec.RequestHash == item.requestHash) {
 			continue
 		}
-		if _, err := s.db.ExecContext(ctx, `UPDATE assistant_permission_audits SET id=?,project_id=?,session_id=?,record=? WHERE id=?`,
-			newID, projectID, sessionID, string(raw), item.id); err != nil {
+		if _, err := s.db.ExecContext(ctx, `UPDATE assistant_permission_audits SET id=?,project_id=?,session_id=?,session_hash=?,request_hash=?,record=? WHERE id=?`,
+			newID, projectID, sessionID, rec.SessionHash, rec.RequestHash, string(raw), item.id); err != nil {
 			return err
 		}
 	}
@@ -250,17 +268,17 @@ func (s *Store) sanitizeLegacyAssistantAudits(ctx context.Context) error {
 }
 
 func (s *Store) sanitizeLegacySecurityAudits(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,project_id,run_id,step_id,session_id,request_id,record,human_decision FROM security_permission_audits`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,project_id,run_id,step_id,session_id,request_id,session_hash,request_hash,record,human_decision FROM security_permission_audits`)
 	if err != nil {
 		return err
 	}
 	type legacyRow struct {
-		id, projectID, runID, stepID, sessionID, requestID, raw, human string
+		id, projectID, runID, stepID, sessionID, requestID, sessionHash, requestHash, raw, human string
 	}
 	var list []legacyRow
 	for rows.Next() {
 		var r legacyRow
-		if err := rows.Scan(&r.id, &r.projectID, &r.runID, &r.stepID, &r.sessionID, &r.requestID, &r.raw, &r.human); err != nil {
+		if err := rows.Scan(&r.id, &r.projectID, &r.runID, &r.stepID, &r.sessionID, &r.requestID, &r.sessionHash, &r.requestHash, &r.raw, &r.human); err != nil {
 			rows.Close()
 			return err
 		}
@@ -278,16 +296,37 @@ func (s *Store) sanitizeLegacySecurityAudits(ctx context.Context) error {
 			projectID, runID, stepID := RedactJevText(item.projectID), RedactJevText(item.runID), RedactJevText(item.stepID)
 			sessionID, requestID := RedactJevText(item.sessionID), RedactJevText(item.requestID)
 			record, human := redactMalformedJSON(item.raw), RedactJevText(item.human)
+			sessionHash, requestHash := item.sessionHash, item.requestHash
+			if !isPermissionIDHash(sessionHash) && item.sessionID != "" {
+				sessionHash = permissionRawIDHash(item.sessionID)
+			}
+			if !isPermissionIDHash(requestHash) && item.requestID != "" {
+				requestHash = permissionRawIDHash(item.requestID)
+			}
 			if record == item.raw && human == item.human && newID == item.id && projectID == item.projectID &&
-				runID == item.runID && stepID == item.stepID && sessionID == item.sessionID && requestID == item.requestID {
+				runID == item.runID && stepID == item.stepID && sessionID == item.sessionID && requestID == item.requestID &&
+				sessionHash == item.sessionHash && requestHash == item.requestHash {
 				continue
 			}
-			if _, err := s.db.ExecContext(ctx, `UPDATE security_permission_audits SET id=?,project_id=?,run_id=?,step_id=?,session_id=?,request_id=?,record=?,human_decision=?,updated_at=? WHERE id=?`,
-				newID, projectID, runID, stepID, sessionID, requestID, record, human, stamp(now()), item.id); err != nil {
+			if _, err := s.db.ExecContext(ctx, `UPDATE security_permission_audits SET id=?,project_id=?,run_id=?,step_id=?,session_id=?,request_id=?,session_hash=?,request_hash=?,record=?,human_decision=?,updated_at=? WHERE id=?`,
+				newID, projectID, runID, stepID, sessionID, requestID, sessionHash, requestHash, record, human, stamp(now()), item.id); err != nil {
 				return err
 			}
 			continue
 		}
+		if rec.SessionID == "" {
+			rec.SessionID = item.sessionID
+		}
+		if rec.RequestID == "" {
+			rec.RequestID = item.requestID
+		}
+		if rec.SessionHash == "" {
+			rec.SessionHash = item.sessionHash
+		}
+		if rec.RequestHash == "" {
+			rec.RequestHash = item.requestHash
+		}
+		stampPermissionIdentity(&rec)
 		rec = sanitizePermissionDecision(rec)
 		newID := RedactJevText(item.id)
 		if rec.ID != "" {
@@ -316,11 +355,12 @@ func (s *Store) sanitizeLegacySecurityAudits(ctx context.Context) error {
 		human := RedactJevText(item.human)
 		if string(raw) == item.raw && human == item.human && newID == item.id &&
 			projectID == item.projectID && runID == item.runID && stepID == item.stepID &&
-			sessionID == item.sessionID && requestID == item.requestID {
+			sessionID == item.sessionID && requestID == item.requestID &&
+			rec.SessionHash == item.sessionHash && rec.RequestHash == item.requestHash {
 			continue
 		}
-		if _, err := s.db.ExecContext(ctx, `UPDATE security_permission_audits SET id=?,project_id=?,run_id=?,step_id=?,session_id=?,request_id=?,record=?,human_decision=?,updated_at=? WHERE id=?`,
-			newID, projectID, runID, stepID, sessionID, requestID, string(raw), human, stamp(now()), item.id); err != nil {
+		if _, err := s.db.ExecContext(ctx, `UPDATE security_permission_audits SET id=?,project_id=?,run_id=?,step_id=?,session_id=?,request_id=?,session_hash=?,request_hash=?,record=?,human_decision=?,updated_at=? WHERE id=?`,
+			newID, projectID, runID, stepID, sessionID, requestID, rec.SessionHash, rec.RequestHash, string(raw), human, stamp(now()), item.id); err != nil {
 			return err
 		}
 	}
@@ -435,6 +475,7 @@ func (s *Store) sanitizeLegacyRunSteps(ctx context.Context) error {
 			if json.Unmarshal([]byte(permissionsRaw), &perms) == nil {
 				if len(perms) > 0 {
 					for i := range perms {
+						stampPermissionIdentity(&perms[i])
 						perms[i] = sanitizePermissionDecision(perms[i])
 					}
 					if raw, err := json.Marshal(perms); err == nil {
@@ -505,17 +546,17 @@ func (s *Store) sanitizeLegacyFallbacks(ctx context.Context) error {
 }
 
 func (s *Store) sanitizeLegacyEvents(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,project_id,run_id,step_id,session_id,kind,actor,ref_id,decision FROM telemetry_events`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,project_id,run_id,step_id,session_id,session_hash,kind,actor,ref_id,ref_hash,decision FROM telemetry_events`)
 	if err != nil {
 		return err
 	}
 	type legacyRow struct {
-		id, projectID, runID, stepID, sessionID, kind, actor, refID, decision string
+		id, projectID, runID, stepID, sessionID, sessionHash, kind, actor, refID, refHash, decision string
 	}
 	var list []legacyRow
 	for rows.Next() {
 		var r legacyRow
-		if err := rows.Scan(&r.id, &r.projectID, &r.runID, &r.stepID, &r.sessionID, &r.kind, &r.actor, &r.refID, &r.decision); err != nil {
+		if err := rows.Scan(&r.id, &r.projectID, &r.runID, &r.stepID, &r.sessionID, &r.sessionHash, &r.kind, &r.actor, &r.refID, &r.refHash, &r.decision); err != nil {
 			rows.Close()
 			return err
 		}
@@ -529,15 +570,16 @@ func (s *Store) sanitizeLegacyEvents(ctx context.Context) error {
 	for _, item := range list {
 		e := sanitizeTelemetryEvent(TelemetryEvent{
 			ID: item.id, ProjectID: item.projectID, RunID: item.runID, StepID: item.stepID,
-			SessionID: item.sessionID, Kind: item.kind, Actor: item.actor, RefID: item.refID, Decision: item.decision,
+			SessionID: item.sessionID, SessionHash: item.sessionHash, Kind: item.kind, Actor: item.actor,
+			RefID: item.refID, RefHash: item.refHash, Decision: item.decision,
 		})
 		if e.ID == item.id && e.ProjectID == item.projectID && e.RunID == item.runID && e.StepID == item.stepID &&
-			e.SessionID == item.sessionID && e.Kind == item.kind && e.Actor == item.actor &&
-			e.RefID == item.refID && e.Decision == item.decision {
+			e.SessionID == item.sessionID && e.SessionHash == item.sessionHash && e.Kind == item.kind && e.Actor == item.actor &&
+			e.RefID == item.refID && e.RefHash == item.refHash && e.Decision == item.decision {
 			continue
 		}
-		if _, err := s.db.ExecContext(ctx, `UPDATE telemetry_events SET id=?,project_id=?,run_id=?,step_id=?,session_id=?,kind=?,actor=?,ref_id=?,decision=? WHERE id=?`,
-			e.ID, e.ProjectID, e.RunID, e.StepID, e.SessionID, e.Kind, e.Actor, e.RefID, e.Decision, item.id); err != nil {
+		if _, err := s.db.ExecContext(ctx, `UPDATE telemetry_events SET id=?,project_id=?,run_id=?,step_id=?,session_id=?,session_hash=?,kind=?,actor=?,ref_id=?,ref_hash=?,decision=? WHERE id=?`,
+			e.ID, e.ProjectID, e.RunID, e.StepID, e.SessionID, e.SessionHash, e.Kind, e.Actor, e.RefID, e.RefHash, e.Decision, item.id); err != nil {
 			return err
 		}
 	}
@@ -584,9 +626,10 @@ func (s *Store) sanitizeLegacyAttempts(ctx context.Context) error {
 // --- identity tables ---------------------------------------------------------
 //
 // Claims, calibration aggregates, baseline/seen and compacted tombstones key
-// rows by identity (project/run/decision/session/request). Legacy rows may
-// carry raw identity (paths, tokens); rewriting them to the redacted form
-// can collide distinct raw identities, so merges preserve totals/state:
+// rows by identity (project/run/decision/session/request). Legacy claim rows
+// may carry raw identity (paths, tokens); they are rewritten to the raw-id
+// hash so distinct identities never collide. Aggregates/baseline still
+// rewrite to the redacted form and can collide, so merges preserve totals/state:
 // aggregates and baseline sum, a completed claim beats an active one, and
 // seen/compacted keep the earliest timestamp. Each rewrite runs in one
 // transaction so a live writer cannot interleave with the delete/insert.
@@ -641,22 +684,34 @@ func (s *Store) sanitizeLegacyClaims(ctx context.Context) error {
 	}
 	rows.Close()
 	cleanOf := func(c claim) claim {
-		// Canonical claim form is hashed (see permissionClaimKey): raw,
-		// already-redacted and already-hashed legacy rows all map to the
-		// same key/columns future lookups compute from the original ids,
-		// and the owner token is stored only as its hash.
-		sessionID, requestID := c.sessionID, c.requestID
-		key := ""
-		if c.sessionID != "" || c.requestID != "" {
-			key = permissionClaimKey(c.sessionID, c.requestID)
-			sessionID, requestID = permissionClaimIDPart(c.sessionID), permissionClaimIDPart(c.requestID)
-		} else if left, right, ok := strings.Cut(c.key, "/"); ok {
-			key = permissionClaimKey(left, right)
-			sessionID, requestID = permissionClaimIDPart(left), permissionClaimIDPart(right)
-		} else if isPermissionClaimHash(c.key, permissionClaimIDPrefix) {
-			key = c.key
-		} else {
-			key = permissionClaimHash(permissionClaimIDPrefix, c.key)
+		// Canonical claim form is the raw-id hash (see permissionClaimKey).
+		// Distinct raw ids that redact to the same placeholder therefore
+		// keep distinct claims and never merge; only rows whose raw form
+		// is already gone (placeholder columns/key) degrade to the legacy
+		// alias and may merge fail-closed. Per part, a raw value still
+		// present in the claim key wins over a placeholder column.
+		part := func(column, keyPart string) string {
+			if isPermissionIDHash(column) {
+				return column
+			}
+			if (column == "" || permissionIDHasPlaceholder(column)) &&
+				keyPart != "" && !permissionIDHasPlaceholder(keyPart) {
+				return permissionClaimIDPart(keyPart)
+			}
+			return permissionClaimIDPart(column)
+		}
+		left, right, hasKeyParts := strings.Cut(c.key, "/")
+		if !hasKeyParts {
+			left, right = "", ""
+		}
+		sessionID, requestID := part(c.sessionID, left), part(c.requestID, right)
+		key := sessionID + "/" + requestID
+		if c.sessionID == "" && c.requestID == "" && !hasKeyParts {
+			if isPermissionIDHash(c.key) {
+				key = c.key
+			} else {
+				key = permissionClaimIDPart(c.key)
+			}
 			sessionID, requestID = "", ""
 		}
 		return claim{key: key, owner: permissionClaimOwnerHash(c.owner), sessionID: sessionID, requestID: requestID, active: c.active, claimedAt: c.claimedAt, createdAt: c.createdAt}

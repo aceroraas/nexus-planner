@@ -275,6 +275,8 @@ CREATE TABLE IF NOT EXISTS assistant_permission_audits (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL DEFAULT '',
   session_id TEXT NOT NULL DEFAULT '',
+  session_hash TEXT NOT NULL DEFAULT '',
+  request_hash TEXT NOT NULL DEFAULT '',
   record TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
@@ -286,6 +288,8 @@ CREATE TABLE IF NOT EXISTS security_permission_audits (
   step_id TEXT NOT NULL DEFAULT '',
   session_id TEXT NOT NULL DEFAULT '',
   request_id TEXT NOT NULL DEFAULT '',
+  session_hash TEXT NOT NULL DEFAULT '',
+  request_hash TEXT NOT NULL DEFAULT '',
   record TEXT NOT NULL,
   created_at TEXT NOT NULL,
   resolved_at TEXT,
@@ -342,9 +346,11 @@ CREATE TABLE IF NOT EXISTS telemetry_events (
   run_id TEXT NOT NULL DEFAULT '',
   step_id TEXT NOT NULL DEFAULT '',
   session_id TEXT NOT NULL DEFAULT '',
+  session_hash TEXT NOT NULL DEFAULT '',
   kind TEXT NOT NULL DEFAULT '',
   actor TEXT NOT NULL DEFAULT '',
   ref_id TEXT NOT NULL DEFAULT '',
+  ref_hash TEXT NOT NULL DEFAULT '',
   decision TEXT NOT NULL DEFAULT '',
   wait_ms INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
@@ -566,6 +572,12 @@ CREATE TABLE IF NOT EXISTS secrets (
 		{"permission_reply_claims", "request_id", "TEXT NOT NULL DEFAULT ''"},
 		{"permission_reply_claims", "active", "INTEGER NOT NULL DEFAULT 1"},
 		{"permission_reply_claims", "created_at", "TEXT NOT NULL DEFAULT ''"},
+		{"assistant_permission_audits", "session_hash", "TEXT NOT NULL DEFAULT ''"},
+		{"assistant_permission_audits", "request_hash", "TEXT NOT NULL DEFAULT ''"},
+		{"security_permission_audits", "session_hash", "TEXT NOT NULL DEFAULT ''"},
+		{"security_permission_audits", "request_hash", "TEXT NOT NULL DEFAULT ''"},
+		{"telemetry_events", "session_hash", "TEXT NOT NULL DEFAULT ''"},
+		{"telemetry_events", "ref_hash", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := s.ensureColumn(ctx, col.table, col.name, col.def); err != nil {
 			return err
@@ -1437,11 +1449,48 @@ func (s *Store) UpdateRunStep(ctx context.Context, rs RunStep) error {
 	}
 	permissions := "[]"
 	if len(rs.JevPermissions) > 0 {
+		// The first human decision on an embedded record is final: a stale
+		// runner snapshot must not overwrite (or erase) a resolve that
+		// already landed on the step, and identity hashes stamped earlier
+		// survive a snapshot that only carries the redacted ids.
+		var existingPerms []JevPermissionDecision
+		var existingRaw string
+		if err := tx.QueryRowContext(ctx, `SELECT jev_permissions FROM run_steps WHERE id=?`, rs.ID).Scan(&existingRaw); err == nil {
+			_ = json.Unmarshal([]byte(existingRaw), &existingPerms)
+		}
 		kept := make([]JevPermissionDecision, 0, len(rs.JevPermissions))
 		for _, p := range rs.JevPermissions {
-			if afterBarrier(p.CreatedAt) {
-				kept = append(kept, sanitizePermissionDecision(p))
+			if !afterBarrier(p.CreatedAt) {
+				continue
 			}
+			stampPermissionIdentity(&p)
+			for _, old := range existingPerms {
+				same := (p.ID != "" && old.ID == p.ID) ||
+					permissionIdentityFromRecord(p).matchRecord(old) == permissionMatchStrong
+				if !same {
+					continue
+				}
+				if isPermissionClaimHash(old.SessionHash, permissionRawHashPrefix) {
+					p.SessionHash = old.SessionHash
+				}
+				if isPermissionClaimHash(old.RequestHash, permissionRawHashPrefix) {
+					p.RequestHash = old.RequestHash
+				}
+				if old.HumanDecision != "" && p.HumanDecision != old.HumanDecision {
+					p.HumanDecision = old.HumanDecision
+					p.ResolvedAt = old.ResolvedAt
+					p.WaitMS = old.WaitMS
+					if old.OutcomeSource == JevOutcomeSourceHuman {
+						p.Outcome, p.OutcomeSource = old.Outcome, old.OutcomeSource
+						p.LabeledAt, p.OutcomeNote, p.Damaging = old.LabeledAt, old.OutcomeNote, old.Damaging
+					}
+					if old.ReplyState != "" {
+						p.ReplyState = old.ReplyState
+					}
+				}
+				break
+			}
+			kept = append(kept, sanitizePermissionDecision(p))
 		}
 		if len(kept) > 0 {
 			raw, err := json.Marshal(kept)

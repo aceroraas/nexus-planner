@@ -2,9 +2,7 @@ package planner
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -70,18 +68,22 @@ type TelemetryStepAttempt struct {
 }
 
 type TelemetryEvent struct {
-	ID         string
-	ProjectID  string
-	RunID      string
-	StepID     string
-	SessionID  string
-	Kind       string
-	Actor      string
-	RefID      string
-	Decision   string
-	WaitMS     int
-	CreatedAt  time.Time
-	ResolvedAt *time.Time
+	ID        string
+	ProjectID string
+	RunID     string
+	StepID    string
+	SessionID string
+	// SessionHash/RefHash are the raw-id identity hashes; SessionID/RefID
+	// are stored redacted and can collide across distinct permissions.
+	SessionHash string
+	Kind        string
+	Actor       string
+	RefID       string
+	RefHash     string
+	Decision    string
+	WaitMS      int
+	CreatedAt   time.Time
+	ResolvedAt  *time.Time
 }
 
 type LearningDecision struct {
@@ -546,65 +548,105 @@ func (s *Store) ClearLearning(ctx context.Context) error {
 // permission trace about to be wiped (security/assistant audits, claims,
 // embedded step records and permission events) so a late resolve can tell a
 // pre-wipe permission apart from a genuinely new one even after its claim
-// was deleted and re-claimed. A post-wipe audit/step for the same ids still
-// overrides the tombstone in ResolvePermissionDecision.
+// was deleted and re-claimed. Identities are raw-id hashes when available,
+// so wiping one permission never tombstones a distinct id that redacts to
+// the same placeholder; legacy traces tombstone under their alias. A
+// post-wipe audit/step for the same ids still overrides the tombstone in
+// ResolvePermissionDecision.
 func collectPermissionClearTombstonesTx(ctx context.Context, tx *sql.Tx, barrier time.Time) error {
 	identities := map[string][2]string{}
-	add := func(sessionID, requestID string) {
-		if strings.TrimSpace(requestID) == "" {
+	addIdentity := func(id permissionIdentity) {
+		if id.requestHash == "" || id.requestHash == permissionRawIDHash("") {
 			return
 		}
-		identities[permissionClaimKey(sessionID, requestID)] = [2]string{
-			permissionClaimIDPart(sessionID), permissionClaimIDPart(requestID),
-		}
+		identities[id.sessionHash+"/"+id.requestHash] = [2]string{id.sessionHash, id.requestHash}
 	}
-	scanPairs := func(query string, handle func(a, b string)) error {
+	addRecord := func(rec JevPermissionDecision) {
+		if strings.TrimSpace(rec.RequestID) == "" && rec.RequestHash == "" {
+			return
+		}
+		addIdentity(permissionIdentityFromRecord(rec))
+	}
+	scan := func(query string, cols int, handle func(vals []string)) error {
 		rows, err := tx.QueryContext(ctx, query)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var a, b string
-			if err := rows.Scan(&a, &b); err != nil {
+			vals := make([]string, cols)
+			dest := make([]any, cols)
+			for i := range vals {
+				dest[i] = &vals[i]
+			}
+			if err := rows.Scan(dest...); err != nil {
 				return err
 			}
-			handle(a, b)
+			handle(vals)
 		}
 		return rows.Err()
 	}
-	if err := scanPairs(`SELECT session_id,request_id FROM security_permission_audits`, add); err != nil {
-		return err
-	}
-	if err := scanPairs(`SELECT session_id,record FROM assistant_permission_audits`, func(sid, raw string) {
+	if err := scan(`SELECT session_id,request_id,session_hash,request_hash,record FROM security_permission_audits`, 5, func(v []string) {
 		var rec JevPermissionDecision
-		if json.Unmarshal([]byte(raw), &rec) != nil {
-			return
+		_ = json.Unmarshal([]byte(v[4]), &rec)
+		if rec.SessionID == "" {
+			rec.SessionID = v[0]
 		}
-		if strings.TrimSpace(sid) == "" {
-			sid = rec.SessionID
+		if rec.RequestID == "" {
+			rec.RequestID = v[1]
 		}
-		add(sid, rec.RequestID)
+		if rec.SessionHash == "" {
+			rec.SessionHash = v[2]
+		}
+		if rec.RequestHash == "" {
+			rec.RequestHash = v[3]
+		}
+		addRecord(rec)
 	}); err != nil {
 		return err
 	}
-	// Claim columns already store hashed parts; the transforms are
-	// idempotent on them.
-	if err := scanPairs(`SELECT session_id,request_id FROM permission_reply_claims`, add); err != nil {
+	if err := scan(`SELECT session_id,session_hash,request_hash,record FROM assistant_permission_audits`, 4, func(v []string) {
+		var rec JevPermissionDecision
+		if json.Unmarshal([]byte(v[3]), &rec) != nil {
+			return
+		}
+		if rec.SessionID == "" {
+			rec.SessionID = v[0]
+		}
+		if rec.SessionHash == "" {
+			rec.SessionHash = v[1]
+		}
+		if rec.RequestHash == "" {
+			rec.RequestHash = v[2]
+		}
+		addRecord(rec)
+	}); err != nil {
 		return err
 	}
-	if err := scanPairs(`SELECT jev_permissions,'' FROM run_steps WHERE jev_permissions NOT IN ('','[]','null')`, func(raw, _ string) {
+	// Claim columns already store hashed parts (raw or legacy alias).
+	if err := scan(`SELECT session_id,request_id FROM permission_reply_claims`, 2, func(v []string) {
+		addIdentity(permissionIdentity{
+			sessionHash: permissionClaimIDPart(v[0]),
+			requestHash: permissionClaimIDPart(v[1]),
+			hasSession:  true,
+		})
+	}); err != nil {
+		return err
+	}
+	if err := scan(`SELECT jev_permissions FROM run_steps WHERE jev_permissions NOT IN ('','[]','null')`, 1, func(v []string) {
 		var perms []JevPermissionDecision
-		if json.Unmarshal([]byte(raw), &perms) != nil {
+		if json.Unmarshal([]byte(v[0]), &perms) != nil {
 			return
 		}
-		for _, p := range perms {
-			add(p.SessionID, p.RequestID)
+		for _, perm := range perms {
+			addRecord(perm)
 		}
 	}); err != nil {
 		return err
 	}
-	if err := scanPairs(`SELECT session_id,ref_id FROM telemetry_events WHERE kind='permission'`, add); err != nil {
+	if err := scan(`SELECT session_id,session_hash,ref_id,ref_hash FROM telemetry_events WHERE kind='permission'`, 4, func(v []string) {
+		addRecord(JevPermissionDecision{SessionID: v[0], SessionHash: v[1], RequestID: v[2], RequestHash: v[3]})
+	}); err != nil {
 		return err
 	}
 	for key, parts := range identities {
@@ -618,26 +660,38 @@ func collectPermissionClearTombstonesTx(ctx context.Context, tx *sql.Tx, barrier
 }
 
 // permissionClearTombstoned reports whether this permission identity was
-// wiped by Vaciar aprendizaje. A tombstone recorded without a session (or a
-// lookup without one) matches on the request alone, fail-closed.
+// wiped by Vaciar aprendizaje. The raw key is checked first and the legacy
+// alias second; a tombstone recorded without a session (or a lookup
+// without one) matches on the request alone, fail-closed. A strong
+// tombstone for a distinct colliding id never matches: its request hash
+// differs from both lookup hashes.
 func (s *Store) permissionClearTombstoned(ctx context.Context, sessionID, requestID string) bool {
 	if strings.TrimSpace(requestID) == "" {
 		return false
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT claim_key,session_hash FROM permission_clear_tombstones WHERE request_hash=?`,
-		permissionClaimIDPart(requestID))
+	return s.permissionIdentityTombstoned(ctx, permissionIdentityFromRaw(sessionID, requestID))
+}
+
+func (s *Store) permissionIdentityTombstoned(ctx context.Context, id permissionIdentity) bool {
+	rows, err := s.db.QueryContext(ctx, `SELECT claim_key,session_hash,request_hash FROM permission_clear_tombstones WHERE request_hash IN (?,?)`,
+		id.requestHash, id.requestAlias)
 	if err != nil {
 		return false
 	}
 	defer rows.Close()
-	key := permissionClaimKey(sessionID, requestID)
-	emptySession := permissionClaimIDPart("")
+	keys := map[string]bool{}
+	for _, key := range id.claimKeys() {
+		keys[key] = true
+	}
+	emptySession := permissionRawIDHash("")
+	emptyAlias := permissionLegacyIDHash("")
 	for rows.Next() {
-		var storedKey, sessionHash string
-		if err := rows.Scan(&storedKey, &sessionHash); err != nil {
+		var storedKey, sessionHash, requestHash string
+		if err := rows.Scan(&storedKey, &sessionHash, &requestHash); err != nil {
 			return false
 		}
-		if storedKey == key || strings.TrimSpace(sessionID) == "" || sessionHash == emptySession {
+		_ = requestHash
+		if keys[storedKey] || sessionHash == emptySession || sessionHash == emptyAlias || !id.hasSession {
 			return true
 		}
 	}
@@ -872,6 +926,12 @@ func (s *Store) PurgeOldTelemetry(ctx context.Context, nowTime time.Time) (Telem
 }
 
 func sanitizeTelemetryEvent(e TelemetryEvent) TelemetryEvent {
+	if !isPermissionIDHash(e.SessionHash) && strings.TrimSpace(e.SessionID) != "" {
+		e.SessionHash = permissionRawIDHash(e.SessionID)
+	}
+	if !isPermissionIDHash(e.RefHash) && strings.TrimSpace(e.RefID) != "" {
+		e.RefHash = permissionRawIDHash(e.RefID)
+	}
 	e.ID = RedactJevText(e.ID)
 	e.ProjectID = RedactJevText(e.ProjectID)
 	e.RunID = RedactJevText(e.RunID)
@@ -948,9 +1008,9 @@ func (s *Store) RecordTelemetryEvent(ctx context.Context, e TelemetryEvent) erro
 	if e.ResolvedAt != nil {
 		resolved = stamp(*e.ResolvedAt)
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO telemetry_events(id,project_id,run_id,step_id,session_id,kind,actor,ref_id,decision,wait_ms,created_at,resolved_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-		e.ID, e.ProjectID, e.RunID, e.StepID, e.SessionID, e.Kind, e.Actor, e.RefID, e.Decision, e.WaitMS, stamp(e.CreatedAt), resolved)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO telemetry_events(id,project_id,run_id,step_id,session_id,session_hash,kind,actor,ref_id,ref_hash,decision,wait_ms,created_at,resolved_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		e.ID, e.ProjectID, e.RunID, e.StepID, e.SessionID, e.SessionHash, e.Kind, e.Actor, e.RefID, e.RefHash, e.Decision, e.WaitMS, stamp(e.CreatedAt), resolved)
 	return err
 }
 
@@ -963,9 +1023,9 @@ func (s *Store) OpenTelemetryEventID(ctx context.Context, e TelemetryEvent) (str
 		e.CreatedAt = now()
 	}
 	e = sanitizeTelemetryEvent(e)
-	_, err := s.db.ExecContext(ctx, `INSERT INTO telemetry_events(id,project_id,run_id,step_id,session_id,kind,actor,ref_id,decision,wait_ms,created_at,resolved_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL)`,
-		e.ID, e.ProjectID, e.RunID, e.StepID, e.SessionID, e.Kind, e.Actor, e.RefID, e.Decision, 0, stamp(e.CreatedAt))
+	_, err := s.db.ExecContext(ctx, `INSERT INTO telemetry_events(id,project_id,run_id,step_id,session_id,session_hash,kind,actor,ref_id,ref_hash,decision,wait_ms,created_at,resolved_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)`,
+		e.ID, e.ProjectID, e.RunID, e.StepID, e.SessionID, e.SessionHash, e.Kind, e.Actor, e.RefID, e.RefHash, e.Decision, 0, stamp(e.CreatedAt))
 	return e.ID, err
 }
 
@@ -1005,42 +1065,96 @@ func (s *Store) TelemetryEventWaitMS(ctx context.Context, id string) int {
 	return ms
 }
 
+// permissionEventMatch reports how strongly an identity matches one
+// telemetry event row. Events carry hash columns; legacy rows without
+// them match through the redacted alias only.
+func permissionEventMatch(id permissionIdentity, sessionID, sessionHash, refID, refHash string) int {
+	rec := JevPermissionDecision{SessionID: sessionID, SessionHash: sessionHash, RequestID: refID, RequestHash: refHash}
+	return id.matchRecord(rec)
+}
+
+type permissionEventRow struct {
+	id, runID, sessionID, sessionHash, refID, refHash, actor, decision, created string
+	resolved                                                                    sql.NullString
+	strength                                                                    int
+}
+
+// permissionEventsForIdentity loads permission events matching an identity
+// (strong raw-hash matches win; alias matches are returned only when no
+// strong match exists), newest first.
+func (s *Store) permissionEventsForIdentity(ctx context.Context, id permissionIdentity) ([]permissionEventRow, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,run_id,session_id,session_hash,ref_id,ref_hash,actor,decision,created_at,resolved_at
+		FROM telemetry_events WHERE kind='permission' AND (ref_hash IN (?,?) OR ref_id=?) ORDER BY created_at DESC`,
+		id.requestHash, id.requestAlias, id.requestRedacted)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var strong, alias []permissionEventRow
+	for rows.Next() {
+		var e permissionEventRow
+		if err := rows.Scan(&e.id, &e.runID, &e.sessionID, &e.sessionHash, &e.refID, &e.refHash, &e.actor, &e.decision, &e.created, &e.resolved); err != nil {
+			return nil, err
+		}
+		e.strength = permissionEventMatch(id, e.sessionID, e.sessionHash, e.refID, e.refHash)
+		switch e.strength {
+		case permissionMatchStrong:
+			strong = append(strong, e)
+		case permissionMatchAlias:
+			alias = append(alias, e)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(strong) > 0 {
+		return strong, nil
+	}
+	return alias, nil
+}
+
 // ResolveOpenTelemetryEvent closes the latest open permission event matching a
-// run or assistant session.
+// run or assistant session. Matching is by raw-id identity hash, so two
+// permissions whose ids redact to the same placeholder never cross-resolve;
+// legacy alias-only events resolve only when exactly one open candidate
+// exists (otherwise the raw id is irrecoverable and guessing would
+// misattribute the decision).
 func (s *Store) ResolveOpenTelemetryEvent(ctx context.Context, runID, sessionID, refID, actor, decision string) error {
-	// Events store every id redacted; canonicalize raw caller ids the same
-	// way so secret/path-like ids still match their open event.
-	runID, sessionID, refID = RedactJevText(runID), RedactJevText(sessionID), RedactJevText(refID)
-	query := `SELECT id,created_at FROM telemetry_events WHERE kind='permission' AND ref_id=? AND resolved_at IS NULL`
-	args := []any{refID}
-	if strings.TrimSpace(runID) != "" {
-		query += ` AND run_id=?`
-		args = append(args, runID)
-	} else if strings.TrimSpace(sessionID) != "" {
-		query += ` AND session_id=?`
-		args = append(args, sessionID)
-	}
-	query += ` ORDER BY created_at DESC LIMIT 1`
-	var id, created string
-	err := s.db.QueryRowContext(ctx, query, args...).Scan(&id, &created)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
+	id := permissionIdentityFromRaw(sessionID, refID)
+	events, err := s.permissionEventsForIdentity(ctx, id)
 	if err != nil {
 		return err
 	}
+	var open []permissionEventRow
+	for _, e := range events {
+		if e.resolved.Valid && strings.TrimSpace(e.resolved.String) != "" {
+			continue
+		}
+		if strings.TrimSpace(runID) != "" && e.runID != RedactJevText(runID) {
+			continue
+		}
+		open = append(open, e)
+	}
+	if len(open) == 0 {
+		return nil
+	}
+	if open[0].strength == permissionMatchAlias && len(open) > 1 {
+		return nil // ambiguous legacy alias: fail closed, resolve none
+	}
 	resolved := now()
-	wait := int(resolved.Sub(parseStamp(created)).Milliseconds())
+	wait := int(resolved.Sub(parseStamp(open[0].created)).Milliseconds())
 	if wait < 0 {
 		wait = 0
 	}
-	return s.ResolveTelemetryEventID(ctx, id, actor, decision, resolved, wait)
+	return s.ResolveTelemetryEventID(ctx, open[0].id, actor, decision, resolved, wait)
 }
 
 type securityPermissionRecord struct {
 	ID            string     `json:"id,omitempty"`
 	RequestID     string     `json:"request_id"`
 	SessionID     string     `json:"session_id,omitempty"`
+	SessionHash   string     `json:"session_hash,omitempty"`
+	RequestHash   string     `json:"request_hash,omitempty"`
 	Risk          string     `json:"risk,omitempty"`
 	Probability   float64    `json:"probability,omitempty"`
 	Allowlisted   bool       `json:"allowlisted"`
@@ -1054,9 +1168,11 @@ type securityPermissionRecord struct {
 }
 
 func securityPermissionMinimal(rec JevPermissionDecision) securityPermissionRecord {
+	stampPermissionIdentity(&rec)
 	rec = sanitizePermissionDecision(rec)
 	out := securityPermissionRecord{
 		ID: rec.ID, RequestID: rec.RequestID, SessionID: rec.SessionID,
+		SessionHash: rec.SessionHash, RequestHash: rec.RequestHash,
 		Risk: rec.Risk, Probability: rec.Probability,
 		Allowlisted: rec.Allowlisted, Destructive: rec.Destructive, AutoApproved: rec.AutoApproved,
 		ReplyState:    rec.ReplyState,
@@ -1085,6 +1201,7 @@ func (s *Store) SaveSecurityPermissionAudit(ctx context.Context, rec JevPermissi
 	if rec.CreatedAt.IsZero() {
 		rec.CreatedAt = now()
 	}
+	stampPermissionIdentity(&rec)
 	rec = sanitizePermissionDecision(rec)
 	projectID, runID, stepID = RedactJevText(projectID), RedactJevText(runID), RedactJevText(stepID)
 	raw, err := encodeSecurityPermission(rec)
@@ -1108,31 +1225,51 @@ func (s *Store) SaveSecurityPermissionAudit(ctx context.Context, rec JevPermissi
 			return err
 		}
 	}
-	// A late save from the original auto-approval attempt must never erase
-	// a human takeover that already resolved this record.
-	if strings.TrimSpace(rec.HumanDecision) == "" && rec.ResolvedAt == nil {
-		var existingRaw, existingHuman string
+	// The first human decision is final: a late save (auto-approval attempt
+	// or a second, different human decision) must never erase or overwrite
+	// a human takeover that already resolved this record. Re-saving the
+	// same decision is idempotent and keeps the original resolution time.
+	{
+		var existingRaw, existingHuman, existingSessionHash, existingRequestHash string
 		var existingResolved sql.NullString
-		err := tx.QueryRowContext(ctx, `SELECT record,human_decision,resolved_at FROM security_permission_audits WHERE id=?`, rec.ID).
-			Scan(&existingRaw, &existingHuman, &existingResolved)
+		err := tx.QueryRowContext(ctx, `SELECT record,human_decision,resolved_at,session_hash,request_hash FROM security_permission_audits WHERE id=?`, rec.ID).
+			Scan(&existingRaw, &existingHuman, &existingResolved, &existingSessionHash, &existingRequestHash)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 		if err == nil {
 			var existing JevPermissionDecision
 			_ = json.Unmarshal([]byte(existingRaw), &existing)
-			if strings.TrimSpace(existingHuman) != "" || existing.HumanDecision != "" ||
-				(existingResolved.Valid && strings.TrimSpace(existingResolved.String) != "") || existing.ResolvedAt != nil {
+			overlaySecurityColumns(&existing, existingHuman, existingResolved)
+			if isPermissionClaimHash(existingSessionHash, permissionRawHashPrefix) {
+				rec.SessionHash = existingSessionHash
+			}
+			if isPermissionClaimHash(existingRequestHash, permissionRawHashPrefix) {
+				rec.RequestHash = existingRequestHash
+			}
+			if strings.TrimSpace(existing.HumanDecision) != "" {
+				if strings.TrimSpace(rec.HumanDecision) != strings.TrimSpace(existing.HumanDecision) {
+					return nil
+				}
+				rec.ResolvedAt = existing.ResolvedAt
+				if existing.WaitMS != 0 {
+					rec.WaitMS = existing.WaitMS
+				}
+				raw, err = encodeSecurityPermission(rec)
+				if err != nil {
+					return err
+				}
+			} else if existing.ResolvedAt != nil && strings.TrimSpace(rec.HumanDecision) == "" && rec.ResolvedAt == nil {
 				return nil
 			}
 		}
 	}
 	id := rec.ID
 	created := rec.CreatedAt
-	if _, err := tx.ExecContext(ctx, `INSERT INTO security_permission_audits(id,project_id,run_id,step_id,session_id,request_id,record,created_at,updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id, run_id=excluded.run_id, step_id=excluded.step_id, session_id=excluded.session_id, request_id=excluded.request_id, record=excluded.record, updated_at=excluded.updated_at`,
-		id, projectID, runID, stepID, rec.SessionID, rec.RequestID, string(raw), stamp(created), stamp(now())); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO security_permission_audits(id,project_id,run_id,step_id,session_id,request_id,session_hash,request_hash,record,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id, run_id=excluded.run_id, step_id=excluded.step_id, session_id=excluded.session_id, request_id=excluded.request_id, session_hash=excluded.session_hash, request_hash=excluded.request_hash, record=excluded.record, updated_at=excluded.updated_at`,
+		id, projectID, runID, stepID, rec.SessionID, rec.RequestID, rec.SessionHash, rec.RequestHash, string(raw), stamp(created), stamp(now())); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1145,28 +1282,28 @@ func (s *Store) SaveSecurityPermissionAudit(ctx context.Context, rec JevPermissi
 // completed) claim blocks it: callers that legitimately roll back their own
 // in-flight reply must pass their owner token.
 func permissionRollbackBlockedTx(ctx context.Context, tx *sql.Tx, sessionID, requestID, claimOwner string) (bool, error) {
+	if strings.TrimSpace(requestID) == "" {
+		return false, nil
+	}
+	return permissionRollbackBlockedIdentityTx(ctx, tx, permissionIdentityFromRaw(sessionID, requestID), claimOwner)
+}
+
+func permissionRollbackBlockedIdentityTx(ctx context.Context, tx *sql.Tx, id permissionIdentity, claimOwner string) (bool, error) {
 	claimOwner = strings.TrimSpace(claimOwner)
-	requestID = strings.TrimSpace(requestID)
-	if requestID == "" {
-		return false, nil
-	}
-	var owner string
-	var active int
-	err := tx.QueryRowContext(ctx, `SELECT owner,active FROM permission_reply_claims WHERE claim_key=?`,
-		permissionClaimKey(sessionID, requestID)).Scan(&owner, &active)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
+	row, found, err := lookupPermissionClaimTx(ctx, tx, id)
 	if err != nil {
 		return false, err
 	}
-	if active == 0 {
+	if !found {
+		return false, nil
+	}
+	if row.active == 0 {
 		return true, nil
 	}
 	if claimOwner == "" {
 		return true, nil
 	}
-	return owner != permissionClaimOwnerHash(claimOwner), nil
+	return !permissionClaimOwnerMatches(row.owner, claimOwner), nil
 }
 
 // clearLearningAutoApprovalTx clears AutoApproved/Applied on the learned row
@@ -1269,20 +1406,21 @@ func rollbackSecurityLayerTx(ctx context.Context, tx *sql.Tx, record JevPermissi
 // are found by record id, falling back to request+session for legacy rows
 // whose row id differs. human=true when any matching JSON record already
 // carries a human decision or resolution.
-func rollbackAssistantLayerTx(ctx context.Context, tx *sql.Tx, record JevPermissionDecision, sessionID, requestID string) (human, changed bool, err error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id,session_id,record FROM assistant_permission_audits`)
+func rollbackAssistantLayerTx(ctx context.Context, tx *sql.Tx, record JevPermissionDecision, identity permissionIdentity) (human, changed bool, err error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id,session_id,session_hash,request_hash,record FROM assistant_permission_audits`)
 	if err != nil {
 		return false, false, err
 	}
 	type match struct {
-		id   string
-		rec  JevPermissionDecision
-		byID bool
+		id       string
+		rec      JevPermissionDecision
+		byID     bool
+		strength int
 	}
 	var matches []match
 	for rows.Next() {
-		var id, sid, raw string
-		if err := rows.Scan(&id, &sid, &raw); err != nil {
+		var id, sid, sessionHash, requestHash, raw string
+		if err := rows.Scan(&id, &sid, &sessionHash, &requestHash, &raw); err != nil {
 			rows.Close()
 			return false, false, err
 		}
@@ -1290,11 +1428,19 @@ func rollbackAssistantLayerTx(ctx context.Context, tx *sql.Tx, record JevPermiss
 		if json.Unmarshal([]byte(raw), &cur) != nil {
 			continue
 		}
-		byID := id == record.ID || cur.ID == record.ID
-		byRequest := requestID != "" && cur.RequestID == requestID &&
-			(sessionID == "" || sid == sessionID || cur.SessionID == sessionID)
-		if byID || byRequest {
-			matches = append(matches, match{id: id, rec: cur, byID: byID})
+		if cur.SessionID == "" {
+			cur.SessionID = sid
+		}
+		if cur.SessionHash == "" {
+			cur.SessionHash = sessionHash
+		}
+		if cur.RequestHash == "" {
+			cur.RequestHash = requestHash
+		}
+		byID := record.ID != "" && (id == record.ID || cur.ID == record.ID)
+		strength := identity.matchRecord(cur)
+		if byID || strength != permissionMatchNone {
+			matches = append(matches, match{id: id, rec: cur, byID: byID, strength: strength})
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -1302,16 +1448,27 @@ func rollbackAssistantLayerTx(ctx context.Context, tx *sql.Tx, record JevPermiss
 		return false, false, err
 	}
 	rows.Close()
-	// Prefer exact id matches when they exist; request matches are only a
-	// legacy fallback and must not clear a different decision reusing ids.
-	hasID := false
+	// Prefer exact id / strong identity matches; alias matches are only a
+	// legacy fallback. Several distinct alias-only records are ambiguous
+	// (raw id irrecoverable): abort fail-closed instead of clearing a
+	// different permission that redacts to the same placeholder.
+	hasStrong := false
 	for _, m := range matches {
-		if m.byID {
-			hasID = true
+		if m.byID || m.strength == permissionMatchStrong {
+			hasStrong = true
+		}
+	}
+	if !hasStrong {
+		seen := map[string]bool{}
+		for _, m := range matches {
+			seen[m.id] = true
+		}
+		if len(seen) > 1 {
+			return true, false, nil
 		}
 	}
 	for _, m := range matches {
-		if hasID && !m.byID {
+		if hasStrong && !m.byID && m.strength != permissionMatchStrong {
 			continue
 		}
 		if strings.TrimSpace(m.rec.HumanDecision) != "" || m.rec.ResolvedAt != nil {
@@ -1351,7 +1508,7 @@ func rollbackAssistantLayerTx(ctx context.Context, tx *sql.Tx, record JevPermiss
 // scans embedded records so a definitive failure cannot leave a step layer
 // still claiming the auto-approval was applied. human=true when a matching
 // embedded record already carries a human decision or resolution.
-func rollbackStepLayerTx(ctx context.Context, tx *sql.Tx, record JevPermissionDecision, runID, stepID, sessionID, requestID string) (human, changed bool, err error) {
+func rollbackStepLayerTx(ctx context.Context, tx *sql.Tx, record JevPermissionDecision, runID, stepID string, identity permissionIdentity) (human, changed bool, err error) {
 	query := `SELECT id,jev_permissions FROM run_steps WHERE jev_permissions NOT IN ('','[]','null')`
 	var args []any
 	if strings.TrimSpace(stepID) != "" {
@@ -1370,10 +1527,11 @@ func rollbackStepLayerTx(ctx context.Context, tx *sql.Tx, record JevPermissionDe
 		return false, false, err
 	}
 	type stepMatch struct {
-		id    string
-		perms []JevPermissionDecision
-		idxs  []int
-		byID  bool
+		id        string
+		perms     []JevPermissionDecision
+		idxs      []int
+		strengths map[int]int
+		byID      bool
 	}
 	var matches []stepMatch
 	for rows.Next() {
@@ -1387,21 +1545,22 @@ func rollbackStepLayerTx(ctx context.Context, tx *sql.Tx, record JevPermissionDe
 			continue
 		}
 		var idxs []int
+		strengths := map[int]int{}
 		byID := false
 		for i := range perms {
 			p := &perms[i]
 			idMatch := record.ID != "" && p.ID == record.ID
-			reqMatch := requestID != "" && p.RequestID == requestID &&
-				(sessionID == "" || p.SessionID == "" || p.SessionID == sessionID)
-			if idMatch || reqMatch {
+			strength := identity.matchRecord(*p)
+			if idMatch || strength != permissionMatchNone {
 				idxs = append(idxs, i)
+				strengths[i] = strength
 				if idMatch {
 					byID = true
 				}
 			}
 		}
 		if len(idxs) > 0 {
-			matches = append(matches, stepMatch{id: id, perms: perms, idxs: idxs, byID: byID})
+			matches = append(matches, stepMatch{id: id, perms: perms, idxs: idxs, strengths: strengths, byID: byID})
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -1409,20 +1568,33 @@ func rollbackStepLayerTx(ctx context.Context, tx *sql.Tx, record JevPermissionDe
 		return false, false, err
 	}
 	rows.Close()
-	hasID := false
+	hasStrong := false
 	for _, m := range matches {
 		if m.byID {
-			hasID = true
+			hasStrong = true
+		}
+		for _, strength := range m.strengths {
+			if strength == permissionMatchStrong {
+				hasStrong = true
+			}
+		}
+	}
+	if !hasStrong {
+		seen := map[string]bool{}
+		for _, m := range matches {
+			for _, i := range m.idxs {
+				seen[m.perms[i].ID] = true
+			}
+		}
+		if len(seen) > 1 {
+			return true, false, nil // ambiguous legacy alias: fail closed
 		}
 	}
 	for _, m := range matches {
-		if hasID && !m.byID {
-			continue
-		}
 		stepChanged := false
 		for _, i := range m.idxs {
 			p := &m.perms[i]
-			if hasID && p.ID != record.ID {
+			if hasStrong && p.ID != record.ID && m.strengths[i] != permissionMatchStrong {
 				continue
 			}
 			if strings.TrimSpace(p.HumanDecision) != "" || p.ResolvedAt != nil {
@@ -1467,21 +1639,16 @@ func (s *Store) RollbackPermissionAutoApproval(ctx context.Context, record JevPe
 	if strings.TrimSpace(record.ID) == "" {
 		return false, false, nil
 	}
+	stampPermissionIdentity(&record)
+	identity := permissionIdentityFromRecordAndRaw(record, sessionID, requestID)
 	record = sanitizePermissionDecision(record)
 	record.AutoApproved = false
-	sessionID, requestID = RedactJevText(sessionID), RedactJevText(requestID)
-	if requestID == "" {
-		requestID = record.RequestID
-	}
-	if sessionID == "" {
-		sessionID = record.SessionID
-	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	blocked, err := permissionRollbackBlockedTx(ctx, tx, sessionID, requestID, claimOwner)
+	blocked, err := permissionRollbackBlockedIdentityTx(ctx, tx, identity, claimOwner)
 	if err != nil {
 		return false, false, err
 	}
@@ -1495,14 +1662,14 @@ func (s *Store) RollbackPermissionAutoApproval(ctx context.Context, record JevPe
 	if human {
 		return false, false, nil // tx rollback discards any partial work
 	}
-	human, assistChanged, err := rollbackAssistantLayerTx(ctx, tx, record, sessionID, requestID)
+	human, assistChanged, err := rollbackAssistantLayerTx(ctx, tx, record, identity)
 	if err != nil {
 		return false, false, err
 	}
 	if human {
 		return false, false, nil
 	}
-	human, stepChanged, err := rollbackStepLayerTx(ctx, tx, record, runID, stepID, sessionID, requestID)
+	human, stepChanged, err := rollbackStepLayerTx(ctx, tx, record, runID, stepID, identity)
 	if err != nil {
 		return false, false, err
 	}
@@ -1527,21 +1694,16 @@ func (s *Store) RollbackAssistantPermissionAutoApproval(ctx context.Context, rec
 	if strings.TrimSpace(record.ID) == "" {
 		return false, nil
 	}
+	stampPermissionIdentity(&record)
+	identity := permissionIdentityFromRecordAndRaw(record, sessionID, requestID)
 	record = sanitizePermissionDecision(record)
 	record.AutoApproved = false
-	sessionID, requestID = RedactJevText(sessionID), RedactJevText(requestID)
-	if requestID == "" {
-		requestID = record.RequestID
-	}
-	if sessionID == "" {
-		sessionID = record.SessionID
-	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	blocked, err := permissionRollbackBlockedTx(ctx, tx, sessionID, requestID, claimOwner)
+	blocked, err := permissionRollbackBlockedIdentityTx(ctx, tx, identity, claimOwner)
 	if err != nil {
 		return false, err
 	}
@@ -1555,14 +1717,14 @@ func (s *Store) RollbackAssistantPermissionAutoApproval(ctx context.Context, rec
 	if human {
 		return false, nil
 	}
-	human, assistChanged, err := rollbackAssistantLayerTx(ctx, tx, record, sessionID, requestID)
+	human, assistChanged, err := rollbackAssistantLayerTx(ctx, tx, record, identity)
 	if err != nil {
 		return false, err
 	}
 	if human {
 		return false, nil
 	}
-	human, stepChanged, err := rollbackStepLayerTx(ctx, tx, record, "", "", sessionID, requestID)
+	human, stepChanged, err := rollbackStepLayerTx(ctx, tx, record, "", "", identity)
 	if err != nil {
 		return false, err
 	}
@@ -1600,65 +1762,26 @@ func (s *Store) RollbackAssistantPermissionAutoApproval(ctx context.Context, rec
 //
 // Learning is only re-applied when the security or step layer still shows
 // the auto-approval; a stale in-memory record alone cannot resurrect it.
-func markPermissionReplyStateTx(ctx context.Context, tx *sql.Tx, record *JevPermissionDecision, recordID, runID, stepID, sessionID, requestID, state string) (bool, error) {
-	sessionID, requestID = RedactJevText(sessionID), RedactJevText(requestID)
+func markPermissionReplyStateTx(ctx context.Context, tx *sql.Tx, record *JevPermissionDecision, recordID, runID, stepID string, identity permissionIdentity, state string) (bool, error) {
 	// --- Collect matching layers first; decide from all evidence. ---
 	type secMatch struct {
 		id        string
 		rec       JevPermissionDecision
 		humanCol  string
 		resolvedC sql.NullString
+		strength  int
+		byID      bool
 	}
-	var sec *secMatch
+	var secCandidates []secMatch
 	{
-		query := `SELECT id,record,human_decision,resolved_at FROM security_permission_audits WHERE `
-		var args []any
-		if strings.TrimSpace(recordID) != "" {
-			query += `id=?`
-			args = append(args, recordID)
-		} else {
-			query += `request_id=?`
-			args = append(args, requestID)
-			if strings.TrimSpace(runID) != "" {
-				query += ` AND run_id=?`
-				args = append(args, RedactJevText(runID))
-			} else if strings.TrimSpace(sessionID) != "" {
-				query += ` AND session_id=?`
-				args = append(args, sessionID)
-			}
-			query += ` ORDER BY created_at DESC LIMIT 1`
-		}
-		var id, raw, humanCol string
-		var resolvedC sql.NullString
-		err := tx.QueryRowContext(ctx, query, args...).Scan(&id, &raw, &humanCol, &resolvedC)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return false, err
-		}
-		if err == nil {
-			var cur JevPermissionDecision
-			if json.Unmarshal([]byte(raw), &cur) == nil {
-				overlaySecurityColumns(&cur, humanCol, resolvedC)
-				sec = &secMatch{id: id, rec: cur, humanCol: humanCol, resolvedC: resolvedC}
-				if recordID == "" {
-					recordID = id
-				}
-			}
-		}
-	}
-	type assistMatch struct {
-		id   string
-		rec  JevPermissionDecision
-		byID bool
-	}
-	var assists []assistMatch
-	{
-		rows, err := tx.QueryContext(ctx, `SELECT id,session_id,record FROM assistant_permission_audits`)
+		rows, err := tx.QueryContext(ctx, `SELECT id,run_id,session_id,request_id,session_hash,request_hash,record,human_decision,resolved_at,created_at FROM security_permission_audits ORDER BY created_at DESC`)
 		if err != nil {
 			return false, err
 		}
 		for rows.Next() {
-			var id, sid, raw string
-			if err := rows.Scan(&id, &sid, &raw); err != nil {
+			var id, rowRun, sid, rid, sessionHash, requestHash, raw, humanCol, created string
+			var resolvedC sql.NullString
+			if err := rows.Scan(&id, &rowRun, &sid, &rid, &sessionHash, &requestHash, &raw, &humanCol, &resolvedC, &created); err != nil {
 				rows.Close()
 				return false, err
 			}
@@ -1666,10 +1789,76 @@ func markPermissionReplyStateTx(ctx context.Context, tx *sql.Tx, record *JevPerm
 			if json.Unmarshal([]byte(raw), &cur) != nil {
 				continue
 			}
+			if cur.ID == "" {
+				cur.ID = id
+			}
+			if cur.SessionID == "" {
+				cur.SessionID = sid
+			}
+			if cur.RequestID == "" {
+				cur.RequestID = rid
+			}
+			if cur.SessionHash == "" {
+				cur.SessionHash = sessionHash
+			}
+			if cur.RequestHash == "" {
+				cur.RequestHash = requestHash
+			}
+			overlaySecurityColumns(&cur, humanCol, resolvedC)
+			byID := recordID != "" && id == recordID
+			strength := identity.matchRecord(cur)
+			if !byID && strength == permissionMatchNone {
+				continue
+			}
+			if !byID && strings.TrimSpace(runID) != "" && rowRun != "" && rowRun != RedactJevText(runID) {
+				continue
+			}
+			secCandidates = append(secCandidates, secMatch{id: id, rec: cur, humanCol: humanCol, resolvedC: resolvedC, strength: strength, byID: byID})
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return false, err
+		}
+		rows.Close()
+	}
+	type assistMatch struct {
+		id       string
+		rec      JevPermissionDecision
+		byID     bool
+		strength int
+	}
+	var assists []assistMatch
+	{
+		rows, err := tx.QueryContext(ctx, `SELECT id,session_id,session_hash,request_hash,record FROM assistant_permission_audits`)
+		if err != nil {
+			return false, err
+		}
+		for rows.Next() {
+			var id, sid, sessionHash, requestHash, raw string
+			if err := rows.Scan(&id, &sid, &sessionHash, &requestHash, &raw); err != nil {
+				rows.Close()
+				return false, err
+			}
+			var cur JevPermissionDecision
+			if json.Unmarshal([]byte(raw), &cur) != nil {
+				continue
+			}
+			if cur.ID == "" {
+				cur.ID = id
+			}
+			if cur.SessionID == "" {
+				cur.SessionID = sid
+			}
+			if cur.SessionHash == "" {
+				cur.SessionHash = sessionHash
+			}
+			if cur.RequestHash == "" {
+				cur.RequestHash = requestHash
+			}
 			byID := recordID != "" && (id == recordID || cur.ID == recordID)
-			byRequest := requestID != "" && cur.RequestID == requestID && (sessionID == "" || sid == sessionID || cur.SessionID == sessionID)
-			if byID || byRequest {
-				assists = append(assists, assistMatch{id: id, rec: cur, byID: byID})
+			strength := identity.matchRecord(cur)
+			if byID || strength != permissionMatchNone {
+				assists = append(assists, assistMatch{id: id, rec: cur, byID: byID, strength: strength})
 			}
 		}
 		if err := rows.Err(); err != nil {
@@ -1677,28 +1866,12 @@ func markPermissionReplyStateTx(ctx context.Context, tx *sql.Tx, record *JevPerm
 			return false, err
 		}
 		rows.Close()
-		// Distinct secret ids can redact to the same placeholder, so a
-		// request match may be a different permission. Exact id matches win.
-		hasID := false
-		for _, a := range assists {
-			if a.byID {
-				hasID = true
-			}
-		}
-		if hasID {
-			filtered := assists[:0]
-			for _, a := range assists {
-				if a.byID {
-					filtered = append(filtered, a)
-				}
-			}
-			assists = filtered
-		}
 	}
 	type stepMatch struct {
-		id    string
-		perms []JevPermissionDecision
-		idxs  []int
+		id        string
+		perms     []JevPermissionDecision
+		idxs      []int
+		strengths map[int]int
 	}
 	var steps []stepMatch
 	if strings.TrimSpace(stepID) != "" || strings.TrimSpace(runID) != "" {
@@ -1733,16 +1906,17 @@ func markPermissionReplyStateTx(ctx context.Context, tx *sql.Tx, record *JevPerm
 				continue
 			}
 			var idxs []int
+			strengths := map[int]int{}
 			for i := range perms {
 				p := &perms[i]
-				match := (recordID != "" && p.ID == recordID) ||
-					(requestID != "" && p.RequestID == requestID && (sessionID == "" || p.SessionID == "" || p.SessionID == sessionID))
-				if match {
+				strength := identity.matchRecord(*p)
+				if (recordID != "" && p.ID == recordID) || strength != permissionMatchNone {
 					idxs = append(idxs, i)
+					strengths[i] = strength
 				}
 			}
 			if len(idxs) > 0 {
-				steps = append(steps, stepMatch{id: id, perms: perms, idxs: idxs})
+				steps = append(steps, stepMatch{id: id, perms: perms, idxs: idxs, strengths: strengths})
 			}
 		}
 		if err := rows.Err(); err != nil {
@@ -1750,32 +1924,94 @@ func markPermissionReplyStateTx(ctx context.Context, tx *sql.Tx, record *JevPerm
 			return false, err
 		}
 		rows.Close()
-		// Exact id matches win over request matches (redacted-id collisions).
-		hasID := false
+	}
+
+	// --- Identity filtering across layers. ---
+	// Strong (raw-hash / exact record id) matches win over legacy alias
+	// matches. With no strong match, several distinct alias-only records
+	// are ambiguous (distinct ids redacting to one placeholder, raw form
+	// irrecoverable): stamp none of them rather than misattribute.
+	hasStrong := recordID != ""
+	for _, c := range secCandidates {
+		if c.byID || c.strength == permissionMatchStrong {
+			hasStrong = true
+		}
+	}
+	for _, a := range assists {
+		if a.byID || a.strength == permissionMatchStrong {
+			hasStrong = true
+		}
+	}
+	for _, st := range steps {
+		for _, i := range st.idxs {
+			if (recordID != "" && st.perms[i].ID == recordID) || st.strengths[i] == permissionMatchStrong {
+				hasStrong = true
+			}
+		}
+	}
+	var sec *secMatch
+	if hasStrong {
+		for i := range secCandidates {
+			if secCandidates[i].byID {
+				sec = &secCandidates[i]
+				break
+			}
+		}
+		if sec == nil {
+			for i := range secCandidates {
+				if secCandidates[i].strength == permissionMatchStrong {
+					sec = &secCandidates[i]
+					break
+				}
+			}
+		}
+		filtered := assists[:0]
+		for _, a := range assists {
+			if a.byID || a.strength == permissionMatchStrong {
+				filtered = append(filtered, a)
+			}
+		}
+		assists = filtered
+		for si := range steps {
+			filteredIdx := steps[si].idxs[:0]
+			for _, i := range steps[si].idxs {
+				if (recordID != "" && steps[si].perms[i].ID == recordID) || steps[si].strengths[i] == permissionMatchStrong {
+					filteredIdx = append(filteredIdx, i)
+				}
+			}
+			steps[si].idxs = filteredIdx
+		}
+	} else {
+		seen := map[string]bool{}
+		for _, c := range secCandidates {
+			seen[c.id] = true
+		}
+		for _, a := range assists {
+			seen[a.id] = true
+		}
 		for _, st := range steps {
 			for _, i := range st.idxs {
-				if recordID != "" && st.perms[i].ID == recordID {
-					hasID = true
-				}
+				seen[st.perms[i].ID] = true
 			}
 		}
-		if hasID {
-			for si := range steps {
-				filtered := steps[si].idxs[:0]
-				for _, i := range steps[si].idxs {
-					if steps[si].perms[i].ID == recordID {
-						filtered = append(filtered, i)
-					}
-				}
-				steps[si].idxs = filtered
-			}
+		delete(seen, "")
+		if len(seen) > 1 {
+			secCandidates, assists, steps = nil, nil, nil
+		} else if len(secCandidates) > 0 {
+			sec = &secCandidates[0]
 		}
+	}
+	if sec != nil && recordID == "" {
+		recordID = sec.id
 	}
 
 	// --- Decide from the collected evidence. ---
 	var humanDecision string
 	var humanResolved *time.Time
 	humanKnown := false
+	// The first human decision is final: when layers disagree, the
+	// earliest resolved decision is the one propagated, and a layer
+	// already carrying a different decision is never overwritten.
 	noteHuman := func(rec JevPermissionDecision) {
 		if strings.TrimSpace(rec.HumanDecision) == "" && rec.ResolvedAt == nil {
 			return
@@ -1786,11 +2022,15 @@ func markPermissionReplyStateTx(ctx context.Context, tx *sql.Tx, record *JevPerm
 			humanResolved = rec.ResolvedAt
 			return
 		}
+		if rec.ResolvedAt != nil && (humanResolved == nil || rec.ResolvedAt.Before(*humanResolved)) {
+			humanResolved = rec.ResolvedAt
+			if strings.TrimSpace(rec.HumanDecision) != "" {
+				humanDecision = strings.TrimSpace(rec.HumanDecision)
+			}
+			return
+		}
 		if humanDecision == "" {
 			humanDecision = strings.TrimSpace(rec.HumanDecision)
-		}
-		if humanResolved == nil {
-			humanResolved = rec.ResolvedAt
 		}
 	}
 	anyNotApplied := false
@@ -1826,6 +2066,10 @@ func markPermissionReplyStateTx(ctx context.Context, tx *sql.Tx, record *JevPerm
 	// apply stamps the effective state on one record, honoring definitive
 	// states already present on it.
 	apply := func(cur *JevPermissionDecision) bool {
+		if humanKnown && humanDecision != "" && strings.TrimSpace(cur.HumanDecision) != "" &&
+			strings.TrimSpace(cur.HumanDecision) != humanDecision {
+			return false // first decision final: never overwrite a different one
+		}
 		if humanKnown {
 			already := (humanDecision == "" || cur.HumanDecision == humanDecision) &&
 				(humanResolved == nil || (cur.ResolvedAt != nil && cur.ResolvedAt.Equal(*humanResolved))) &&
@@ -1893,9 +2137,10 @@ func markPermissionReplyStateTx(ctx context.Context, tx *sql.Tx, record *JevPerm
 			}
 			var res sql.Result
 			if humanKnown {
-				// Fuse columns and JSON both ways.
+				// Fuse columns and JSON both ways, without overwriting a
+				// different decision already stored in the columns.
 				humanCol := humanDecision
-				if humanCol == "" {
+				if humanCol == "" || (strings.TrimSpace(sec.humanCol) != "" && strings.TrimSpace(sec.humanCol) != humanCol) {
 					humanCol = sec.humanCol
 				}
 				var resolvedArg any
@@ -2014,13 +2259,15 @@ func (s *Store) markPermissionAutoApprovalState(ctx context.Context, record JevP
 	if strings.TrimSpace(record.ID) == "" && strings.TrimSpace(record.RequestID) == "" {
 		return nil
 	}
+	stampPermissionIdentity(&record)
+	identity := permissionIdentityFromRecordAndRaw(record, record.SessionID, record.RequestID)
 	record = sanitizePermissionDecision(record)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := markPermissionReplyStateTx(ctx, tx, &record, record.ID, runID, stepID, record.SessionID, record.RequestID, state); err != nil {
+	if _, err := markPermissionReplyStateTx(ctx, tx, &record, record.ID, runID, stepID, identity, state); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -2034,39 +2281,85 @@ func (s *Store) markPermissionAutoApprovalState(ctx context.Context, record JevP
 // never without a trace. Its CreatedAt is the claim origin, so the learning
 // barrier still recognises a reply that started before Vaciar aprendizaje.
 func (s *Store) MarkPermissionReplyUncertain(ctx context.Context, projectID, runID, sessionID, requestID string) error {
-	// Layers store session/request redacted; canonicalize raw caller ids so
-	// a secret/path-like id stamps the original trace instead of creating a
-	// second minimal security row beside it.
-	sessionID, requestID = RedactJevText(sessionID), RedactJevText(requestID)
 	if strings.TrimSpace(requestID) == "" {
 		return nil
 	}
+	// Match by raw-id identity: a secret/path-like id stamps its original
+	// trace, never a distinct permission redacting to the same placeholder.
+	identity := permissionIdentityFromRaw(sessionID, requestID)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var secID string
-	query := `SELECT id FROM security_permission_audits WHERE request_id=?`
-	args := []any{requestID}
-	if strings.TrimSpace(runID) != "" {
-		query += ` AND run_id=?`
-		args = append(args, RedactJevText(runID))
-	} else if strings.TrimSpace(sessionID) != "" {
-		query += ` AND session_id=?`
-		args = append(args, sessionID)
+	type candidate struct {
+		id       string
+		runID    string
+		strength int
 	}
-	query += ` ORDER BY created_at DESC LIMIT 1`
-	err = tx.QueryRowContext(ctx, query, args...).Scan(&secID)
-	if errors.Is(err, sql.ErrNoRows) && strings.TrimSpace(runID) != "" && strings.TrimSpace(sessionID) != "" {
-		// Cross-route takeover: the audit may carry no run id (assistant).
-		err = tx.QueryRowContext(ctx, `SELECT id FROM security_permission_audits WHERE request_id=? AND session_id=? ORDER BY created_at DESC LIMIT 1`,
-			requestID, sessionID).Scan(&secID)
-	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	var candidates []candidate
+	rows, err := tx.QueryContext(ctx, `SELECT id,run_id,session_id,request_id,session_hash,request_hash,record FROM security_permission_audits ORDER BY created_at DESC`)
+	if err != nil {
 		return err
 	}
-	if errors.Is(err, sql.ErrNoRows) {
+	for rows.Next() {
+		var id, rowRun, sid, rid, sessionHash, requestHash, raw string
+		if err := rows.Scan(&id, &rowRun, &sid, &rid, &sessionHash, &requestHash, &raw); err != nil {
+			rows.Close()
+			return err
+		}
+		var cur JevPermissionDecision
+		_ = json.Unmarshal([]byte(raw), &cur)
+		if cur.SessionID == "" {
+			cur.SessionID = sid
+		}
+		if cur.RequestID == "" {
+			cur.RequestID = rid
+		}
+		if cur.SessionHash == "" {
+			cur.SessionHash = sessionHash
+		}
+		if cur.RequestHash == "" {
+			cur.RequestHash = requestHash
+		}
+		if strength := identity.matchRecord(cur); strength != permissionMatchNone {
+			candidates = append(candidates, candidate{id: id, runID: rowRun, strength: strength})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	secID := ""
+	// Strong matches first, preferring the caller's run; a unique legacy
+	// alias match next. Ambiguous alias candidates are left untouched and
+	// a fresh minimal row carries this permission's uncertain trace.
+	for _, wantStrength := range []int{permissionMatchStrong, permissionMatchAlias} {
+		var pool []candidate
+		for _, c := range candidates {
+			if c.strength == wantStrength {
+				pool = append(pool, c)
+			}
+		}
+		if len(pool) == 0 {
+			continue
+		}
+		if wantStrength == permissionMatchAlias && len(pool) > 1 {
+			break
+		}
+		secID = pool[0].id
+		if strings.TrimSpace(runID) != "" {
+			for _, c := range pool {
+				if c.runID == RedactJevText(runID) {
+					secID = c.id
+					break
+				}
+			}
+		}
+		break
+	}
+	if secID == "" {
 		created := now()
 		if origin, ok := permissionClaimOriginTx(ctx, tx, sessionID, requestID); ok && !origin.IsZero() {
 			created = origin
@@ -2075,19 +2368,21 @@ func (s *Store) MarkPermissionReplyUncertain(ctx context.Context, projectID, run
 			ID: newID(), RequestID: requestID, SessionID: sessionID,
 			ReplyState: PermissionReplyStateUncertain, CreatedAt: created,
 		}
+		stampPermissionIdentity(&rec)
 		raw, err := encodeSecurityPermission(rec)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO security_permission_audits(id,project_id,run_id,step_id,session_id,request_id,record,created_at,updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?)`,
-			rec.ID, RedactJevText(projectID), RedactJevText(runID), "", RedactJevText(sessionID), RedactJevText(requestID),
+		clean := sanitizePermissionDecision(rec)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO security_permission_audits(id,project_id,run_id,step_id,session_id,request_id,session_hash,request_hash,record,created_at,updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+			rec.ID, RedactJevText(projectID), RedactJevText(runID), "", clean.SessionID, clean.RequestID, rec.SessionHash, rec.RequestHash,
 			string(raw), stamp(created), stamp(now())); err != nil {
 			return err
 		}
 		secID = rec.ID
 	}
-	if _, err := markPermissionReplyStateTx(ctx, tx, nil, secID, runID, "", sessionID, requestID, PermissionReplyStateUncertain); err != nil {
+	if _, err := markPermissionReplyStateTx(ctx, tx, nil, secID, runID, "", identity, PermissionReplyStateUncertain); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -2095,40 +2390,63 @@ func (s *Store) MarkPermissionReplyUncertain(ctx context.Context, projectID, run
 
 // permissionClaimOriginTx returns when the reply claim for a request first
 // appeared (created_at, falling back to claimed_at for legacy rows). A
-// takeover or renew updates claimed_at but never the origin.
+// takeover or renew updates claimed_at but never the origin. Lookup is by
+// raw-id identity, falling back to the legacy alias; with an empty session
+// it matches on the request alone (raw hash first, alias second).
 func permissionClaimOriginTx(ctx context.Context, tx *sql.Tx, sessionID, requestID string) (time.Time, bool) {
-	var createdRaw, claimedRaw string
-	query := `SELECT created_at,claimed_at FROM permission_reply_claims WHERE request_id=?`
-	args := []any{permissionClaimIDPart(requestID)}
-	if strings.TrimSpace(sessionID) != "" {
-		query += ` AND session_id=?`
-		args = append(args, permissionClaimIDPart(sessionID))
+	return permissionClaimOriginIdentityTx(ctx, tx, permissionIdentityFromRaw(sessionID, requestID))
+}
+
+func permissionClaimOriginIdentityTx(ctx context.Context, tx *sql.Tx, id permissionIdentity) (time.Time, bool) {
+	queries := []struct {
+		query string
+		args  []any
+	}{}
+	if id.hasSession {
+		for _, key := range id.claimKeys() {
+			queries = append(queries, struct {
+				query string
+				args  []any
+			}{`SELECT created_at,claimed_at FROM permission_reply_claims WHERE claim_key=?`, []any{key}})
+		}
+	} else {
+		for _, part := range []string{id.requestHash, id.requestAlias} {
+			queries = append(queries, struct {
+				query string
+				args  []any
+			}{`SELECT created_at,claimed_at FROM permission_reply_claims WHERE request_id=? ORDER BY claimed_at DESC LIMIT 1`, []any{part}})
+		}
 	}
-	query += ` ORDER BY claimed_at DESC LIMIT 1`
-	if err := tx.QueryRowContext(ctx, query, args...).Scan(&createdRaw, &claimedRaw); err != nil {
-		return time.Time{}, false
+	for _, q := range queries {
+		var createdRaw, claimedRaw string
+		if err := tx.QueryRowContext(ctx, q.query, q.args...).Scan(&createdRaw, &claimedRaw); err != nil {
+			continue
+		}
+		if t := parseStamp(strings.TrimSpace(createdRaw)); !t.IsZero() {
+			return t, true
+		}
+		t := parseStamp(strings.TrimSpace(claimedRaw))
+		return t, !t.IsZero()
 	}
-	if t := parseStamp(strings.TrimSpace(createdRaw)); !t.IsZero() {
-		return t, true
-	}
-	t := parseStamp(strings.TrimSpace(claimedRaw))
-	return t, !t.IsZero()
+	return time.Time{}, false
 }
 
 // Claim identity is never stored raw. Session/request ids may themselves be
 // secret- or path-like, and the owner is a random token whose raw value in
 // the DB would let anyone with DB access impersonate the claim holder. Every
-// claim column therefore stores a hash of the redacted form: deriving from
-// RedactJevText (not the raw id) keeps claims matching the audit layers,
-// which store session/request redacted, and keeps a legacy claim redacted at
-// Open matching future lookups with the original ids. Distinct secret-like
-// ids that redact to the same placeholder collide, exactly as they already
-// do in the audit layers; the claim fails closed (duplicate guard) rather
-// than leaking. The transforms are idempotent on already-hashed values so
-// stored rows can be re-keyed (ghost reconcile, clear, legacy sanitize)
-// without double-hashing.
+// claim column therefore stores a hash of the RAW id ("h2:"): distinct
+// secret-like ids that redact to the same placeholder get distinct claims
+// and never block or complete each other. Claims written before raw hashes
+// existed carry the legacy alias hash of the redacted form ("h1:"); lookups
+// fall back to the alias only when no raw claim exists, and an owned
+// renew/complete (which proves the raw identity) migrates the alias row to
+// the raw key. A completed alias claim with no owner proof keeps blocking
+// fail-closed: its raw id is irrecoverable, and a duplicate reply is worse
+// than blocking a distinct permission. The transforms are idempotent on
+// already-hashed values so stored rows can be re-keyed without
+// double-hashing.
 const (
-	permissionClaimIDPrefix    = "h1:"
+	permissionClaimIDPrefix    = permissionLegacyHashPrefix
 	permissionClaimOwnerPrefix = "o1:"
 )
 
@@ -2144,22 +2462,22 @@ func isPermissionClaimHash(value, prefix string) bool {
 	return true
 }
 
+// permissionClaimHash hashes the redacted form; kept for legacy alias
+// derivation in the legacy sanitize path.
 func permissionClaimHash(prefix, value string) string {
-	sum := sha256.Sum256([]byte(RedactJevText(strings.TrimSpace(value))))
-	return prefix + hex.EncodeToString(sum[:])
+	return permissionHashOf(prefix, RedactJevText(strings.TrimSpace(value)))
 }
 
-// permissionClaimIDPart is the stored form of a session/request id.
+// permissionClaimIDPart is the stored form of a session/request id: the
+// raw-id hash (or the legacy alias when the id already carries a redaction
+// placeholder and its raw form is gone).
 func permissionClaimIDPart(id string) string {
-	id = strings.TrimSpace(id)
-	if isPermissionClaimHash(id, permissionClaimIDPrefix) {
-		return id
-	}
-	return permissionClaimHash(permissionClaimIDPrefix, id)
+	return permissionRawIDHash(strings.TrimSpace(id))
 }
 
-// permissionClaimOwnerHash is the stored form of an owner token. An empty
-// owner stays empty so legacy empty-owner rows keep their meaning.
+// permissionClaimOwnerHash is the stored form of an owner token: hash of
+// the raw token. An empty owner stays empty so legacy empty-owner rows
+// keep their meaning.
 func permissionClaimOwnerHash(owner string) string {
 	owner = strings.TrimSpace(owner)
 	if owner == "" {
@@ -2168,11 +2486,72 @@ func permissionClaimOwnerHash(owner string) string {
 	if isPermissionClaimHash(owner, permissionClaimOwnerPrefix) {
 		return owner
 	}
-	return permissionClaimHash(permissionClaimOwnerPrefix, owner)
+	return permissionHashOf(permissionClaimOwnerPrefix, owner)
+}
+
+// permissionClaimOwnerMatches reports whether a stored owner hash belongs
+// to this token, accepting the legacy form (hash of the redacted token)
+// that older rows may carry.
+func permissionClaimOwnerMatches(stored, owner string) bool {
+	owner = strings.TrimSpace(owner)
+	if owner == "" || stored == "" {
+		return false
+	}
+	if stored == permissionClaimOwnerHash(owner) {
+		return true
+	}
+	return stored == permissionHashOf(permissionClaimOwnerPrefix, RedactJevText(owner))
 }
 
 func permissionClaimKey(sessionID, requestID string) string {
 	return permissionClaimIDPart(sessionID) + "/" + permissionClaimIDPart(requestID)
+}
+
+type permissionClaimRow struct {
+	key, owner, sessionPart, requestPart string
+	active                               int
+	claimedAt, createdAt                 string
+	legacy                               bool // found through the alias key
+}
+
+// lookupPermissionClaimTx finds the claim for an identity: raw key first,
+// legacy alias key as fallback.
+func lookupPermissionClaimTx(ctx context.Context, tx *sql.Tx, id permissionIdentity) (permissionClaimRow, bool, error) {
+	for i, key := range id.claimKeys() {
+		var row permissionClaimRow
+		err := tx.QueryRowContext(ctx, `SELECT claim_key,owner,session_id,request_id,active,claimed_at,created_at FROM permission_reply_claims WHERE claim_key=?`, key).
+			Scan(&row.key, &row.owner, &row.sessionPart, &row.requestPart, &row.active, &row.claimedAt, &row.createdAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return row, false, err
+		}
+		row.legacy = i > 0
+		return row, true, nil
+	}
+	return permissionClaimRow{}, false, nil
+}
+
+// migratePermissionClaimTx re-keys a legacy alias claim to the raw
+// identity, preserving owner/state/origin. Only called with owner proof
+// (renew/complete) or on takeover of an expired alias claim, where the
+// raw identity is known to be the one now answering.
+func migratePermissionClaimTx(ctx context.Context, tx *sql.Tx, row permissionClaimRow, id permissionIdentity) (string, error) {
+	rawKey := id.sessionHash + "/" + id.requestHash
+	if row.key == rawKey {
+		return rawKey, nil
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM permission_reply_claims WHERE claim_key=?`, row.key); err != nil {
+		return "", err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO permission_reply_claims(claim_key,owner,session_id,request_id,active,claimed_at,created_at)
+		VALUES(?,?,?,?,?,?,?)
+		ON CONFLICT(claim_key) DO NOTHING`,
+		rawKey, row.owner, id.sessionHash, id.requestHash, row.active, row.claimedAt, row.createdAt); err != nil {
+		return "", err
+	}
+	return rawKey, nil
 }
 
 // PermissionClaimTTL bounds an in-flight reply claim. A completed claim stays
@@ -2203,6 +2582,8 @@ func permissionClaimExpiredAt(claimed, nowTime time.Time) bool {
 // ClaimPermissionReply atomically claims the single reply for a permission
 // request. Exactly one auto/human caller can answer it; completed claims block
 // duplicates forever, while expired in-flight claims can be taken over.
+// Distinct raw ids that redact to the same placeholder claim independently;
+// only a legacy alias claim (raw id irrecoverable) can block fail-closed.
 func (s *Store) ClaimPermissionReply(ctx context.Context, sessionID, requestID, owner string) (bool, error) {
 	requestID = strings.TrimSpace(requestID)
 	sessionID = strings.TrimSpace(sessionID)
@@ -2213,41 +2594,49 @@ func (s *Store) ClaimPermissionReply(ctx context.Context, sessionID, requestID, 
 	if owner == "" {
 		owner = NewPermissionClaimOwner("caller")
 	}
-	key := permissionClaimKey(sessionID, requestID)
+	id := permissionIdentityFromRaw(sessionID, requestID)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	nowTime := now()
-	var active int
-	var claimedRaw, createdRaw string
-	err = tx.QueryRowContext(ctx, `SELECT active, claimed_at, created_at FROM permission_reply_claims WHERE claim_key=?`, key).Scan(&active, &claimedRaw, &createdRaw)
-	if errors.Is(err, sql.ErrNoRows) {
+	row, found, err := lookupPermissionClaimTx(ctx, tx, id)
+	if err != nil {
+		return false, err
+	}
+	if !found {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO permission_reply_claims(claim_key,owner,session_id,request_id,active,claimed_at,created_at) VALUES(?,?,?,?,1,?,?)`,
-			key, permissionClaimOwnerHash(owner), permissionClaimIDPart(sessionID), permissionClaimIDPart(requestID), stamp(nowTime), stamp(nowTime)); err != nil {
+			id.sessionHash+"/"+id.requestHash, permissionClaimOwnerHash(owner), id.sessionHash, id.requestHash, stamp(nowTime), stamp(nowTime)); err != nil {
 			return false, err
 		}
 		return true, tx.Commit()
 	}
-	if err != nil {
-		return false, err
-	}
-	if active == 0 {
+	if row.active == 0 {
 		return false, nil
 	}
-	if !permissionClaimExpiredAt(parseStamp(claimedRaw), nowTime) {
+	if !permissionClaimExpiredAt(parseStamp(row.claimedAt), nowTime) {
 		return false, nil
 	}
 	// Takeover: the lease restarts but the claim origin (created_at) is
 	// preserved so the learning barrier can tell a pre-wipe request apart
 	// from a genuinely new one. Legacy rows fall back to their claimed_at.
-	origin := strings.TrimSpace(createdRaw)
+	// An expired legacy alias claim is migrated to the raw identity: the
+	// takeover proves which raw permission is answering now, and the alias
+	// stops blocking distinct colliding permissions.
+	origin := strings.TrimSpace(row.createdAt)
 	if origin == "" {
-		origin = claimedRaw
+		origin = row.claimedAt
+	}
+	key := row.key
+	if row.legacy {
+		key, err = migratePermissionClaimTx(ctx, tx, row, id)
+		if err != nil {
+			return false, err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE permission_reply_claims SET owner=?, session_id=?, request_id=?, active=1, claimed_at=?, created_at=? WHERE claim_key=?`,
-		permissionClaimOwnerHash(owner), permissionClaimIDPart(sessionID), permissionClaimIDPart(requestID), stamp(nowTime), origin, key); err != nil {
+		permissionClaimOwnerHash(owner), id.sessionHash, id.requestHash, stamp(nowTime), origin, key); err != nil {
 		return false, err
 	}
 	return true, tx.Commit()
@@ -2257,19 +2646,21 @@ func (s *Store) ClaimPermissionReply(ctx context.Context, sessionID, requestID, 
 // and safe rollback decisions. The owner is the stored hash, never the raw
 // token; use PermissionClaimOwned to test ownership.
 func (s *Store) PermissionClaimState(ctx context.Context, sessionID, requestID string) (owner string, active, expired bool, err error) {
-	var claimedRaw string
-	var activeInt int
-	err = s.db.QueryRowContext(ctx, `SELECT owner,active,claimed_at FROM permission_reply_claims WHERE claim_key=?`,
-		permissionClaimKey(sessionID, requestID)).Scan(&owner, &activeInt, &claimedRaw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, false, nil
-	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return "", false, false, err
 	}
-	active = activeInt == 1
-	expired = active && permissionClaimExpiredAt(parseStamp(claimedRaw), now())
-	return owner, active, expired, nil
+	defer func() { _ = tx.Rollback() }()
+	row, found, err := lookupPermissionClaimTx(ctx, tx, permissionIdentityFromRaw(sessionID, requestID))
+	if err != nil {
+		return "", false, false, err
+	}
+	if !found {
+		return "", false, false, nil
+	}
+	active = row.active == 1
+	expired = active && permissionClaimExpiredAt(parseStamp(row.claimedAt), now())
+	return row.owner, active, expired, nil
 }
 
 // PermissionClaimOwned reports whether the caller still owns a fresh
@@ -2284,7 +2675,7 @@ func (s *Store) PermissionClaimOwned(ctx context.Context, sessionID, requestID, 
 	if err != nil {
 		return false, err
 	}
-	return active && !expired && currentOwner == permissionClaimOwnerHash(owner), nil
+	return active && !expired && permissionClaimOwnerMatches(currentOwner, owner), nil
 }
 
 // RenewPermissionReplyClaim atomically verifies ownership and extends the
@@ -2297,28 +2688,34 @@ func (s *Store) RenewPermissionReplyClaim(ctx context.Context, sessionID, reques
 	if owner == "" {
 		return false, nil
 	}
-	key := permissionClaimKey(sessionID, requestID)
+	id := permissionIdentityFromRaw(sessionID, requestID)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var currentOwner, claimedRaw string
-	var active int
-	err = tx.QueryRowContext(ctx, `SELECT owner,active,claimed_at FROM permission_reply_claims WHERE claim_key=?`, key).
-		Scan(&currentOwner, &active, &claimedRaw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
+	row, found, err := lookupPermissionClaimTx(ctx, tx, id)
 	if err != nil {
 		return false, err
 	}
-	nowTime := now()
-	if active != 1 || currentOwner != permissionClaimOwnerHash(owner) || permissionClaimExpiredAt(parseStamp(claimedRaw), nowTime) {
+	if !found {
 		return false, nil
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE permission_reply_claims SET claimed_at=? WHERE claim_key=? AND owner=? AND active=1`,
-		stamp(nowTime), key, permissionClaimOwnerHash(owner))
+	nowTime := now()
+	if row.active != 1 || !permissionClaimOwnerMatches(row.owner, owner) || permissionClaimExpiredAt(parseStamp(row.claimedAt), nowTime) {
+		return false, nil
+	}
+	key := row.key
+	if row.legacy {
+		// Owner proof: migrate the alias claim to the raw identity so it
+		// stops blocking distinct colliding permissions.
+		key, err = migratePermissionClaimTx(ctx, tx, row, id)
+		if err != nil {
+			return false, err
+		}
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE permission_reply_claims SET claimed_at=?, owner=? WHERE claim_key=? AND active=1`,
+		stamp(nowTime), permissionClaimOwnerHash(owner), key)
 	if err != nil {
 		return false, err
 	}
@@ -2329,37 +2726,82 @@ func (s *Store) RenewPermissionReplyClaim(ctx context.Context, sessionID, reques
 }
 
 // MarkPermissionReplyCompleted keeps the claim as a permanent duplicate guard
-// after a successful external reply.
+// after a successful external reply. It only completes the raw-identity
+// claim: without owner proof it must not migrate (and thereby unblock) a
+// legacy alias claim that may belong to a distinct colliding permission.
 func (s *Store) MarkPermissionReplyCompleted(ctx context.Context, sessionID, requestID string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE permission_reply_claims SET active=0 WHERE claim_key=?`, permissionClaimKey(sessionID, requestID))
+	id := permissionIdentityFromRaw(sessionID, requestID)
+	_, err := s.db.ExecContext(ctx, `UPDATE permission_reply_claims SET active=0 WHERE claim_key=?`, id.sessionHash+"/"+id.requestHash)
 	return err
 }
 
 // MarkPermissionReplyCompletedOwned completes the claim only if this caller
 // still owns it, so a stale original cannot mark a takeover as completed.
+// Completing a legacy alias claim migrates it to the raw identity first:
+// the completed guard then blocks only this permission, not every distinct
+// id that redacts to the same placeholder.
 func (s *Store) MarkPermissionReplyCompletedOwned(ctx context.Context, sessionID, requestID, owner string) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE permission_reply_claims SET active=0 WHERE claim_key=? AND owner=? AND active=1`,
-		permissionClaimKey(sessionID, requestID), permissionClaimOwnerHash(owner))
+	id := permissionIdentityFromRaw(sessionID, requestID)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	row, found, err := lookupPermissionClaimTx(ctx, tx, id)
+	if err != nil {
+		return false, err
+	}
+	if !found || row.active != 1 || !permissionClaimOwnerMatches(row.owner, owner) {
+		return false, nil
+	}
+	key := row.key
+	if row.legacy {
+		key, err = migratePermissionClaimTx(ctx, tx, row, id)
+		if err != nil {
+			return false, err
+		}
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE permission_reply_claims SET active=0, owner=? WHERE claim_key=? AND active=1`,
+		permissionClaimOwnerHash(owner), key)
 	if err != nil {
 		return false, err
 	}
 	n, _ := res.RowsAffected()
-	return n > 0, nil
+	if n == 0 {
+		return false, nil
+	}
+	return true, tx.Commit()
 }
 
 // ReleasePermissionReply frees a claim when the external reply was not sent,
-// so a human or a later retry can answer the still-pending permission.
+// so a human or a later retry can answer the still-pending permission. Like
+// the unowned complete, it only touches the raw-identity claim.
 func (s *Store) ReleasePermissionReply(ctx context.Context, sessionID, requestID string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM permission_reply_claims WHERE claim_key=?`, permissionClaimKey(sessionID, requestID))
+	id := permissionIdentityFromRaw(sessionID, requestID)
+	_, err := s.db.ExecContext(ctx, `DELETE FROM permission_reply_claims WHERE claim_key=?`, id.sessionHash+"/"+id.requestHash)
 	return err
 }
 
 // ReleasePermissionReplyOwned frees only this caller's active claim; a stale
 // original cannot delete a takeover's claim.
 func (s *Store) ReleasePermissionReplyOwned(ctx context.Context, sessionID, requestID, owner string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM permission_reply_claims WHERE claim_key=? AND owner=? AND active=1`,
-		permissionClaimKey(sessionID, requestID), permissionClaimOwnerHash(owner))
-	return err
+	id := permissionIdentityFromRaw(sessionID, requestID)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	row, found, err := lookupPermissionClaimTx(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if !found || row.active != 1 || !permissionClaimOwnerMatches(row.owner, owner) {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM permission_reply_claims WHERE claim_key=? AND active=1`, row.key); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // reconcileGhostPermissionAutoApprovals runs on Open: a crash between
@@ -2409,8 +2851,15 @@ func (s *Store) reconcileGhostPermissionAutoApprovals(ctx context.Context) error
 	}
 	rows.Close()
 	nowTime := now()
-	stateFor := func(sessionID, requestID string) (string, bool) {
-		info, ok := claims[permissionClaimKey(sessionID, requestID)]
+	stateFor := func(rec JevPermissionDecision) (string, bool) {
+		var info claimInfo
+		ok := false
+		for _, key := range recordClaimKeys(rec) {
+			if found, exists := claims[key]; exists {
+				info, ok = found, true
+				break
+			}
+		}
 		if ok && info.active && !permissionClaimExpiredAt(info.claimed, nowTime) {
 			return "", false // live in-flight reply in another process
 		}
@@ -2425,22 +2874,21 @@ func (s *Store) reconcileGhostPermissionAutoApprovals(ctx context.Context) error
 			rec.ReplyState != PermissionReplyStateNotApplied
 	}
 	type target struct {
-		record         JevPermissionDecision
-		runID, stepID  string
-		sessionID, req string
-		state          string
+		record        JevPermissionDecision
+		runID, stepID string
+		state         string
 	}
 	var targets []target
 	// Security layer ghosts, plus rows whose human decision lives only in
 	// the columns and must be fused into the record (and propagated).
-	srows, err := tx.QueryContext(ctx, `SELECT id,run_id,step_id,session_id,request_id,record,human_decision,resolved_at FROM security_permission_audits`)
+	srows, err := tx.QueryContext(ctx, `SELECT id,run_id,step_id,session_id,request_id,session_hash,request_hash,record,human_decision,resolved_at FROM security_permission_audits`)
 	if err != nil {
 		return err
 	}
 	for srows.Next() {
-		var id, runID, stepID, sid, rid, raw, humanCol string
+		var id, runID, stepID, sid, rid, sessionHash, requestHash, raw, humanCol string
 		var resolvedCol sql.NullString
-		if err := srows.Scan(&id, &runID, &stepID, &sid, &rid, &raw, &humanCol, &resolvedCol); err != nil {
+		if err := srows.Scan(&id, &runID, &stepID, &sid, &rid, &sessionHash, &requestHash, &raw, &humanCol, &resolvedCol); err != nil {
 			srows.Close()
 			return err
 		}
@@ -2463,8 +2911,14 @@ func (s *Store) reconcileGhostPermissionAutoApprovals(ctx context.Context) error
 		if rec.RequestID == "" {
 			rec.RequestID = rid
 		}
-		if state, ok := stateFor(sid, rid); ok {
-			targets = append(targets, target{record: rec, runID: runID, stepID: stepID, sessionID: sid, req: rid, state: state})
+		if rec.SessionHash == "" {
+			rec.SessionHash = sessionHash
+		}
+		if rec.RequestHash == "" {
+			rec.RequestHash = requestHash
+		}
+		if state, ok := stateFor(rec); ok {
+			targets = append(targets, target{record: rec, runID: runID, stepID: stepID, state: state})
 		}
 	}
 	if err := srows.Err(); err != nil {
@@ -2485,13 +2939,13 @@ func (s *Store) reconcileGhostPermissionAutoApprovals(ctx context.Context) error
 	}
 	seenAssist := map[string]bool{}
 	// Assistant-only ghosts (no security row).
-	arows, err := tx.QueryContext(ctx, `SELECT id,session_id,record FROM assistant_permission_audits`)
+	arows, err := tx.QueryContext(ctx, `SELECT id,session_id,session_hash,request_hash,record FROM assistant_permission_audits`)
 	if err != nil {
 		return err
 	}
 	for arows.Next() {
-		var id, sid, raw string
-		if err := arows.Scan(&id, &sid, &raw); err != nil {
+		var id, sid, sessionHash, requestHash, raw string
+		if err := arows.Scan(&id, &sid, &sessionHash, &requestHash, &raw); err != nil {
 			arows.Close()
 			return err
 		}
@@ -2505,12 +2959,17 @@ func (s *Store) reconcileGhostPermissionAutoApprovals(ctx context.Context) error
 		if seenSec[rec.ID] || seenAssist[rec.ID] {
 			continue
 		}
-		sessionID := sid
-		if sessionID == "" {
-			sessionID = rec.SessionID
+		if rec.SessionID == "" {
+			rec.SessionID = sid
 		}
-		if state, ok := stateFor(sessionID, rec.RequestID); ok {
-			targets = append(targets, target{record: rec, sessionID: sessionID, req: rec.RequestID, state: state})
+		if rec.SessionHash == "" {
+			rec.SessionHash = sessionHash
+		}
+		if rec.RequestHash == "" {
+			rec.RequestHash = requestHash
+		}
+		if state, ok := stateFor(rec); ok {
+			targets = append(targets, target{record: rec, state: state})
 			seenAssist[rec.ID] = true
 		}
 	}
@@ -2538,8 +2997,8 @@ func (s *Store) reconcileGhostPermissionAutoApprovals(ctx context.Context) error
 			if !ghost(rec) || (rec.ID != "" && seenSecStep[rec.ID]) {
 				continue
 			}
-			if state, ok := stateFor(rec.SessionID, rec.RequestID); ok {
-				targets = append(targets, target{record: rec, runID: runID, stepID: stepID, sessionID: rec.SessionID, req: rec.RequestID, state: state})
+			if state, ok := stateFor(rec); ok {
+				targets = append(targets, target{record: rec, runID: runID, stepID: stepID, state: state})
 			}
 		}
 	}
@@ -2550,7 +3009,7 @@ func (s *Store) reconcileGhostPermissionAutoApprovals(ctx context.Context) error
 	trows.Close()
 	for _, t := range targets {
 		rec := t.record
-		if _, err := markPermissionReplyStateTx(ctx, tx, &rec, rec.ID, t.runID, t.stepID, t.sessionID, t.req, t.state); err != nil {
+		if _, err := markPermissionReplyStateTx(ctx, tx, &rec, rec.ID, t.runID, t.stepID, permissionIdentityFromRecord(rec), t.state); err != nil {
 			return err
 		}
 	}
@@ -2633,26 +3092,46 @@ func clearPermissionAuditsPreservingActiveClaims(ctx context.Context, tx *sql.Tx
 	// decision resolves it. Completed/resolved audits are wiped as before.
 	uncertain := map[string]bool{}
 	isUncertain := permissionUncertainUnresolved
-	srows, err := tx.QueryContext(ctx, `SELECT id,session_id,request_id,record,human_decision,resolved_at FROM security_permission_audits`)
+	srows, err := tx.QueryContext(ctx, `SELECT id,session_id,request_id,session_hash,request_hash,record,human_decision,resolved_at FROM security_permission_audits`)
 	if err != nil {
 		return err
 	}
 	var deleteSec []string
 	for srows.Next() {
-		var id, sid, rid, raw, human string
+		var id, sid, rid, sessionHash, requestHash, raw, human string
 		var resolved sql.NullString
-		if err := srows.Scan(&id, &sid, &rid, &raw, &human, &resolved); err != nil {
+		if err := srows.Scan(&id, &sid, &rid, &sessionHash, &requestHash, &raw, &human, &resolved); err != nil {
 			srows.Close()
 			return err
 		}
 		var rec JevPermissionDecision
 		_ = json.Unmarshal([]byte(raw), &rec)
 		overlaySecurityColumns(&rec, human, resolved)
-		key := permissionClaimKey(sid, rid)
-		if isUncertain(rec) {
-			uncertain[key] = true
+		if rec.SessionID == "" {
+			rec.SessionID = sid
 		}
-		if !active[key] && !isUncertain(rec) {
+		if rec.RequestID == "" {
+			rec.RequestID = rid
+		}
+		if rec.SessionHash == "" {
+			rec.SessionHash = sessionHash
+		}
+		if rec.RequestHash == "" {
+			rec.RequestHash = requestHash
+		}
+		keys := recordClaimKeys(rec)
+		if isUncertain(rec) {
+			for _, key := range keys {
+				uncertain[key] = true
+			}
+		}
+		preserved := isUncertain(rec)
+		for _, key := range keys {
+			if active[key] {
+				preserved = true
+			}
+		}
+		if !preserved {
 			deleteSec = append(deleteSec, id)
 		}
 	}
@@ -2661,24 +3140,41 @@ func clearPermissionAuditsPreservingActiveClaims(ctx context.Context, tx *sql.Tx
 		return err
 	}
 	srows.Close()
-	arows, err := tx.QueryContext(ctx, `SELECT id,session_id,record FROM assistant_permission_audits`)
+	arows, err := tx.QueryContext(ctx, `SELECT id,session_id,session_hash,request_hash,record FROM assistant_permission_audits`)
 	if err != nil {
 		return err
 	}
 	var deleteAssist []string
 	for arows.Next() {
-		var id, sid, raw string
-		if err := arows.Scan(&id, &sid, &raw); err != nil {
+		var id, sid, sessionHash, requestHash, raw string
+		if err := arows.Scan(&id, &sid, &sessionHash, &requestHash, &raw); err != nil {
 			arows.Close()
 			return err
 		}
 		var rec JevPermissionDecision
 		_ = json.Unmarshal([]byte(raw), &rec)
-		key := permissionClaimKey(sid, rec.RequestID)
-		if isUncertain(rec) {
-			uncertain[key] = true
+		if rec.SessionID == "" {
+			rec.SessionID = sid
 		}
-		if !active[key] && !isUncertain(rec) {
+		if rec.SessionHash == "" {
+			rec.SessionHash = sessionHash
+		}
+		if rec.RequestHash == "" {
+			rec.RequestHash = requestHash
+		}
+		keys := recordClaimKeys(rec)
+		if isUncertain(rec) {
+			for _, key := range keys {
+				uncertain[key] = true
+			}
+		}
+		preserved := isUncertain(rec)
+		for _, key := range keys {
+			if active[key] {
+				preserved = true
+			}
+		}
+		if !preserved {
 			deleteAssist = append(deleteAssist, id)
 		}
 	}
@@ -2729,75 +3225,83 @@ func clearPermissionAuditsPreservingActiveClaims(ctx context.Context, tx *sql.Tx
 // decision, which is finishing that trace, not resurrecting wiped data.
 func (s *Store) ResolvePermissionDecision(ctx context.Context, projectID, runID, sessionID, requestID, decision string, telemetryOn bool) error {
 	decision = RedactJevText(strings.TrimSpace(decision))
-	// Every layer (security columns/JSON, assistant, embedded step, event)
-	// stores session/request redacted; canonicalize raw caller ids so a
-	// secret/path-like id resolves the original trace in all of them.
-	sessionID, requestID = RedactJevText(sessionID), RedactJevText(requestID)
+	// Match every layer by raw-id identity hash: session/request are
+	// stored redacted and distinct secret/path-like ids can redact to the
+	// same placeholder, so the redacted form alone would cross-resolve.
+	identity := permissionIdentityFromRaw(sessionID, requestID)
 	nowTime := now()
 	clear := learningClearTime(ctx, s.db)
 	postClear := func(t time.Time) bool {
 		return !clear.IsZero() && !t.IsZero() && t.After(clear)
 	}
-	// 1) Security audit row.
-	var secID, secRaw, secSession, secProject, secHuman string
-	var secCreated string
-	var secResolved sql.NullString
-	query := `SELECT id,project_id,record,session_id,created_at,human_decision,resolved_at FROM security_permission_audits WHERE request_id=?`
-	args := []any{requestID}
-	if strings.TrimSpace(runID) != "" {
-		query += ` AND run_id=?`
-		args = append(args, RedactJevText(runID))
-	} else if strings.TrimSpace(sessionID) != "" {
-		query += ` AND session_id=?`
-		args = append(args, sessionID)
+	// 1) Security audit candidates.
+	type secCandidate struct {
+		id, projectID, sessionID, runID, created string
+		rec                                      JevPermissionDecision
+		strength                                 int
 	}
-	query += ` ORDER BY created_at DESC LIMIT 1`
-	err := s.db.QueryRowContext(ctx, query, args...).Scan(&secID, &secProject, &secRaw, &secSession, &secCreated, &secHuman, &secResolved)
-	if errors.Is(err, sql.ErrNoRows) && strings.TrimSpace(runID) != "" && strings.TrimSpace(sessionID) != "" {
-		err = s.db.QueryRowContext(ctx, `SELECT id,project_id,record,session_id,created_at,human_decision,resolved_at FROM security_permission_audits WHERE request_id=? AND session_id=? ORDER BY created_at DESC LIMIT 1`,
-			requestID, sessionID).Scan(&secID, &secProject, &secRaw, &secSession, &secCreated, &secHuman, &secResolved)
-	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	if strings.TrimSpace(projectID) == "" {
-		projectID = secProject
-	}
-	var secRec JevPermissionDecision
-	haveSec := err == nil
-	secDestructiveAuto := false
-	priorAuto := false
-	notApplied := false
-	if haveSec {
-		_ = json.Unmarshal([]byte(secRaw), &secRec)
-		overlaySecurityColumns(&secRec, secHuman, secResolved)
-		if secRec.ID == "" {
-			secRec.ID = secID
+	var secCandidates []secCandidate
+	{
+		rows, qerr := s.db.QueryContext(ctx, `SELECT id,project_id,run_id,record,session_id,request_id,session_hash,request_hash,created_at,human_decision,resolved_at FROM security_permission_audits ORDER BY created_at DESC`)
+		if qerr != nil {
+			return qerr
 		}
-		if secRec.CreatedAt.IsZero() {
-			secRec.CreatedAt = parseStamp(secCreated)
+		for rows.Next() {
+			var id, pid, rowRun, raw, sid, rid, sessionHash, requestHash, created, human string
+			var resolved sql.NullString
+			if err := rows.Scan(&id, &pid, &rowRun, &raw, &sid, &rid, &sessionHash, &requestHash, &created, &human, &resolved); err != nil {
+				rows.Close()
+				return err
+			}
+			var rec JevPermissionDecision
+			_ = json.Unmarshal([]byte(raw), &rec)
+			if rec.ID == "" {
+				rec.ID = id
+			}
+			if rec.SessionID == "" {
+				rec.SessionID = sid
+			}
+			if rec.RequestID == "" {
+				rec.RequestID = rid
+			}
+			if rec.SessionHash == "" {
+				rec.SessionHash = sessionHash
+			}
+			if rec.RequestHash == "" {
+				rec.RequestHash = requestHash
+			}
+			overlaySecurityColumns(&rec, human, resolved)
+			if rec.CreatedAt.IsZero() {
+				rec.CreatedAt = parseStamp(created)
+			}
+			if strength := identity.matchRecord(rec); strength != permissionMatchNone {
+				secCandidates = append(secCandidates, secCandidate{id: id, projectID: pid, sessionID: sid, runID: rowRun, created: created, rec: rec, strength: strength})
+			}
 		}
-		secDestructiveAuto = secRec.Destructive && secRec.AutoApproved
-		priorAuto = secRec.AutoApproved
-		notApplied = secRec.ReplyState == PermissionReplyStateNotApplied
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
 	}
-	// Assistant records matching this request (full record; the security
+	// Assistant records matching this identity (full record; the security
 	// layer is minimal). Loaded before any update so the barrier and the
 	// learned row can use their timestamps/fields.
 	type assistMatch struct {
 		id, projectID, sessionID string
 		rec                      JevPermissionDecision
 		byID                     bool
+		strength                 int
 	}
 	var assists []assistMatch
 	{
-		rows, qerr := s.db.QueryContext(ctx, `SELECT id,project_id,session_id,record,created_at FROM assistant_permission_audits`)
+		rows, qerr := s.db.QueryContext(ctx, `SELECT id,project_id,session_id,session_hash,request_hash,record,created_at FROM assistant_permission_audits`)
 		if qerr != nil {
 			return qerr
 		}
 		for rows.Next() {
-			var id, pid, sid, raw, created string
-			if err := rows.Scan(&id, &pid, &sid, &raw, &created); err != nil {
+			var id, pid, sid, sessionHash, requestHash, raw, created string
+			if err := rows.Scan(&id, &pid, &sid, &sessionHash, &requestHash, &raw, &created); err != nil {
 				rows.Close()
 				return err
 			}
@@ -2805,41 +3309,151 @@ func (s *Store) ResolvePermissionDecision(ctx context.Context, projectID, runID,
 			if json.Unmarshal([]byte(raw), &rec) != nil {
 				continue
 			}
-			byID := haveSec && (id == secID || rec.ID == secID)
-			byRequest := rec.RequestID == requestID && (sessionID == "" || sid == sessionID || rec.SessionID == sessionID || (secSession != "" && sid == secSession))
-			if !byID && !byRequest {
-				continue
-			}
 			if rec.ID == "" {
 				rec.ID = id
+			}
+			if rec.SessionID == "" {
+				rec.SessionID = sid
+			}
+			if rec.SessionHash == "" {
+				rec.SessionHash = sessionHash
+			}
+			if rec.RequestHash == "" {
+				rec.RequestHash = requestHash
 			}
 			if rec.CreatedAt.IsZero() {
 				rec.CreatedAt = parseStamp(created)
 			}
-			assists = append(assists, assistMatch{id: id, projectID: pid, sessionID: sid, rec: rec, byID: byID})
+			if strength := identity.matchRecord(rec); strength != permissionMatchNone {
+				assists = append(assists, assistMatch{id: id, projectID: pid, sessionID: sid, rec: rec, strength: strength})
+			}
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
-			return err
+			return qerr
 		}
 		rows.Close()
-		// Exact id matches win over request matches: distinct secret ids can
-		// redact to the same placeholder and must not cross-resolve.
-		hasID := false
-		for _, a := range assists {
-			if a.byID {
-				hasID = true
-			}
-		}
-		if hasID {
-			filtered := assists[:0]
-			for _, a := range assists {
-				if a.byID {
-					filtered = append(filtered, a)
+	}
+	// Embedded step candidates (also barrier evidence), loaded before any
+	// mutation so identity ambiguity and a prior human decision can abort
+	// the whole resolve without touching a layer.
+	var resolveRun *Run
+	type stepCandidate struct {
+		rec      JevPermissionDecision
+		strength int
+	}
+	var stepCandidates []stepCandidate
+	if strings.TrimSpace(runID) != "" {
+		if run, err := s.GetRun(ctx, runID); err == nil {
+			resolveRun = &run
+			for _, rs := range run.Steps {
+				for _, perm := range rs.JevPermissions {
+					if strength := identity.matchRecord(perm); strength != permissionMatchNone {
+						stepCandidates = append(stepCandidates, stepCandidate{rec: perm, strength: strength})
+					}
 				}
 			}
-			assists = filtered
 		}
+	}
+	// Strong raw-hash matches win over legacy alias matches. With no strong
+	// match, several distinct alias-only records are ambiguous: distinct
+	// ids redacted to one placeholder and the raw form is irrecoverable,
+	// so fail closed and mutate nothing instead of misattributing the
+	// human decision to whichever record happens to be newest.
+	hasStrong := false
+	for _, c := range secCandidates {
+		if c.strength == permissionMatchStrong {
+			hasStrong = true
+		}
+	}
+	for _, a := range assists {
+		if a.strength == permissionMatchStrong {
+			hasStrong = true
+		}
+	}
+	for _, c := range stepCandidates {
+		if c.strength == permissionMatchStrong {
+			hasStrong = true
+		}
+	}
+	if !hasStrong {
+		seen := map[string]bool{}
+		for _, c := range secCandidates {
+			seen[c.id] = true
+		}
+		for _, a := range assists {
+			seen[a.id] = true
+		}
+		for _, c := range stepCandidates {
+			if c.rec.ID != "" {
+				seen[c.rec.ID] = true
+			}
+		}
+		if len(seen) > 1 {
+			return nil
+		}
+	}
+	// Choose the security row: latest strong match, preferring the
+	// caller's run; otherwise the unique alias match.
+	var secID, secProject, secCreated string
+	var secRec JevPermissionDecision
+	haveSec := false
+	{
+		var pool []secCandidate
+		for _, c := range secCandidates {
+			if !hasStrong || c.strength == permissionMatchStrong {
+				pool = append(pool, c)
+			}
+		}
+		if len(pool) > 0 {
+			chosen := pool[0]
+			if strings.TrimSpace(runID) != "" {
+				for _, c := range pool {
+					if c.runID == RedactJevText(runID) {
+						chosen = c
+						break
+					}
+				}
+			}
+			secID, secProject, secCreated = chosen.id, chosen.projectID, chosen.created
+			secRec = chosen.rec
+			haveSec = true
+		}
+	}
+	if strings.TrimSpace(projectID) == "" {
+		projectID = secProject
+	}
+	secDestructiveAuto := false
+	priorAuto := false
+	notApplied := false
+	if haveSec {
+		secDestructiveAuto = secRec.Destructive && secRec.AutoApproved
+		priorAuto = secRec.AutoApproved
+		notApplied = secRec.ReplyState == PermissionReplyStateNotApplied
+	}
+	// Filter assistant matches: exact security record id wins, then strong
+	// identity; alias matches only when nothing strong exists.
+	{
+		for i := range assists {
+			assists[i].byID = haveSec && (assists[i].id == secID || assists[i].rec.ID == secID)
+		}
+		hasByID := false
+		for _, a := range assists {
+			if a.byID {
+				hasByID = true
+			}
+		}
+		filtered := assists[:0]
+		for _, a := range assists {
+			switch {
+			case hasByID && !a.byID:
+				continue
+			case hasStrong && !a.byID && a.strength != permissionMatchStrong:
+				continue
+			}
+			filtered = append(filtered, a)
+		}
+		assists = filtered
 		for _, a := range assists {
 			if a.rec.AutoApproved {
 				priorAuto = true
@@ -2854,6 +3468,78 @@ func (s *Store) ResolvePermissionDecision(ctx context.Context, projectID, runID,
 		// AutoApproved in another: the auto reply was not applied.
 		priorAuto = false
 		secDestructiveAuto = false
+	}
+	// The first human decision is final at the store level. If any layer
+	// (security, assistant, step, learning, event) already carries a
+	// different human decision, this late resolve changes nothing; the
+	// same decision again is idempotent and only completes layers that
+	// are still missing it, keeping the original resolution time.
+	alreadyDecided := false
+	eventDecided := false
+	{
+		var existing []struct {
+			decision string
+			at       *time.Time
+		}
+		note := func(dec string, at *time.Time) {
+			if strings.TrimSpace(dec) != "" {
+				existing = append(existing, struct {
+					decision string
+					at       *time.Time
+				}{strings.TrimSpace(dec), at})
+			}
+		}
+		if haveSec {
+			note(secRec.HumanDecision, secRec.ResolvedAt)
+		}
+		for _, a := range assists {
+			note(a.rec.HumanDecision, a.rec.ResolvedAt)
+		}
+		for _, c := range stepCandidates {
+			if hasStrong && c.strength != permissionMatchStrong && !(haveSec && c.rec.ID == secID) {
+				continue
+			}
+			note(c.rec.HumanDecision, c.rec.ResolvedAt)
+		}
+		seenLearning := map[string]bool{}
+		for _, id := range append([]string{secID}, func() []string {
+			var ids []string
+			for _, a := range assists {
+				ids = append(ids, a.rec.ID)
+			}
+			for _, c := range stepCandidates {
+				ids = append(ids, c.rec.ID)
+			}
+			return ids
+		}()...) {
+			if id == "" || seenLearning[id] {
+				continue
+			}
+			seenLearning[id] = true
+			if row, ok, err := s.LookupLearningDecision(ctx, id); err == nil && ok {
+				note(row.HumanDecision, row.LabeledAt)
+			}
+		}
+		if events, err := s.permissionEventsForIdentity(ctx, identity); err == nil {
+			for _, e := range events {
+				if e.actor == "human" && e.resolved.Valid && strings.TrimSpace(e.resolved.String) != "" {
+					at := parseStamp(e.resolved.String)
+					note(e.decision, &at)
+					if strings.TrimSpace(e.decision) == decision {
+						eventDecided = true
+					}
+				}
+			}
+		}
+		for _, e := range existing {
+			if e.decision != decision {
+				return nil
+			}
+			alreadyDecided = true
+			if e.at != nil && !e.at.IsZero() && e.at.Before(nowTime) {
+				nowTime = *e.at
+			}
+		}
 	}
 	// Barrier evidence: a post-wipe security/assistant/step record proves
 	// this permission started after Vaciar aprendizaje, even if its ids were
@@ -2872,35 +3558,21 @@ func (s *Store) ResolvePermissionDecision(ctx context.Context, projectID, runID,
 				stale = false
 			}
 		}
-		if stale && strings.TrimSpace(runID) != "" {
+		if stale {
 			// New permission embedded on an old run after the wipe.
-			if rows, qerr := s.db.QueryContext(ctx, `SELECT jev_permissions FROM run_steps WHERE run_id=?`, runID); qerr == nil {
-				for rows.Next() {
-					var raw string
-					if rows.Scan(&raw) != nil {
-						continue
-					}
-					var perms []JevPermissionDecision
-					if json.Unmarshal([]byte(raw), &perms) != nil {
-						continue
-					}
-					for _, p := range perms {
-						if p.RequestID == requestID && postClear(p.CreatedAt) {
-							stale = false
-						}
-					}
+			for _, c := range stepCandidates {
+				if (!hasStrong || c.strength == permissionMatchStrong) && postClear(c.rec.CreatedAt) {
+					stale = false
 				}
-				rows.Close()
 			}
 		}
-		if stale && !s.permissionClearTombstoned(ctx, sessionID, requestID) &&
-			(secSession == "" || !s.permissionClearTombstoned(ctx, secSession, requestID)) {
+		if stale && !s.permissionIdentityTombstoned(ctx, identity) {
 			if tx, txErr := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true}); txErr == nil {
-				originSession := sessionID
-				if originSession == "" {
-					originSession = secSession
+				originIdentity := identity
+				if !identity.hasSession && haveSec {
+					originIdentity = permissionIdentityFromRecord(secRec)
 				}
-				if origin, ok := permissionClaimOriginTx(ctx, tx, originSession, requestID); ok && postClear(origin) {
+				if origin, ok := permissionClaimOriginIdentityTx(ctx, tx, originIdentity); ok && postClear(origin) {
 					stale = false
 				}
 				_ = tx.Rollback()
@@ -2923,23 +3595,26 @@ func (s *Store) ResolvePermissionDecision(ctx context.Context, projectID, runID,
 		// Preserve AutoApproved: the auto reply may already have applied.
 		secRec.ReplyState = resolvedState(secRec.ReplyState)
 		secRec.ResolvedAt = cloneTimePtr(nowTime)
-		if learn {
+		if learn && !(alreadyDecided && secRec.WaitMS != 0) {
 			secRec.WaitMS = wait
 		}
 		raw, _ := encodeSecurityPermission(secRec)
-		_, _ = s.db.ExecContext(ctx, `UPDATE security_permission_audits SET record=?, resolved_at=?, human_decision=?, updated_at=? WHERE id=?`,
-			string(raw), stamp(nowTime), decision, stamp(nowTime), secID)
+		// First decision final, enforced in the UPDATE itself as well.
+		_, _ = s.db.ExecContext(ctx, `UPDATE security_permission_audits SET record=?, resolved_at=?, human_decision=?, session_hash=?, request_hash=?, updated_at=? WHERE id=? AND human_decision IN ('',?)`,
+			string(raw), stamp(nowTime), decision, secRec.SessionHash, secRec.RequestHash, stamp(nowTime), secID, decision)
 	}
-	if learn {
-		sessionForEvent := sessionID
-		if secSession != "" {
-			sessionForEvent = secSession
-		}
-		_ = s.ResolveOpenTelemetryEvent(ctx, runID, sessionForEvent, requestID, "human", decision)
+	if learn && !eventDecided {
+		_ = s.ResolveOpenTelemetryEvent(ctx, runID, sessionID, requestID, "human", decision)
 		// Ensure there is a permission event even when no security audit existed
 		// (for example a human permission with Jev off).
-		var openCount int
-		_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM telemetry_events WHERE kind='permission' AND ref_id=? AND resolved_at IS NULL`, requestID).Scan(&openCount)
+		openCount := 0
+		if events, err := s.permissionEventsForIdentity(ctx, identity); err == nil {
+			for _, e := range events {
+				if !e.resolved.Valid || strings.TrimSpace(e.resolved.String) == "" {
+					openCount++
+				}
+			}
+		}
 		if openCount == 0 && !haveSec {
 			_ = s.RecordTelemetryEvent(ctx, TelemetryEvent{
 				ProjectID: projectID, RunID: runID, SessionID: sessionID, Kind: "permission",
@@ -2951,18 +3626,16 @@ func (s *Store) ResolvePermissionDecision(ctx context.Context, projectID, runID,
 
 	// 2) Embedded run step permission record + learning.
 	learningUpdated := false
-	if strings.TrimSpace(runID) != "" {
-		run, err := s.GetRun(ctx, runID)
-		if err == nil {
+	if resolveRun != nil {
+		{
+			run := resolveRun
 			// A post-wipe embedded record is also barrier evidence (new
 			// permission on an old run); re-check before learning from it.
 			if stale && !clear.IsZero() {
-				for _, rs := range run.Steps {
-					for _, p := range rs.JevPermissions {
-						if p.RequestID == requestID && postClear(p.CreatedAt) {
-							stale = false
-							learn = telemetryOn
-						}
+				for _, c := range stepCandidates {
+					if (!hasStrong || c.strength == permissionMatchStrong) && postClear(c.rec.CreatedAt) {
+						stale = false
+						learn = telemetryOn
 					}
 				}
 			}
@@ -3004,8 +3677,9 @@ func (s *Store) ResolvePermissionDecision(ctx context.Context, projectID, runID,
 				}
 				return TelemetryStepAttempt{}
 			}
-			// Exact record-id matches win over request matches: distinct
-			// secret ids can redact to the same placeholder.
+			// Exact record-id / strong identity matches win over legacy
+			// alias matches: distinct secret ids can redact to the same
+			// placeholder and must not cross-resolve.
 			stepIDMatch := false
 			if haveSec {
 				for i := range run.Steps {
@@ -3025,8 +3699,12 @@ func (s *Store) ResolvePermissionDecision(ctx context.Context, projectID, runID,
 						if p.ID != secID {
 							continue
 						}
-					} else if p.RequestID != requestID {
+					} else if strength := identity.matchRecord(*p); strength == permissionMatchNone ||
+						(hasStrong && strength != permissionMatchStrong) {
 						continue
+					}
+					if strings.TrimSpace(p.HumanDecision) != "" && strings.TrimSpace(p.HumanDecision) != decision {
+						continue // first decision final (already aborted above)
 					}
 					if p.ID == "" {
 						p.ID = newID()
@@ -3111,7 +3789,7 @@ func (s *Store) ResolvePermissionDecision(ctx context.Context, projectID, runID,
 		}
 		rec = sanitizePermissionDecision(rec)
 		if raw, err := json.Marshal(rec); err == nil {
-			_, _ = s.db.ExecContext(ctx, `UPDATE assistant_permission_audits SET record=? WHERE id=?`, string(raw), a.id)
+			_, _ = s.db.ExecContext(ctx, `UPDATE assistant_permission_audits SET record=?, session_hash=?, request_hash=? WHERE id=?`, string(raw), rec.SessionHash, rec.RequestHash, a.id)
 		}
 		if assistRec == nil {
 			updated := rec
@@ -3365,6 +4043,17 @@ func scanLearningTx(ctx context.Context, tx *sql.Tx, decisionID string) (Learnin
 }
 
 func preserveExplicitLearning(old, row LearningDecision) LearningDecision {
+	// The first human permission decision is final: a later upsert carrying
+	// a different human decision (double resolve) keeps the original label.
+	// Post-hoc outcome relabels carry the same HumanDecision and still apply.
+	if strings.TrimSpace(old.HumanDecision) != "" && strings.TrimSpace(row.HumanDecision) != "" &&
+		strings.TrimSpace(old.HumanDecision) != strings.TrimSpace(row.HumanDecision) {
+		row.HumanDecision = old.HumanDecision
+		if old.OutcomeSource == JevOutcomeSourceHuman {
+			row.Outcome, row.OutcomeSource = old.Outcome, old.OutcomeSource
+			row.LabeledAt, row.OutcomeNote, row.Damaging = old.LabeledAt, old.OutcomeNote, old.Damaging
+		}
+	}
 	explicit := func(source string) bool {
 		return source == JevOutcomeSourceHuman || source == JevOutcomeSourcePostHoc
 	}
@@ -4339,7 +5028,7 @@ func (s *Store) backfillTelemetryLearning(ctx context.Context) error {
 
 // TelemetryEvents lists simple approval/permission events for a run or project.
 func (s *Store) TelemetryEvents(ctx context.Context, projectID, runID string) ([]TelemetryEvent, error) {
-	query := `SELECT id,project_id,run_id,step_id,session_id,kind,actor,ref_id,decision,wait_ms,created_at,resolved_at FROM telemetry_events WHERE 1=1`
+	query := `SELECT id,project_id,run_id,step_id,session_id,session_hash,kind,actor,ref_id,ref_hash,decision,wait_ms,created_at,resolved_at FROM telemetry_events WHERE 1=1`
 	args := []any{}
 	if strings.TrimSpace(projectID) != "" {
 		query += ` AND project_id=?`
@@ -4360,7 +5049,7 @@ func (s *Store) TelemetryEvents(ctx context.Context, projectID, runID string) ([
 		var e TelemetryEvent
 		var created string
 		var resolved sql.NullString
-		if err := rows.Scan(&e.ID, &e.ProjectID, &e.RunID, &e.StepID, &e.SessionID, &e.Kind, &e.Actor, &e.RefID, &e.Decision, &e.WaitMS, &created, &resolved); err != nil {
+		if err := rows.Scan(&e.ID, &e.ProjectID, &e.RunID, &e.StepID, &e.SessionID, &e.SessionHash, &e.Kind, &e.Actor, &e.RefID, &e.RefHash, &e.Decision, &e.WaitMS, &created, &resolved); err != nil {
 			return nil, err
 		}
 		e.CreatedAt = parseStamp(created)
@@ -4376,7 +5065,7 @@ func (s *Store) TelemetryEvents(ctx context.Context, projectID, runID string) ([
 // human_decision/resolved_at columns are overlaid onto the JSON record so a
 // decision stored only in the columns is never lost on read.
 func (s *Store) SecurityPermissionAudits(ctx context.Context, projectID string) ([]JevPermissionDecision, error) {
-	query := `SELECT id,record,human_decision,resolved_at FROM security_permission_audits`
+	query := `SELECT id,record,human_decision,resolved_at,session_hash,request_hash FROM security_permission_audits`
 	args := []any{}
 	if strings.TrimSpace(projectID) != "" {
 		query += ` WHERE project_id=?`
@@ -4390,14 +5079,20 @@ func (s *Store) SecurityPermissionAudits(ctx context.Context, projectID string) 
 	defer rows.Close()
 	var out []JevPermissionDecision
 	for rows.Next() {
-		var id, raw, human string
+		var id, raw, human, sessionHash, requestHash string
 		var resolved sql.NullString
-		if err := rows.Scan(&id, &raw, &human, &resolved); err != nil {
+		if err := rows.Scan(&id, &raw, &human, &resolved, &sessionHash, &requestHash); err != nil {
 			return nil, err
 		}
 		var rec JevPermissionDecision
 		if err := json.Unmarshal([]byte(raw), &rec); err != nil {
 			continue
+		}
+		if rec.SessionHash == "" {
+			rec.SessionHash = sessionHash
+		}
+		if rec.RequestHash == "" {
+			rec.RequestHash = requestHash
 		}
 		overlaySecurityColumns(&rec, human, resolved)
 		if rec.ID == "" {

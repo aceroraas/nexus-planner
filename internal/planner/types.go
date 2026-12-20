@@ -294,9 +294,16 @@ type JevRouting struct {
 // AutoApproved can only be true for low risk above threshold and never for a
 // destructively-classified request.
 type JevPermissionDecision struct {
-	ID               string             `json:"id,omitempty"`
-	RequestID        string             `json:"request_id"`
-	SessionID        string             `json:"session_id,omitempty"`
+	ID        string `json:"id,omitempty"`
+	RequestID string `json:"request_id"`
+	SessionID string `json:"session_id,omitempty"`
+	// SessionHash/RequestHash are the raw-id identity hashes (see
+	// permission_identity.go). RequestID/SessionID are stored redacted and
+	// distinct secret/path-like ids can redact to the same placeholder;
+	// the hashes keep those permissions distinct in every layer. Legacy
+	// records may carry the alias hash of the redacted form instead.
+	SessionHash      string             `json:"session_hash,omitempty"`
+	RequestHash      string             `json:"request_hash,omitempty"`
 	Mode             string             `json:"mode,omitempty"`
 	Question         string             `json:"question"`
 	Options          map[string]string  `json:"options,omitempty"`

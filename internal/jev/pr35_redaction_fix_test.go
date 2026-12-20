@@ -151,3 +151,86 @@ func TestEncodersAndReportRedactRerunLeaksPreservingLegit(t *testing.T) {
 		t.Fatalf("report sobre-redactó motivo legítimo: %+v", report.FallbacksByReason)
 	}
 }
+
+// XML/env-path/birth/phone/IBAN patterns must not leak through either
+// JSONL encoder or the report, and the minor-observation phrases survive.
+func TestEncodersAndReportRedactXMLPhoneIBANLeaksPreservingLegit(t *testing.T) {
+	leak := `<password>xmlsecret1</password> <token>xmlsecret2</token> <api-key>xmlsecret3</api-key> <secret>xmlsecret4</secret> <credential>xmlsecret5</credential> <auth>xmlsecret6</auth> $HOME/.config/app/credentials %USERPROFILE%\Documents\secret.txt %APPDATA%\app\config.json birth_date=1990-01-15 dob=1990-01-15 +55 51 99999-8888 (51) 99999-8888 DE89370400440532013000 DE89 3704 0044 0532 0130 00 service-account.json systeminfo`
+	forbidden := []string{
+		"xmlsecret1", "xmlsecret2", "xmlsecret3", "xmlsecret4",
+		"xmlsecret5", "xmlsecret6", "$HOME", "USERPROFILE", "APPDATA",
+		"secret.txt", "1990-01-15", "99999-8888",
+		"DE89370400440532013000", "3704", "service-account", "systeminfo",
+	}
+	legit := []string{
+		"ssh key authentication guide",
+		"passport renewal appointment",
+		"auth token rotation policy",
+		"¿Debo usar git o env para esto?",
+		"versión 1.2.3 puerto 8080 año 2026",
+	}
+	options := map[string]string{"git": "git", "env": "env", "malo": leak}
+	for i, phrase := range legit {
+		options[string(rune('a'+i))] = phrase
+	}
+	cal, err := EncodeCalibrationJSONL([]planner.JevAuditRecord{{
+		DecisionID: "d1", Type: "step", ProjectID: leak,
+		Question: legit[0], Options: options,
+		Choice: "git", Probabilities: map[string]float64{"git": 0.4, "env": 0.6},
+		OutcomeNote: leak, FallbackReason: leak,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	learn, err := EncodeLearningJSONL([]planner.LearningDecision{{
+		DecisionID: "d1", Type: "step", ProjectID: leak,
+		Question: legit[0], Options: options,
+		Choice: "env", OutcomeNote: leak, FallbackReason: leak, Action: leak,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, raw := range map[string][]byte{"calibration": cal, "learning": learn} {
+		out := string(raw)
+		for _, f := range forbidden {
+			if strings.Contains(out, f) {
+				t.Errorf("encoder %s filtró %q: %s", name, f, out)
+			}
+		}
+		for _, phrase := range legit {
+			if !strings.Contains(out, phrase) {
+				t.Errorf("encoder %s sobre-redactó %q: %s", name, phrase, out)
+			}
+		}
+		if !strings.Contains(out, `"git"`) || !strings.Contains(out, `"env"`) {
+			t.Errorf("encoder %s sobre-redactó git/env: %s", name, out)
+		}
+	}
+
+	report := BuildReport(planner.CalibrationData{
+		ProjectID: leak,
+		Fallbacks: []planner.CalibrationFallbackAggregate{
+			{ProjectID: "p1", DecisionType: "step", Reason: leak, Count: 1},
+			{ProjectID: "p1", DecisionType: "step", Reason: legit[0], Count: 1},
+		},
+	})
+	for _, f := range forbidden {
+		if strings.Contains(report.ProjectID, f) {
+			t.Fatalf("report emite project_id crudo %q: %q", f, report.ProjectID)
+		}
+	}
+	foundLegit := false
+	for _, f := range report.FallbacksByReason {
+		for _, forbiddenText := range forbidden {
+			if strings.Contains(f.Reason, forbiddenText) {
+				t.Fatalf("report filtró %q en motivo %q", forbiddenText, f.Reason)
+			}
+		}
+		if f.Reason == legit[0] {
+			foundLegit = true
+		}
+	}
+	if !foundLegit {
+		t.Fatalf("report sobre-redactó motivo legítimo: %+v", report.FallbacksByReason)
+	}
+}

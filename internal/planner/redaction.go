@@ -9,7 +9,7 @@ import (
 
 // secretKeyAlt matches key names whose value is a secret however it is
 // separated (key=value, key: value, key value, "key": "value").
-const secretKeyAlt = `api[_-]?key|access[_-]?key(?:_id)?|secret[_-]?key|secret[_-]?access[_-]?key|private[_-]?key|master[_-]?key|subscription[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|session[_-]?token|id[_-]?token|auth[_-]?token|csrf[_-]?token|xsrf[_-]?token|verification[ _-]?code|(?:auth|oauth|access|login|security|confirmation|reset|recovery|mfa|totp|otp|pin)[ _-]?code|card[_-]?(?:number|num)|credit[_-]?card|social[_-]?security(?:[_-]?number)?|national[_-]?id|tax[_-]?id|passport(?:[_-]?number)?|user[_-]?name|username|passphrase|secret|password|passwd|pwd|token|session|auth|cookie|set-cookie|authorization|authentication|proxy-authorization|credential|signature|csrf|xsrf|sid|bearer|jwt|otp|pin|uuid|guid|ssn|cpf|cnpj|iban|login`
+const secretKeyAlt = `api[_-]?key|access[_-]?key(?:_id)?|secret[_-]?key|secret[_-]?access[_-]?key|private[_-]?key|master[_-]?key|subscription[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|session[_-]?token|id[_-]?token|auth[_-]?token|csrf[_-]?token|xsrf[_-]?token|verification[ _-]?code|(?:auth|oauth|access|login|security|confirmation|reset|recovery|mfa|totp|otp|pin)[ _-]?code|card[_-]?(?:number|num)|credit[_-]?card|social[_-]?security(?:[_-]?number)?|national[_-]?id|tax[_-]?id|passport(?:[_-]?number)?|birth[_-]?date|date[_-]?of[_-]?birth|fecha[_-]?de[_-]?nacimiento|data[_-]?de[_-]?nascimento|user[_-]?name|username|passphrase|secret|password|passwd|pwd|token|session|auth|cookie|set-cookie|authorization|authentication|proxy-authorization|credential|signature|csrf|xsrf|sid|bearer|jwt|otp|pin|uuid|guid|ssn|cpf|cnpj|iban|login`
 
 var redactionRules = []struct {
 	re   *regexp.Regexp
@@ -54,6 +54,16 @@ var redactionRules = []struct {
 	// Generic key/value secrets.
 	{regexp.MustCompile(`(?i)\b(` + secretKeyAlt + `)\b\s*[:=]\s*["']?[^\s"',;]+`), `${1}=[REDACTADO]`},
 	{regexp.MustCompile(`(?i)\b[A-Za-z0-9_]*(?:` + secretKeyAlt + `)["']?\s*[:=]\s*["']?[^\s"',;]+`), "[REDACTADO]"},
+	// dob is kept out of secretKeyAlt so "adobe" is not a sensitive key;
+	// it only counts as a whole key name (dob=, "dob":, dob <date> below).
+	{regexp.MustCompile(`(?i)["']dob["']\s*:\s*["'][^"']*["']`), `"[REDACTADO]"`},
+	{regexp.MustCompile(`(?i)["']dob["']\s*:\s*[^\s,}\]]+`), `"[REDACTADO]"`},
+	{regexp.MustCompile(`(?i)\b(dob)\b\s*[:=]\s*"(?:[^"\\]|\\.)*"`), `${1}=[REDACTADO]`},
+	{regexp.MustCompile(`(?i)\b(dob)\b\s*[:=]\s*["']?[^\s"',;]+`), `${1}=[REDACTADO]`},
+	// XML config pairs: <add key="api_key" value="..."/> and the reversed
+	// attribute order. The key name decides, the value is the secret.
+	{regexp.MustCompile(`(?i)(\bkey\s*=\s*["'][^"']*(?:` + secretKeyAlt + `|dob)[^"']*["']\s+value\s*=\s*)["'][^"']*["']`), `${1}"[REDACTADO]"`},
+	{regexp.MustCompile(`(?i)(\bvalue\s*=\s*)["'][^"']*["'](\s+key\s*=\s*["'][^"']*(?:` + secretKeyAlt + `|dob)[^"']*["'])`), `${1}"[REDACTADO]"${2}`},
 	// Sensitive identifiers: device_id=, workspace_id=, project-id:, deviceId=.
 	{regexp.MustCompile(`(?i)\b[A-Za-z][A-Za-z0-9]*[_-]id\b\s*[:=]\s*"(?:[^"\\]|\\.)*"`), "[REDACTADO]"},
 	{regexp.MustCompile(`(?i)\b[A-Za-z][A-Za-z0-9]*[_-]id\b\s*[:=]\s*["']?[^\s"',;]+`), "[REDACTADO]"},
@@ -63,7 +73,7 @@ var redactionRules = []struct {
 	// ?sv=...&sig=..., #access_token=, ?verification_code=. The sensitive
 	// word must be a whole _/- segment (author=/keyboard=/codebase= stay),
 	// plus the short SAS parameter names that carry no sensitive segment.
-	{regexp.MustCompile(`(?i)([?&#](?:(?:[A-Za-z0-9]+[_-])*(?:key|token|secret|password|passwd|passphrase|pwd|auth|session|cookie|sid|signature|sig|code|credential|otp|jwt|assertion|samlresponse)(?:[_-][A-Za-z0-9]+)*|sv|se|sp|st|spr|srt|ss|accessToken|refreshToken|idToken|apiKey|clientSecret|verificationCode)=)[^\s&]+`), `${1}[REDACTADO]`},
+	{regexp.MustCompile(`(?i)([?&#](?:(?:[A-Za-z0-9]+[_-])*(?:key|token|secret|password|passwd|passphrase|pwd|auth|session|cookie|sid|signature|sig|code|credential|otp|jwt|assertion|samlresponse|dob|birth|phone|telefone|celular|whatsapp)(?:[_-][A-Za-z0-9]+)*|sv|se|sp|st|spr|srt|ss|accessToken|refreshToken|idToken|apiKey|clientSecret|verificationCode)=)[^\s&]+`), `${1}[REDACTADO]`},
 	// Windows registry paths, with or without the PowerShell provider colon.
 	{regexp.MustCompile(`(?i)\b(?:HKLM|HKCU|HKCR|HKU|HKCC|HKEY_LOCAL_MACHINE|HKEY_CURRENT_USER|HKEY_CLASSES_ROOT|HKEY_USERS|HKEY_CURRENT_CONFIG):?[\\/][^\s"'<>|;,)]*`), "[REDACTADO]"},
 	// Bare PII formats, with or without a key name. A bare UUID is NOT
@@ -105,6 +115,13 @@ var redactionRules = []struct {
 	// Quoted paths, including spaces inside the quotes.
 	{regexp.MustCompile(`"(?:~[A-Za-z0-9._-]*/|/|[A-Za-z]:[\\/]|\\\\|\.\.?[\\/]|\.(?:ssh|aws|kube|gnupg|docker|azure|config)[\\/]|(?:etc|var|home|Users|Windows)[\\/])[^"]*"`), `"[REDACTADO]"`},
 	{regexp.MustCompile(`'(?:~[A-Za-z0-9._-]*/|/|[A-Za-z]:[\\/]|\\\\|\.\.?[\\/]|\.(?:ssh|aws|kube|gnupg|docker|azure|config)[\\/]|(?:etc|var|home|Users|Windows)[\\/])[^']*'`), `'[REDACTADO]'`},
+	// Environment-variable paths: $HOME/.config/app/credentials,
+	// ${HOME}/Documents/secret.txt, $env:APPDATA\app\config.json,
+	// %USERPROFILE%\Documents\secret.txt, %LOCALAPPDATA%/Temp/x. The bare
+	// variable ($HOME, %USERPROFILE%) is a label, not a path, and stays.
+	{regexp.MustCompile(`(?i)(^|[\s"'=(\[{,:;-])\$env:[A-Za-z_][A-Za-z0-9_]*[\\/][^\s"'<>|;,)]*(?: [^\s"'<>|;,)]*(?:[\\/]|\.[A-Za-z0-9]{1,8}(?:\b|$))[^\s"'<>|;,)]*)*`), `${1}[REDACTADO]`},
+	{regexp.MustCompile(`(^|[\s"'=(\[{,:;-])\$(?:\{[A-Za-z_][A-Za-z0-9_]+\}|[A-Za-z_][A-Za-z0-9_]+)[\\/][^\s"'<>|;,)]*(?: [^\s"'<>|;,)]*(?:[\\/]|\.[A-Za-z0-9]{1,8}(?:\b|$))[^\s"'<>|;,)]*)*`), `${1}[REDACTADO]`},
+	{regexp.MustCompile(`(^|[\s"'=(\[{,:;-])%(?:(?i:userprofile|appdata|localappdata|home|homedrive|homepath|temp|tmp|programfiles(?:\(x86\))?|programdata|systemroot|windir|systemdrive|public|allusersprofile|onedrive|username|userdomain|computername|logonserver|comspec|path)|[A-Z][A-Z0-9_()]+)%[\\/][^\s"'<>|;,)]*(?: [^\s"'<>|;,)]*(?:[\\/]|\.[A-Za-z0-9]{1,8}(?:\b|$))[^\s"'<>|;,)]*)*`), `${1}[REDACTADO]`},
 	// UNC / Windows / absolute paths, consuming space-separated continuations
 	// that still look like path segments (\\server\share\my documents\secret
 	// file.txt, C:\Users\Alice\My Documents\secret.txt).
@@ -122,7 +139,10 @@ var redactionRules = []struct {
 	{regexp.MustCompile(`(?i)(^|[\s"'=(\[{,:;-])\.(?:ssh|aws|kube|gnupg|docker|azure|config|local|password-store)(?:[\\/][^\s"'` + "`" + `<>|;,)]*)?`), `${1}[REDACTADO]`},
 	{regexp.MustCompile(`(?i)(^|[\s"'=(\[{,:;-])\.git[\\/][^\s"'` + "`" + `<>|;,)]*`), `${1}[REDACTADO]`},
 	{regexp.MustCompile(`(?i)(^|[\s"'=(\[{,:;-])(?:kube|aws|ssh|gnupg|docker)[\\/]config\b[^\s"'` + "`" + `<>|;,)]*`), `${1}[REDACTADO]`},
-	{regexp.MustCompile(`(?i)(^|[\s"'=(\[{,:;-])(?:[A-Za-z0-9._-]+[\\/])+(?:shadow|passwd|id_(?:rsa|dsa|ecdsa|ed25519|xmss)(?:_sk)?|credentials(?:\.json)?|\.env(?:\.[A-Za-z0-9_-]+)?)\b[^\s"'` + "`" + `<>|;,)]*`), `${1}[REDACTADO]`},
+	{regexp.MustCompile(`(?i)(^|[\s"'=(\[{,:;-])(?:[A-Za-z0-9._-]+[\\/])+(?:shadow|passwd|id_(?:rsa|dsa|ecdsa|ed25519|xmss)(?:_sk)?|credentials(?:\.json)?|service[-_]?account[A-Za-z0-9._-]*\.json|firebase-adminsdk[A-Za-z0-9._-]*\.json|keyfile(?:\.json)?|\.env(?:\.[A-Za-z0-9_-]+)?)\b[^\s"'` + "`" + `<>|;,)]*`), `${1}[REDACTADO]`},
+	// Credential-bearing file names wherever they appear:
+	// service-account.json, firebase-adminsdk-*.json, app-credentials.json.
+	{regexp.MustCompile(`(?i)\b[A-Za-z0-9._-]*(?:service[-_]?account|firebase-adminsdk|credentials|private[-_]?key|keyfile)[A-Za-z0-9._-]*\.(?:json|ya?ml|toml|ini|txt)\b`), "[REDACTADO]"},
 	// Sensitive file names/identifiers (keys, credentials, env files).
 	{regexp.MustCompile(`(?i)(^|[\s"'=(\[{,:;-])(?:\.env(?:\.[A-Za-z0-9_-]+)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|master\.key|id_(?:rsa|dsa|ecdsa|ed25519|xmss)(?:_sk)?|authorized_keys|known_hosts|credentials(?:\.json)?)\b`), `${1}[REDACTADO]`},
 	{regexp.MustCompile(`(?i)\b[A-Za-z0-9_.-]+\.(?:pem|key|ppk|p12|pfx|keystore|jks|kdbx|ovpn|age|keytab|kirbi|ccache)\b`), "[REDACTADO]"},
@@ -132,6 +152,7 @@ var redactionRules = []struct {
 // separator: "api_key abc123", "Cookie sid=abc", "Authorization abc123".
 var spaceSecretRe = regexp.MustCompile(`(?i)\b([A-Za-z0-9_]*(?:` + secretKeyAlt + `))\b[ \t]+["']?([^\s"',;]+)`)
 var spaceIDRe = regexp.MustCompile(`(?i)\b([A-Za-z][A-Za-z0-9]*[_-]id)\b[ \t]+["']?([^\s"',;]+)`)
+var spaceDOBRe = regexp.MustCompile(`(?i)\b(dob)\b[ \t]+["']?([^\s"',;]+)`)
 
 // Words that legitimately follow a secret key name in prose ("password
 // policy", "cookie consent", "auth flow", "token de acceso").
@@ -225,6 +246,18 @@ var secretProseWords = map[string]bool{
 	"redaction": true, "privacy": true, "visibility": true, "lookup": true,
 	"availability": true, "normalization": true, "sesión": true,
 	"sesion": true,
+	// Topic nouns after a credential/identity noun: "ssh key
+	// authentication guide", "passport renewal appointment",
+	// "passport appointment tomorrow", "dob verification process".
+	"guide": true, "tutorial": true, "manual": true, "documentation": true,
+	"docs": true, "handbook": true, "reference": true, "overview": true,
+	"introduction": true, "basics": true, "fundamentals": true,
+	"explained": true, "example": true, "examples": true,
+	"checklist": true, "instructions": true, "instruction": true,
+	"renewal": true, "appointment": true, "application": true,
+	"office": true, "photo": true, "photos": true, "validity": true,
+	"cita":      true,
+	"solicitud": true, "trámite": true, "tramite": true,
 }
 
 // redactSpaceSeparated applies one key<space>value pattern with an
@@ -262,10 +295,11 @@ func redactSpaceSeparated(s string, re *regexp.Regexp) string {
 
 func redactSpaceSeparatedSecrets(s string) string {
 	s = redactSpaceSeparated(s, spaceIDRe)
+	s = redactSpaceSeparated(s, spaceDOBRe)
 	return redactSpaceSeparated(s, spaceSecretRe)
 }
 
-var sensitiveJSONKeyRe = regexp.MustCompile(`(?i)(?:` + secretKeyAlt + `|[_-]id|Id|user|account|tenant)`)
+var sensitiveJSONKeyRe = regexp.MustCompile(`(?i)(?:` + secretKeyAlt + `|[_-]id|Id|user|account|tenant|^dob$)`)
 
 // redactEscapedJSONSecrets handles JSON nested inside a JSON string, where
 // every quote is backslash-escaped: {\"password\":\"...\"}. It decodes one
@@ -393,7 +427,7 @@ var percentRedactionRules = []struct {
 	{regexp.MustCompile(`(?i)%22[^%\s]*?(?:` + secretKeyAlt + `|[_-]id|user|account|tenant)[^%\s]*?%22\s*(?:%3a|:)\s*%22(?:[^%]|%[^2]|%2[^2])*%22`), "[REDACTADO]"},
 	{regexp.MustCompile(`(?i)%27[^%\s]*?(?:` + secretKeyAlt + `|[_-]id|user|account|tenant)[^%\s]*?%27\s*(?:%3a|:)\s*%27(?:[^%]|%[^2]|%2[^7])*%27`), "[REDACTADO]"},
 	// password%3D..., token%3A..., code%3D... (encoded separator).
-	{regexp.MustCompile(`(?i)\b(` + secretKeyAlt + `|code|sig)\b(?:%3d|%3a)["']?[^\s"',;]+`), `${1}=[REDACTADO]`},
+	{regexp.MustCompile(`(?i)\b(` + secretKeyAlt + `|code|sig|dob)\b(?:%3d|%3a)["']?[^\s"',;]+`), `${1}=[REDACTADO]`},
 	{regexp.MustCompile(`(?i)\b[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*[-_](?:key|token|secret|password|passwd|passphrase|pwd|auth|credential|signature)(?:%3d|%3a)["']?[^\s"',;]+`), "[REDACTADO]"},
 }
 
@@ -495,11 +529,339 @@ func redactAuthSchemes(s string) string {
 	return out.String()
 }
 
+// --- XML secret elements -----------------------------------------------------
+//
+// <password>xmlsecret1</password> and siblings (<token>, <api-key>,
+// <db-secret>, <accessToken>, <ns:credential>, entity-encoded
+// &lt;auth&gt;...&lt;/auth&gt;). The tag name decides: a secret word as a
+// whole _/- segment or a camelCase suffix. "author"/"tokenizer" elements
+// are prose and stay. Attributes of a secret element are dropped too
+// (<password hint="...">, <token value="..."/>).
+
+var xmlSecretTagRe = regexp.MustCompile(`(?i)^(?:[A-Za-z][A-Za-z0-9]*[-_])*(?:` + secretKeyAlt + `|dob)(?:[-_][A-Za-z0-9]+)*$|^[A-Za-z][A-Za-z0-9]*(?:Password|Passwd|Passphrase|Token|Secret|Credential|Credentials|Auth|ApiKey|APIKey|PrivateKey|ClientSecret|Username|BirthDate|DateOfBirth)$`)
+
+var (
+	xmlOpenTagRe     = regexp.MustCompile(`<([A-Za-z][A-Za-z0-9._-]*(?::[A-Za-z][A-Za-z0-9._-]*)?)(\s[^<>]*)?(/?)>`)
+	xmlEntityOpenRe  = regexp.MustCompile(`(?i)&lt;([A-Za-z][A-Za-z0-9._-]*(?::[A-Za-z][A-Za-z0-9._-]*)?)(\s[^<>]*?)?(&gt;|>)`)
+	xmlEntityCloseRe = regexp.MustCompile(`(?i)&lt;/([A-Za-z][A-Za-z0-9._-]*(?::[A-Za-z][A-Za-z0-9._-]*)?)\s*&gt;`)
+)
+
+func xmlLocalTag(tag string) string {
+	if i := strings.LastIndex(tag, ":"); i >= 0 {
+		return tag[i+1:]
+	}
+	return tag
+}
+
+// redactXMLSecrets scans opening tags one by one instead of matching whole
+// elements, so a non-secret wrapper (<config><password>..</password>
+// </config>) never swallows the secret element inside it.
+func redactXMLSecrets(s string) string {
+	if !strings.Contains(s, "<") && !strings.Contains(strings.ToLower(s), "&lt;") {
+		return s
+	}
+	var out strings.Builder
+	pos := 0
+	for pos < len(s) {
+		loc := xmlOpenTagRe.FindStringSubmatchIndex(s[pos:])
+		eloc := xmlEntityOpenRe.FindStringSubmatchIndex(s[pos:])
+		entity := false
+		if eloc != nil && (loc == nil || eloc[0] < loc[0]) {
+			loc, entity = eloc, true
+		}
+		if loc == nil {
+			break
+		}
+		start, end := pos+loc[0], pos+loc[1]
+		tag := s[pos+loc[2] : pos+loc[3]]
+		if !xmlSecretTagRe.MatchString(xmlLocalTag(tag)) {
+			out.WriteString(s[pos:end])
+			pos = end
+			continue
+		}
+		attrs := ""
+		if loc[4] >= 0 {
+			attrs = s[pos+loc[4] : pos+loc[5]]
+		}
+		selfClosing := strings.HasSuffix(strings.TrimSpace(attrs), "/") ||
+			(loc[6] >= 0 && s[pos+loc[6]:pos+loc[7]] == "/")
+		out.WriteString(s[pos:start])
+		if selfClosing {
+			if entity {
+				out.WriteString("&lt;" + tag + "/&gt;")
+			} else {
+				out.WriteString("<" + tag + "/>")
+			}
+			pos = end
+			continue
+		}
+		if entity {
+			out.WriteString("&lt;" + tag + "&gt;")
+		} else {
+			out.WriteString("<" + tag + ">")
+		}
+		// Find the matching close tag (case-insensitive); without one the
+		// content runs to the next tag or line end (truncated element).
+		rest := s[end:]
+		closeStart, closeEnd := -1, -1
+		if entity {
+			for _, m := range xmlEntityCloseRe.FindAllStringSubmatchIndex(rest, -1) {
+				if strings.EqualFold(rest[m[2]:m[3]], tag) {
+					closeStart, closeEnd = m[0], m[1]
+					break
+				}
+			}
+		} else {
+			lowerRest := strings.ToLower(rest)
+			needle := "</" + strings.ToLower(tag)
+			for search := 0; ; {
+				i := strings.Index(lowerRest[search:], needle)
+				if i < 0 {
+					break
+				}
+				i += search
+				after := i + len(needle)
+				j := after
+				for j < len(rest) && (rest[j] == ' ' || rest[j] == '\t') {
+					j++
+				}
+				if j < len(rest) && rest[j] == '>' {
+					closeStart, closeEnd = i, j+1
+					break
+				}
+				search = after
+			}
+		}
+		out.WriteString("[REDACTADO]")
+		if closeStart >= 0 {
+			if entity {
+				out.WriteString("&lt;/" + tag + "&gt;")
+			} else {
+				out.WriteString("</" + tag + ">")
+			}
+			pos = end + closeEnd
+			continue
+		}
+		// Unclosed: redact the content up to the next tag/line break.
+		cut := len(rest)
+		for i := 0; i < len(rest); i++ {
+			if rest[i] == '<' || rest[i] == '\n' {
+				cut = i
+				break
+			}
+			if entity && strings.HasPrefix(strings.ToLower(rest[i:]), "&lt;") {
+				cut = i
+				break
+			}
+		}
+		pos = end + cut
+	}
+	out.WriteString(s[pos:])
+	return out.String()
+}
+
+// --- IBAN --------------------------------------------------------------------
+//
+// Bare IBANs, electronic (DE89370400440532013000) and print format
+// (DE89 3704 0044 0532 0130 00). Format validation is the gate: country
+// length when known, total length 15-34 and the mod-97 check digits, so
+// ordinary alphanumeric ids survive. Keyed forms (iban=...) are redacted
+// by the generic rules even when the check digits are wrong.
+
+var ibanCandidateRe = regexp.MustCompile(`\b[A-Za-z]{2}\d{2}(?:[ -]?[A-Za-z0-9]{4}){2,7}(?:[ -]?[A-Za-z0-9]{1,3})?`)
+
+var ibanCountryLengths = map[string]int{
+	"AD": 24, "AE": 23, "AT": 20, "BE": 16, "BH": 22, "BR": 29,
+	"CH": 21, "CZ": 24, "DE": 22, "DK": 18, "EG": 29, "ES": 24,
+	"FI": 18, "FR": 27, "GB": 22, "GR": 27, "HU": 28, "IE": 22,
+	"IL": 23, "IT": 27, "KW": 30, "LI": 21, "LU": 20, "MC": 27,
+	"MT": 31, "MU": 30, "NL": 18, "NO": 15, "PL": 28, "PT": 25,
+	"QA": 29, "SA": 24, "SE": 24, "SK": 24, "SM": 27, "TR": 26,
+}
+
+func validIBAN(compact string) bool {
+	if len(compact) < 15 || len(compact) > 34 {
+		return false
+	}
+	if want, ok := ibanCountryLengths[compact[:2]]; ok && len(compact) != want {
+		return false
+	}
+	// mod-97 over the rearranged number, letters expanded A=10..Z=35.
+	rem := 0
+	rearranged := compact[4:] + compact[:4]
+	for i := 0; i < len(rearranged); i++ {
+		c := rearranged[i]
+		switch {
+		case c >= '0' && c <= '9':
+			rem = (rem*10 + int(c-'0')) % 97
+		case c >= 'A' && c <= 'Z':
+			v := int(c-'A') + 10
+			rem = (rem*10 + v/10) % 97
+			rem = (rem*10 + v%10) % 97
+		default:
+			return false
+		}
+	}
+	return rem == 1
+}
+
+func compactIBAN(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == ' ' || c == '-':
+		case c >= 'a' && c <= 'z':
+			b.WriteByte(c - 'a' + 'A')
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+func redactIBANs(s string) string {
+	locs := ibanCandidateRe.FindAllStringIndex(s, -1)
+	if len(locs) == 0 {
+		return s
+	}
+	var out strings.Builder
+	pos := 0
+	for _, loc := range locs {
+		if loc[0] < pos {
+			continue
+		}
+		match := s[loc[0]:loc[1]]
+		// The candidate may have swallowed a trailing 4-char word
+		// ("BE68 5390 0754 7034 bank"): try prefixes from longest to
+		// shortest, cutting at group separators (or by length when
+		// unspaced), and redact the longest one that validates.
+		best := 0
+		for cut := len(match); cut >= 15; {
+			if validIBAN(compactIBAN(match[:cut])) {
+				best = cut
+				break
+			}
+			if i := strings.LastIndexAny(match[:cut], " -"); i > 0 {
+				cut = i
+			} else {
+				cut--
+			}
+		}
+		if best == 0 {
+			continue
+		}
+		out.WriteString(s[pos:loc[0]])
+		out.WriteString("[REDACTADO]")
+		pos = loc[0] + best
+	}
+	out.WriteString(s[pos:])
+	return out.String()
+}
+
+// --- phone numbers -----------------------------------------------------------
+//
+// Formatted phone numbers only: international (+55 51 99999-8888,
+// +1 415 555 0132, bare +551999998888), Brazilian ((51) 99999-8888,
+// 51 3333-4444, bare mobile 99999-8888), US ((415) 555-0132) and any
+// 8-15 digit sequence after a phone word (telefone: 51999998888). Short
+// legitimate numbers (ports, years, codes, dates, versions) never match:
+// every pattern needs the grouping, the + or the phone context.
+
+var (
+	phoneIntlBareRe    = regexp.MustCompile(`\+\d{8,15}\b`)
+	phoneIntlGroupedRe = regexp.MustCompile(`\+\d{1,3}(?:[ .-]\(?\d{2,7}\)?){2,4}(?:[ .-]\d{4})?`)
+	phoneIntl00Re      = regexp.MustCompile(`\b00\d{1,3}(?:[ .-]\(?\d{2,7}\)?){2,4}(?:[ .-]\d{4})?`)
+	phoneBRTollFreeRe  = regexp.MustCompile(`\b0(?:800|300|500|900)[ .-]\d{3,4}[ .-]\d{4}\b`)
+	phoneWhatsAppRe    = regexp.MustCompile(`(?i)\bwa\.me/\+?\d{8,15}\b`)
+	phoneBRRe          = regexp.MustCompile(`(?:\(\d{2}\)\s?|\b\d{2}[ .-])(?:9\d{4}|[2-5]\d{3})[- ]\d{4}\b`)
+	phoneBRMobileRe    = regexp.MustCompile(`\b9\d{4}-\d{4}\b`)
+	phoneUSRe          = regexp.MustCompile(`(?:\(\d{3}\)\s?|\b\d{3}[-. ])\d{3}[-. ]\d{4}\b`)
+	phoneContextRe     = regexp.MustCompile(`(?i)\b(phone|telefone|teléfono|telefono|celular|whatsapp|mobile|fone|tel|contato|contacto)\b((?:\s+(?:number|número|numero|de))?\s*[:=]?\s*)(\+?\d[\d\s().-]{5,}\d)`)
+)
+
+func countDigits(s string) int {
+	n := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] >= '0' && s[i] <= '9' {
+			n++
+		}
+	}
+	return n
+}
+
+// redactGroupedPhone redacts grouped international numbers, trimming
+// trailing groups when the greedy match swallowed a following number
+// ("+55 51 99999-8888 (51) 99999-8888", "+55 51 99999-8888 2026") so the
+// digit-count validation does not reject the whole match and leak it.
+func redactGroupedPhone(s string, re *regexp.Regexp, minDigits, maxDigits int) string {
+	return re.ReplaceAllStringFunc(s, func(m string) string {
+		fallback := 0
+		for cut := len(m); cut > 0; {
+			if n := countDigits(m[:cut]); n >= minDigits && n <= maxDigits {
+				// Prefer a prefix ending in a subscriber group over one
+				// ending in a 2-digit area code swallowed from the next
+				// number ("+55 51 99999-8888 (51) ..."): the remainder
+				// then still forms that next number and falls below.
+				lastSeg := m[:cut]
+				if i := strings.LastIndexAny(lastSeg, " .-("); i >= 0 {
+					lastSeg = lastSeg[i+1:]
+				}
+				if countDigits(lastSeg) != 2 {
+					return "[REDACTADO]" + m[cut:]
+				}
+				if fallback == 0 {
+					fallback = cut
+				}
+			}
+			i := strings.LastIndexAny(m[:cut], " .-(")
+			if i <= 0 {
+				break
+			}
+			cut = i
+		}
+		if fallback > 0 {
+			return "[REDACTADO]" + m[fallback:]
+		}
+		return m
+	})
+}
+
+func redactPhones(s string) string {
+	s = phoneIntlBareRe.ReplaceAllString(s, "[REDACTADO]")
+	s = redactGroupedPhone(s, phoneIntlGroupedRe, 8, 15)
+	s = redactGroupedPhone(s, phoneIntl00Re, 10, 17)
+	s = phoneBRTollFreeRe.ReplaceAllString(s, "[REDACTADO]")
+	s = phoneWhatsAppRe.ReplaceAllString(s, "[REDACTADO]")
+	s = phoneBRRe.ReplaceAllString(s, "[REDACTADO]")
+	s = phoneUSRe.ReplaceAllString(s, "[REDACTADO]")
+	s = phoneBRMobileRe.ReplaceAllString(s, "[REDACTADO]")
+	s = phoneContextRe.ReplaceAllStringFunc(s, func(m string) string {
+		parts := phoneContextRe.FindStringSubmatch(m)
+		num := parts[3]
+		for countDigits(num) > 15 {
+			i := strings.LastIndexAny(num, " .-(")
+			if i <= 0 {
+				return m
+			}
+			num = num[:i]
+		}
+		if n := countDigits(num); n >= 8 && n <= 15 {
+			return parts[1] + parts[2] + "[REDACTADO]" + parts[3][len(num):]
+		}
+		return m
+	})
+	return s
+}
+
 // RedactJevSecrets removes known secret/token/credential formats and sensitive
 // paths/emails. Used for tightly constrained fields and as the first pass.
 func RedactJevSecrets(s string) string {
 	out := redactPercentEncodedSecrets(s)
 	out = redactEscapedJSONSecrets(out)
+	out = redactXMLSecrets(out)
+	out = redactIBANs(out)
+	out = redactPhones(out)
 	for _, rule := range redactionRules {
 		out = rule.re.ReplaceAllString(out, rule.with)
 	}
@@ -622,6 +984,9 @@ var bareDangerousCommands = map[string]bool{
 	"netdom": true, "ktpass": true, "setspn": true, "reagentc": true,
 	"manage-bde": true, "qwinsta": true, "dsadd": true, "dsmod": true,
 	"dsrm": true, "ldifde": true, "csvde": true,
+	// Windows inventory tools: not prose words, bare name is the command.
+	"systeminfo": true, "ipconfig": true, "tasklist": true,
+	"netstat": true, "driverquery": true,
 }
 
 // Per-command prose arguments: "head count planning", "format options for
@@ -633,6 +998,10 @@ var commandProseArgs = map[string]map[string]bool{
 	"net":    {"revenue": true, "income": true, "profit": true, "profits": true, "margin": true, "worth": true, "zero": true, "effect": true, "effects": true, "result": true, "results": true, "change": true, "changes": true, "sales": true, "earnings": true, "assets": true, "debt": true, "cash": true, "position": true, "migration": true, "exports": true, "imports": true, "loss": true, "losses": true, "growth": true, "present": true, "neutrality": true, "emissions": true, "benefit": true, "benefits": true, "cost": true, "costs": true, "price": true, "value": true, "amount": true, "total": true, "rate": true, "rates": true, "interest": true, "capital": true, "equity": true, "return": true, "returns": true, "yield": true, "inflow": true, "outflow": true, "flow": true, "flows": true, "balance": true, "gain": true, "gains": true, "exposure": true, "risk": true, "demand": true, "supply": true, "production": true, "consumption": true, "spending": true, "savings": true, "investment": true, "investments": true},
 	"reboot": {"scheduled": true, "pending": true, "planned": true, "policy": true, "policies": true, "schedule": true, "window": true, "required": true, "procedure": true, "procedures": true, "process": true, "loop": true, "loops": true, "reason": true, "reasons": true, "time": true, "times": true, "count": true, "history": true, "log": true, "logs": true, "notification": true, "warning": true, "message": true, "screen": true, "button": true, "option": true, "options": true, "setting": true, "settings": true, "permission": true, "permissions": true, "access": true, "protection": true, "prevention": true, "detection": true, "recovery": true, "test": true, "tests": true, "testing": true, "plan": true, "plans": true, "checklist": true, "guide": true, "instructions": true, "instruction": true, "command": true, "commands": true, "script": true, "scripts": true, "service": true, "services": true},
 	"halt":   {"policy": true, "schedule": true, "window": true, "procedure": true, "process": true, "reason": true, "time": true, "count": true, "history": true, "log": true, "notification": true, "warning": true, "message": true, "screen": true, "button": true, "option": true, "options": true, "settings": true, "permission": true, "protection": true, "prevention": true, "detection": true, "recovery": true, "test": true, "plan": true, "checklist": true, "guide": true, "instructions": true, "command": true, "script": true, "service": true, "trading": true},
+	// "ssh key authentication guide", "ssh config file", "ssh tunnel
+	// setup" are topics; "ssh -i key host", "ssh user@host" and
+	// "ssh host.example.com" (flag/path-like argument) remain commands.
+	"ssh": {"key": true, "keys": true, "authentication": true, "auth": true, "config": true, "configuration": true, "guide": true, "tutorial": true, "setup": true, "security": true, "protocol": true, "connection": true, "connections": true, "tunnel": true, "tunneling": true, "tunnelling": true, "forwarding": true, "access": true, "login": true, "server": true, "servers": true, "client": true, "clients": true, "host": true, "hosts": true, "session": true, "sessions": true, "certificate": true, "certificates": true, "fingerprint": true, "hardening": true, "agent": true, "daemon": true, "service": true, "port": true, "ports": true, "user": true, "users": true, "known": true, "trust": true, "encryption": true, "handshake": true},
 }
 
 var ambiguousCommands = map[string]bool{
@@ -917,7 +1286,21 @@ func looksLikeCommand(s string) bool {
 		}
 		arg, next := tokenAfter(s, loc[1])
 		if arg == "" {
-			continue // bare tool name: git, env, shutdown as a choice label
+			// A bare dangerous/admin tool at the end is still an
+			// invocation ("ejecuta systeminfo", "... [REDACTADO]
+			// mimikatz"), unless a connector/article makes it a prose
+			// mention ("output of systeminfo", "systeminfo vs ipconfig")
+			// or it is a plain choice label (git, env, shutdown).
+			if bareDangerousCommands[word] {
+				prev := ""
+				if fields := strings.Fields(s[:loc[2]]); len(fields) > 0 {
+					prev = strings.ToLower(strings.Trim(fields[len(fields)-1], `"'.,;:!?()[]{}`+"`"))
+				}
+				if prev != "" && !proseConnectors[prev] && !proseArticles[prev] {
+					return true
+				}
+			}
+			continue
 		}
 		lowerArg := strings.ToLower(arg)
 		position := atCommandPosition(s, loc[2])

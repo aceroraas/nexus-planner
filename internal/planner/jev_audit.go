@@ -137,6 +137,7 @@ func (s *Store) SaveAssistantPermissionAudit(ctx context.Context, projectID stri
 	if rec.CreatedAt.IsZero() {
 		rec.CreatedAt = now()
 	}
+	stampPermissionIdentity(&rec)
 	rec = sanitizePermissionDecision(rec)
 	projectID = RedactJevText(projectID)
 	raw, err := json.Marshal(rec)
@@ -157,25 +158,48 @@ func (s *Store) SaveAssistantPermissionAudit(ctx context.Context, projectID stri
 			return err
 		}
 	}
-	if strings.TrimSpace(rec.HumanDecision) == "" && rec.ResolvedAt == nil {
-		var existingRaw string
-		err := tx.QueryRowContext(ctx, `SELECT record FROM assistant_permission_audits WHERE id=?`, rec.ID).Scan(&existingRaw)
+	// First human decision final: a late save with no decision or a
+	// different one never overwrites the stored human decision; the same
+	// decision re-saves idempotently keeping the original resolution.
+	{
+		var existingRaw, existingSessionHash, existingRequestHash string
+		err := tx.QueryRowContext(ctx, `SELECT record,session_hash,request_hash FROM assistant_permission_audits WHERE id=?`, rec.ID).
+			Scan(&existingRaw, &existingSessionHash, &existingRequestHash)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 		if err == nil {
 			var existing JevPermissionDecision
-			if json.Unmarshal([]byte(existingRaw), &existing) == nil &&
-				(existing.HumanDecision != "" || existing.ResolvedAt != nil) {
-				return nil
+			if json.Unmarshal([]byte(existingRaw), &existing) == nil {
+				if isPermissionClaimHash(existingSessionHash, permissionRawHashPrefix) {
+					rec.SessionHash = existingSessionHash
+				}
+				if isPermissionClaimHash(existingRequestHash, permissionRawHashPrefix) {
+					rec.RequestHash = existingRequestHash
+				}
+				if strings.TrimSpace(existing.HumanDecision) != "" {
+					if strings.TrimSpace(rec.HumanDecision) != strings.TrimSpace(existing.HumanDecision) {
+						return nil
+					}
+					rec.ResolvedAt = existing.ResolvedAt
+					if existing.WaitMS != 0 {
+						rec.WaitMS = existing.WaitMS
+					}
+					raw, err = json.Marshal(rec)
+					if err != nil {
+						return err
+					}
+				} else if existing.ResolvedAt != nil && strings.TrimSpace(rec.HumanDecision) == "" && rec.ResolvedAt == nil {
+					return nil
+				}
 			}
 		}
 	}
 	sessionID := rec.SessionID
-	if _, err := tx.ExecContext(ctx, `INSERT INTO assistant_permission_audits(id,project_id,session_id,record,created_at)
-		VALUES(?,?,?,?,?)
-		ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id, session_id=excluded.session_id, record=excluded.record, created_at=excluded.created_at`,
-		rec.ID, projectID, sessionID, string(raw), stamp(rec.CreatedAt)); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO assistant_permission_audits(id,project_id,session_id,session_hash,request_hash,record,created_at)
+		VALUES(?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id, session_id=excluded.session_id, session_hash=excluded.session_hash, request_hash=excluded.request_hash, record=excluded.record, created_at=excluded.created_at`,
+		rec.ID, projectID, sessionID, rec.SessionHash, rec.RequestHash, string(raw), stamp(rec.CreatedAt)); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -183,6 +207,8 @@ func (s *Store) SaveAssistantPermissionAudit(ctx context.Context, projectID stri
 
 func (s *Store) execAssistantAudit(ctx context.Context, id, projectID, sessionID string, raw []byte, createdAt time.Time) error {
 	id, projectID, sessionID = RedactJevText(id), RedactJevText(projectID), RedactJevText(sessionID)
+	var stored JevPermissionDecision
+	_ = json.Unmarshal(raw, &stored)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -191,10 +217,10 @@ func (s *Store) execAssistantAudit(ctx context.Context, id, projectID, sessionID
 	if staleForLearningClear(learningClearTime(ctx, tx), createdAt) {
 		return fmt.Errorf("%w: auditoría legacy del asistente rechazada", ErrLearningBarrier)
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO assistant_permission_audits(id,project_id,session_id,record,created_at)
-		VALUES(?,?,?,?,?)
-		ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id, session_id=excluded.session_id, record=excluded.record, created_at=excluded.created_at`,
-		id, projectID, sessionID, string(raw), stamp(createdAt)); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO assistant_permission_audits(id,project_id,session_id,session_hash,request_hash,record,created_at)
+		VALUES(?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id, session_id=excluded.session_id, session_hash=excluded.session_hash, request_hash=excluded.request_hash, record=excluded.record, created_at=excluded.created_at`,
+		id, projectID, sessionID, stored.SessionHash, stored.RequestHash, string(raw), stamp(createdAt)); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -252,25 +278,40 @@ func (s *Store) ApplyRunOutcomes(ctx context.Context, runID, runStatus string) e
 	// Merge human replies recorded in the security layer while the run was
 	// waiting. The runner's in-memory step snapshot may overwrite concurrent
 	// API updates, so the security audit is the source of truth at close.
+	// Keyed by record id, never by redacted request id: distinct ids can
+	// redact to the same placeholder and must not merge human decisions.
 	secHuman := map[string]JevPermissionDecision{}
-	secResolved := map[string]*time.Time{}
-	srows, serr := s.db.QueryContext(ctx, `SELECT record,human_decision,resolved_at FROM security_permission_audits WHERE run_id=?`, RedactJevText(runID))
+	var secHumanList []JevPermissionDecision
+	srows, serr := s.db.QueryContext(ctx, `SELECT id,session_id,request_id,session_hash,request_hash,record,human_decision,resolved_at FROM security_permission_audits WHERE run_id=?`, RedactJevText(runID))
 	if serr == nil {
 		for srows.Next() {
-			var raw, human string
+			var id, sid, rid, sessionHash, requestHash, raw, human string
 			var resolved sql.NullString
-			if err := srows.Scan(&raw, &human, &resolved); err != nil {
+			if err := srows.Scan(&id, &sid, &rid, &sessionHash, &requestHash, &raw, &human, &resolved); err != nil {
 				continue
 			}
 			var rec JevPermissionDecision
 			if json.Unmarshal([]byte(raw), &rec) == nil {
 				overlaySecurityColumns(&rec, human, resolved)
 			}
-			if rec.RequestID != "" && rec.HumanDecision != "" {
-				secHuman[rec.RequestID] = rec
-				if parsed := parseStampPtr(resolved); parsed != nil {
-					secResolved[rec.RequestID] = parsed
-				}
+			if rec.ID == "" {
+				rec.ID = id
+			}
+			if rec.SessionID == "" {
+				rec.SessionID = sid
+			}
+			if rec.RequestID == "" {
+				rec.RequestID = rid
+			}
+			if rec.SessionHash == "" {
+				rec.SessionHash = sessionHash
+			}
+			if rec.RequestHash == "" {
+				rec.RequestHash = requestHash
+			}
+			if rec.HumanDecision != "" {
+				secHuman[rec.ID] = rec
+				secHumanList = append(secHumanList, rec)
 			}
 		}
 		if err := srows.Err(); err == nil {
@@ -357,9 +398,27 @@ func (s *Store) ApplyRunOutcomes(ctx context.Context, runID, runStatus string) e
 		for k := range rs.JevPermissions {
 			p := &rs.JevPermissions[k]
 			if p.HumanDecision == "" {
-				if sec, ok := secHuman[p.RequestID]; ok {
+				sec, ok := secHuman[p.ID]
+				if !ok {
+					// Legacy step record without the security record id:
+					// strong identity match only, or a unique alias match.
+					var alias *JevPermissionDecision
+					aliasCount := 0
+					for i := range secHumanList {
+						switch permissionIdentityFromRecord(*p).matchRecord(secHumanList[i]) {
+						case permissionMatchStrong:
+							sec, ok = secHumanList[i], true
+						case permissionMatchAlias:
+							alias, aliasCount = &secHumanList[i], aliasCount+1
+						}
+					}
+					if !ok && aliasCount == 1 {
+						sec, ok = *alias, true
+					}
+				}
+				if ok {
 					p.HumanDecision = sec.HumanDecision
-					p.ResolvedAt = secResolved[p.RequestID]
+					p.ResolvedAt = sec.ResolvedAt
 					if sec.WaitMS > 0 {
 						p.WaitMS = sec.WaitMS
 					}
@@ -1003,39 +1062,56 @@ func (s *Store) ListJevAuditRecords(ctx context.Context, projectID string) ([]Je
 }
 
 // GetAssistantPermissionAudit returns the latest audit for one request, if
-// any. Project/request are canonicalized to their stored redacted form, so
-// raw secret/path-like ids still find their audit. The LIKE pattern escapes
-// %, _ and \ (and JSON-escapes the id) and candidates are verified exactly,
-// so wildcard characters in an id cannot match a different request.
+// any. Matching is by raw-id identity hash, so two requests whose ids
+// redact to the same placeholder never return each other's audit. Legacy
+// alias-only audits are returned only when exactly one candidate exists;
+// several alias candidates are ambiguous (raw id irrecoverable) and fail
+// closed with not-found instead of returning the newest guess.
 func (s *Store) GetAssistantPermissionAudit(ctx context.Context, projectID, requestID string) (JevPermissionDecision, bool, error) {
-	projectID, requestID = RedactJevText(projectID), RedactJevText(requestID)
-	encoded, err := json.Marshal(requestID)
-	if err != nil {
-		return JevPermissionDecision{}, false, err
-	}
-	needle := `"request_id":` + string(encoded)
-	escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(needle)
-	rows, err := s.db.QueryContext(ctx, `SELECT record FROM assistant_permission_audits WHERE project_id=? AND record LIKE ? ESCAPE '\' ORDER BY created_at DESC`,
-		projectID, "%"+escaped+"%")
+	identity := permissionIdentityFromRaw("", requestID)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,session_id,session_hash,request_hash,record FROM assistant_permission_audits WHERE project_id=? ORDER BY created_at DESC`,
+		RedactJevText(projectID))
 	if err != nil {
 		return JevPermissionDecision{}, false, err
 	}
 	defer rows.Close()
+	var strong, alias []JevPermissionDecision
 	for rows.Next() {
-		var raw string
-		if err := rows.Scan(&raw); err != nil {
+		var id, sid, sessionHash, requestHash, raw string
+		if err := rows.Scan(&id, &sid, &sessionHash, &requestHash, &raw); err != nil {
 			return JevPermissionDecision{}, false, err
 		}
 		var rec JevPermissionDecision
-		if err := json.Unmarshal([]byte(raw), &rec); err != nil {
+		if json.Unmarshal([]byte(raw), &rec) != nil {
 			continue
 		}
-		if rec.RequestID == requestID {
-			return sanitizePermissionDecision(rec), true, nil
+		if rec.ID == "" {
+			rec.ID = id
+		}
+		if rec.SessionID == "" {
+			rec.SessionID = sid
+		}
+		if rec.SessionHash == "" {
+			rec.SessionHash = sessionHash
+		}
+		if rec.RequestHash == "" {
+			rec.RequestHash = requestHash
+		}
+		switch identity.matchRecord(rec) {
+		case permissionMatchStrong:
+			strong = append(strong, rec)
+		case permissionMatchAlias:
+			alias = append(alias, rec)
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return JevPermissionDecision{}, false, err
+	}
+	if len(strong) > 0 {
+		return sanitizePermissionDecision(strong[0]), true, nil
+	}
+	if len(alias) == 1 {
+		return sanitizePermissionDecision(alias[0]), true, nil
 	}
 	return JevPermissionDecision{}, false, nil
 }

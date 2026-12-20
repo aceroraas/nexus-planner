@@ -1135,8 +1135,14 @@ func (r *Runner) appendPermissionDecisionOwned(ctx context.Context, projectID, r
 	next.JevPermissions = append([]planner.JevPermissionDecision(nil), rs.JevPermissions...)
 	idx := -1
 	for i := range next.JevPermissions {
-		if (record.ID != "" && next.JevPermissions[i].ID == record.ID) ||
-			(record.RequestID != "" && next.JevPermissions[i].RequestID == record.RequestID) {
+		existing := next.JevPermissions[i]
+		// Match by record id or raw-id identity hash, never by the
+		// redacted request id alone: distinct ids can share a placeholder.
+		sameRequest := record.RequestID != "" &&
+			((existing.RequestHash != "" && existing.RequestHash == planner.PermissionRawIDHash(record.RequestID)) ||
+				(existing.RequestHash == "" && existing.RequestID == record.RequestID &&
+					existing.SessionID == record.SessionID))
+		if (record.ID != "" && existing.ID == record.ID) || sameRequest {
 			idx = i
 			break
 		}
@@ -1363,7 +1369,10 @@ func (r *Runner) rollbackAutoApprovedPermission(runID string, rs *planner.RunSte
 	if stepChanged {
 		for i := range rs.JevPermissions {
 			p := &rs.JevPermissions[i]
-			if !((record.ID != "" && p.ID == record.ID) || (record.RequestID != "" && p.RequestID == record.RequestID)) {
+			sameRequest := record.RequestID != "" &&
+				((p.RequestHash != "" && p.RequestHash == planner.PermissionRawIDHash(record.RequestID)) ||
+					(p.RequestHash == "" && p.RequestID == record.RequestID && p.SessionID == record.SessionID))
+			if !((record.ID != "" && p.ID == record.ID) || sameRequest) {
 				continue
 			}
 			if !p.AutoApproved || p.HumanDecision != "" || p.ResolvedAt != nil {
