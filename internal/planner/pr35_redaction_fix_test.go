@@ -770,7 +770,6 @@ func TestRedactionPreservesMinorObservationPhrases(t *testing.T) {
 		"$x/y ratio",
 		"precio $5/day",
 		"version AB12 3456 7890 1234 build",
-		"DE00370400440532013000",
 		"guarda en %APPDATA%\\app\\config.json por favor",
 		"revisa $HOME/.config/app/credentials cuando puedas",
 	} {
@@ -972,7 +971,6 @@ func TestRedactionRound5PreservesLegit(t *testing.T) {
 		"tel 51 1234",
 		"suma +54 9 11 manzanas",
 		"+55 51 9 vidas del gato",
-		"DE88.3704.1111.2222.3333.44",
 		"version AB12.3456.7890.1234 build",
 		"&quot;title&quot;:&quot;hola mundo&quot;",
 		"&quot;password&quot; policy review",
@@ -1036,5 +1034,137 @@ func TestWriteSanitizesRound5LeaksInDB(t *testing.T) {
 	}
 	if raw := dumpTableText(t, store, `SELECT question FROM jev_learning_outcomes`); !strings.Contains(raw, legit) {
 		t.Fatalf("escritura DB sobre-redactó pregunta legítima: %s", raw)
+	}
+}
+
+// Round 6: IBAN group separators beyond one space (tab, NBSP, double
+// space), bad-checksum IBANs whole after a key and bare at a known
+// country's exact length (DE00.../DE88... moved here from the legit
+// lists: a mistyped IBAN is still account PII), Brazilian phones with
+// dot separators, unicode-escaped JSON secrets, and
+// cumpleaños/aniversário/birthday with a complete date.
+func TestRedactionRound6LeaksAndSiblings(t *testing.T) {
+	cases := []struct {
+		name      string
+		in        string
+		forbidden []string
+	}{
+		{"iban tab", "DE89\t3704\t0044\t0532\t0130\t00", []string{"DE89", "3704", "0130"}},
+		{"iban nbsp", "DE89\u00a03704\u00a00044\u00a00532\u00a00130\u00a000", []string{"DE89", "3704", "0130"}},
+		{"iban doble espacio", `DE89  3704  0044  0532  0130  00`, []string{"DE89", "3704", "0130"}},
+		{"iban espacio tab", "DE89 \t3704 0044 0532 0130 00", []string{"DE89", "3704", "0130"}},
+		{"iban nbsp estrecho", "DE89\u202f3704\u202f0044\u202f0532\u202f0130\u202f00", []string{"DE89", "3704", "0130"}},
+		{"iban salto de linea", "DE89 3704 0044 0532 0130\n00", []string{"DE89", "3704", "0130"}},
+		{"iban clave valor entrecomillado", `IBAN: "DE88 3704 0044 0532 0130 00"`, []string{"DE88", "3704", "0130"}},
+		{"iban clave checksum malo", `IBAN: DE88 3704 0044 0532 0130 00`, []string{"DE88", "3704", "0130"}},
+		{"iban clave minuscula checksum malo", `iban: DE88 3704 0044 0532 0130 00`, []string{"DE88", "3704", "0130"}},
+		{"iban igual checksum malo", `iban=DE88370400440532013000`, []string{"DE88370400440532013000", "3704"}},
+		{"iban espacio checksum malo", `conta IBAN DE88 3704 0044 0532 0130 00 fim`, []string{"DE88", "3704", "0130"}},
+		{"iban clave tab checksum malo", "IBAN: DE88\t3704\t0044\t0532\t0130\t00", []string{"DE88", "3704", "0130"}},
+		{"iban clave pais desconocido", `IBAN: XX00 1234 5678 9012 3456 78`, []string{"XX00", "1234", "3456"}},
+		{"iban clave es checksum malo", `iban: es92 2100 0418 4502 0005 1332`, []string{"es92", "2100", "1332"}},
+		{"iban es pelado checksum malo", `ES92 2100 0418 4502 0005 1332`, []string{"ES92", "2100", "1332"}},
+		{"iban es electronico checksum malo", `ES9221000418450200051332`, []string{"ES9221000418450200051332", "1332"}},
+		{"iban es nbsp checksum malo", "ES92\u00a02100\u00a00418\u00a04502\u00a00005\u00a01332", []string{"ES92", "2100", "1332"}},
+		{"iban de00 pelado", `DE00370400440532013000`, []string{"DE00370400440532013000"}},
+		{"iban de88 puntos pelado", `DE88.3704.1111.2222.3333.44`, []string{"DE88", "3704", "3333"}},
+		{"telefono br puntos parentesis", `(51) 99999.8888`, []string{"99999.8888", "51"}},
+		{"telefono br puntos ddd", `51.99999.8888`, []string{"99999.8888"}},
+		{"telefono br fijo puntos", `(51) 3333.4444`, []string{"3333.4444"}},
+		{"telefono br puntos contexto", `telefone: (51) 99999.8888`, []string{"99999.8888"}},
+		{"telefono br puntos contexto sin dos puntos", `telefone (51) 99999.8888`, []string{"99999.8888"}},
+		{"telefono br puntos celular", `celular (51) 99999.8888`, []string{"99999.8888"}},
+		{"telefono br puntos ddd espacio", `51 99999.8888`, []string{"99999.8888"}},
+		{"telefono br movil puntos desnudo", `99999.8888`, []string{"99999.8888"}},
+		{"telefono br fijo puntos ddd", `51.3333.4444`, []string{"3333.4444"}},
+		{"telefono br puntos tras parentesis", `(51).99999.8888`, []string{"99999.8888"}},
+		{"telefono br 9 separado puntos", `(51) 9 9999.8888`, []string{"9999.8888"}},
+		{"json unicode", `{\u0022password\u0022:\u0022unicodesecret1\u0022}`, []string{"unicodesecret1"}},
+		{"json unicode apostrofo", `{\u0027password\u0027:\u0027unicodesecret2\u0027}`, []string{"unicodesecret2"}},
+		{"json unicode api key", `{\u0022api_key\u0022:\u0022unicodesecret3\u0022}`, []string{"unicodesecret3"}},
+		{"json unicode valor desnudo", `{\u0022password\u0022:123456}`, []string{"123456"}},
+		{"json unicode frase", `{\u0022password\u0022:\u0022correct horse battery\u0022}`, []string{"correct horse", "battery"}},
+		{"json unicode mixto", `{"\u0022password\u0022:\u0022unicodesecret4\u0022}`, []string{"unicodesecret4"}},
+		{"json unicode doble escape", `{\\u0022password\\u0022:\\u0022unicodesecret5\\u0022}`, []string{"unicodesecret5"}},
+		{"clave unicode igual", `password\u003dunicodesecret6`, []string{"unicodesecret6"}},
+		{"json unicode dos puntos", `{\u0022password\u003a\u0022unicodesecret8\u0022}`, []string{"unicodesecret8"}},
+		{"clave unicode letra", `\u0070assword=unicodesecret7`, []string{"unicodesecret7"}},
+		{"cumpleanos fecha", `cumpleaños: 15/01/1990`, []string{"15/01/1990"}},
+		{"cumpleanos mes", `cumpleaños 15 de enero de 1990`, []string{"enero", "1990"}},
+		{"cumpleanos es el", `mi cumpleaños es el 15/01/1990`, []string{"15/01/1990"}},
+		{"cumpleanos sin tilde", `cumpleanos: 15/01/1990`, []string{"15/01/1990"}},
+		{"aniversario fecha", `aniversário: 15/01/1990`, []string{"15/01/1990"}},
+		{"aniversario mes", `aniversário em 15 de janeiro de 1990`, []string{"janeiro", "1990"}},
+		{"aniversario sin tilde", `aniversario: 15/01/1990`, []string{"15/01/1990"}},
+		{"birthday mes", `birthday: January 15, 1990`, []string{"January", "1990"}},
+		{"birthday iso", `birthday 1990-01-15`, []string{"1990-01-15"}},
+		{"birthday is", `my birthday is January 15, 1990`, []string{"January", "1990"}},
+		{"birthday dia mes", `birthday: 15 January 1990`, []string{"January", "1990"}},
+		{"birthday json", `{"birthday":"1990-01-15"}`, []string{"1990-01-15"}},
+		{"cumpleanos json", `{"cumpleaños":"15/01/1990"}`, []string{"15/01/1990"}},
+		{"birthday entidad json", `&quot;birthday&quot;:&quot;1990-01-15&quot;`, []string{"1990-01-15"}},
+		{"birthday json escapado", `{\"birthday\":\"1990-01-15\"}`, []string{"1990-01-15"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := RedactJevText(tc.in)
+			for _, forbidden := range tc.forbidden {
+				if strings.Contains(got, forbidden) {
+					t.Fatalf("quedó %q en %q (entrada %q)", forbidden, got, tc.in)
+				}
+			}
+		})
+	}
+	// A trailing prose word after a complete IBAN is not swallowed.
+	for in, word := range map[string]string{
+		`IBAN: BE68 5390 0754 7034 bank`:         "bank",
+		`DE89  3704  0044  0532  0130  00 banco`: "banco",
+	} {
+		if got := RedactJevText(in); !strings.Contains(got, word) {
+			t.Errorf("palabra tras IBAN tragada: %q -> %q", in, got)
+		}
+	}
+	// A unicode-escaped innocent entry keeps its content (the escape
+	// encoding is normalized, the title is not redacted).
+	if got := RedactJevText(`{\u0022title\u0022:\u0022hola\u0022}`); !strings.Contains(got, "title") || !strings.Contains(got, "hola") {
+		t.Errorf("json unicode legítimo redactado: %q", got)
+	}
+}
+
+// Round 6 legitimate phrases stay: born yesterday/newborn prose, ISBNs
+// (including one that passes Luhn by chance), birthday without a full
+// date, and an innocent unicode escape.
+func TestRedactionRound6PreservesLegit(t *testing.T) {
+	for _, in := range []string{
+		"born yesterday",
+		"born today",
+		"newborn baby care",
+		"newborn screening",
+		"ISBN 978-3-16-148410-0",
+		"isbn: 9783161484100",
+		"ISBN 978 3 16 148410 0",
+		"ISBN-13: 978-0-13-468599-1",
+		"9780134685991",
+		"ISBN 9780000000040",
+		"9780000000040",
+		"ISBN 978-0-00-000004-0",
+		"cumpleaños mañana",
+		"birthday party tomorrow",
+		"aniversário da empresa",
+		"cumpleaños: 15 de enero",
+		"birthday: January 15",
+		"aniversário: 15/01",
+		"IBAN policy review",
+		"version AB12 3456 7890 1234 build",
+		"version AB12.3456.7890.1234 build",
+		`caf\u00e9 con leche`,
+		"pedido 51.1234.5678",
+		"código 99999.888",
+		"tel 51.1234",
+		"versión 1.2.3 puerto 8080 año 2026",
+	} {
+		if got := RedactJevText(in); got != in {
+			t.Errorf("texto legítimo redactado: %q -> %q", in, got)
+		}
 	}
 }

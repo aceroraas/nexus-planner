@@ -13,10 +13,20 @@ import (
 // born). "dob" stays out: it would make "adobe" a sensitive key.
 const dobKeyAlt = `fecha(?:[ _-]?de)?[ _-]?nacimiento|data(?:[ _-]?de)?[ _-]?nascimento|birth[ _-]?date|date[ _-]?of[ _-]?birth|nacimiento|nascimento|born`
 
+const monthAlt = `january|february|march|april|may|june|july|august|september|october|november|december|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre|janeiro|fevereiro|março|marco|maio|junho|julho|setembro|outubro|novembro|dezembro|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|ene|abr|ago|dic|fev|mai|set|out|dez`
+
 // dateValueAlt matches a full date value, numeric or with a month name
 // (1990-01-15, 15/01/1990, January 15, 1990, 15 de enero de 1990), so a
 // multi-word birth date is redacted whole instead of only its first token.
-const dateValueAlt = `(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|(?:january|february|march|april|may|june|july|august|september|october|november|december|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre|janeiro|fevereiro|março|marco|maio|junho|julho|setembro|outubro|novembro|dezembro|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|ene|abr|ago|dic|fev|mai|set|out|dez)\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?|\d{1,2}(?:st|nd|rd|th)?\s+(?:de\s+)?(?:january|february|march|april|may|june|july|august|september|october|november|december|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre|janeiro|fevereiro|março|marco|maio|junho|julho|setembro|outubro|novembro|dezembro|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|ene|abr|ago|dic|fev|mai|set|out|dez)\.?(?:\s+de)?(?:\s+\d{4})?)`
+const dateValueAlt = `(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|(?:` + monthAlt + `)\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?|\d{1,2}(?:st|nd|rd|th)?\s+(?:de\s+)?(?:` + monthAlt + `)\.?(?:\s+de)?(?:\s+\d{4})?)`
+
+// fullDateValueAlt is dateValueAlt with a mandatory four-digit year. It
+// gates the birthday keys below (cumpleaños/aniversário/birthday): those
+// words also name a party or a company anniversary, so only a complete
+// date with its year is birth-date material ("birthday: January 15,
+// 1990" redacts, "birthday party tomorrow" and "cumpleaños: 15 de
+// enero" stay).
+const fullDateValueAlt = `(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|(?:` + monthAlt + `)\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}|\d{1,2}(?:st|nd|rd|th)?\s+(?:de\s+)?(?:` + monthAlt + `)\.?(?:\s+de)?\s+\d{4})`
 
 // winEnvVarAlt matches a Windows environment variable name inside %...%:
 // a known variable in any case, or any uppercase name.
@@ -73,6 +83,15 @@ var redactionRules = []struct {
 	// after "born on" ("born on Monday") is prose and stays.
 	{regexp.MustCompile(`(?i)\b(` + dobKeyAlt + `|dob|nacido(?:\s+el)?|nascido(?:\s+em)?|nació(?:\s+el)?|nasceu(?:\s+em)?)\b\s*(?:[:=]\s*|\s+on\s+|\s+el\s+|\s+em\s+|\s+)` + dateValueAlt), `${1}=[REDACTADO]`},
 	{regexp.MustCompile(`(?i)\b(born|nacido|nascido|nacimiento|nascimento)\s+(?:in|en|em)\s+(?:19|20)\d{2}\b`), `${1}=[REDACTADO]`},
+	// Birthday keys in Spanish/Portuguese/English with a complete date
+	// (four-digit year mandatory, see fullDateValueAlt): cumpleaños:
+	// 15/01/1990, mi cumpleaños es el 15 de enero de 1990, aniversário
+	// em 15 de janeiro de 1990, my birthday is January 15, 1990, and the
+	// quoted/entity/escaped-JSON key forms. The connector chain
+	// (es el, é no dia, is on) is optional; a party or company
+	// anniversary without a full date is prose and stays. These keys
+	// stay out of secretKeyAlt so "birthday party" is never a value.
+	{regexp.MustCompile(`(?i)\b(cumpleaños|cumpleanos|aniversário|aniversario|birthday)\b(?:\\?["']|&(?:amp;)?(?:quot;|apos;))?\s*(?:[:=]\s*(?:\\?["']|&(?:amp;)?(?:quot;|apos;))?|(?:\s+(?:es|é|is|on|el|em|en|no|dia))+\s+|\s+)` + fullDateValueAlt), `${1}=[REDACTADO]`},
 	// Generic key/value secrets.
 	{regexp.MustCompile(`(?i)\b(` + secretKeyAlt + `)\b\s*[:=]\s*["']?[^\s"',;]+`), `${1}=[REDACTADO]`},
 	{regexp.MustCompile(`(?i)\b[A-Za-z0-9_]*(?:` + secretKeyAlt + `)["']?\s*[:=]\s*["']?[^\s"',;]+`), "[REDACTADO]"},
@@ -538,16 +557,74 @@ func redactPercentEncodedSecrets(s string) string {
 	return out
 }
 
+// Unicode-escaped JSON secrets: {\u0022password\u0022:\u0022...\u0022},
+// including an escaped key character (\u0070assword) or separator
+// (password\u003d...). Only escapes of structural characters (quotes,
+// colon, equals) and plain key characters are decoded, so the JSON and
+// generic rules below decide as usual and an innocent escape such as
+// \u00e9 (é) survives untouched. A double-escaped \\u0022 decodes to
+// \" and is then handled by the escaped-JSON pass.
+var unicodeEscapeRe = regexp.MustCompile(`\\[uU]([0-9A-Fa-f]{4})`)
+
+func redactUnicodeEscapedSecrets(s string) string {
+	if !strings.Contains(s, `\u`) && !strings.Contains(s, `\U`) {
+		return s
+	}
+	return unicodeEscapeRe.ReplaceAllStringFunc(s, func(m string) string {
+		v := 0
+		for _, c := range m[2:] {
+			v *= 16
+			switch {
+			case c >= '0' && c <= '9':
+				v += int(c - '0')
+			case c >= 'a' && c <= 'f':
+				v += int(c-'a') + 10
+			default:
+				v += int(c-'A') + 10
+			}
+		}
+		if v >= 'a' && v <= 'z' || v >= 'A' && v <= 'Z' || v >= '0' && v <= '9' ||
+			v == '_' || v == '-' || v == '.' || v == '"' || v == '\'' ||
+			v == ':' || v == '=' {
+			return string(rune(v))
+		}
+		return m
+	})
+}
+
 var cardCandidateRe = regexp.MustCompile(`\b\d(?:[ -]?\d){12,18}\b`)
 
 // redactCardNumbers redacts bare card numbers that pass the Luhn check
 // (13-19 digits, optionally grouped with spaces/hyphens). Keyed forms
-// (card_number=...) are already caught even when not Luhn-valid.
+// (card_number=...) are already caught even when not Luhn-valid. An
+// ISBN-13 is not a card: 13 digits under the 978/979 book prefix with a
+// valid ISBN check digit survive even when they also pass Luhn by
+// chance (9780000000040), labelled or not.
 func redactCardNumbers(s string) string {
 	return cardCandidateRe.ReplaceAllStringFunc(s, func(m string) string {
 		digits := 0
 		sum := 0
 		alt := false
+		compact := make([]byte, 0, len(m))
+		for i := 0; i < len(m); i++ {
+			if m[i] >= '0' && m[i] <= '9' {
+				compact = append(compact, m[i])
+			}
+		}
+		if len(compact) == 13 &&
+			(string(compact[:3]) == "978" || string(compact[:3]) == "979") {
+			isbnSum := 0
+			for i, c := range compact {
+				if i%2 == 0 {
+					isbnSum += int(c - '0')
+				} else {
+					isbnSum += 3 * int(c-'0')
+				}
+			}
+			if isbnSum%10 == 0 {
+				return m
+			}
+		}
 		for i := len(m) - 1; i >= 0; i-- {
 			c := m[i]
 			if c < '0' || c > '9' {
@@ -734,17 +811,33 @@ func redactXMLSecrets(s string) string {
 // --- IBAN --------------------------------------------------------------------
 //
 // Bare IBANs, electronic (DE89370400440532013000) and grouped with
-// spaces, hyphens or dots (DE89 3704 0044 0532 0130 00,
-// DE89.3704.0044.0532.0130.00). Format validation is the gate: country
-// length when known, total length 15-34 and the mod-97 check digits, so
-// ordinary alphanumeric ids survive. Keyed forms (iban=...) are redacted
-// by the generic rules even when the check digits are wrong. A Brazilian
-// IBAN is the exception: the reported BR97 0036 0305 0000 1000 9795 4931 4
-// has the exact BR length (29) and digit structure (check digits, bank,
-// branch and account are all numeric) but fails mod-97, and a mistyped
-// IBAN is still account PII, so BR length+structure alone is the gate.
+// spaces, tabs, non-breaking spaces, double spaces, hyphens or dots
+// (DE89 3704 0044 0532 0130 00, DE89.3704.0044.0532.0130.00). The gate
+// is structure, not the checksum: a known country code at exactly that
+// country's IBAN length is account PII even when a digit was mistyped
+// and mod-97 fails (ES92 2100 0418 4502 0005 1332, the reported BR97
+// 0036 0305 0000 1000 9795 4931 4), so it is redacted whole instead of
+// leaving the head and tail around a partially redacted middle. An
+// unknown country code still needs valid mod-97 check digits and total
+// length 15-34, so ordinary alphanumeric ids survive ("version AB12
+// 3456 7890 1234 build"). After an iban key (IBAN: ..., iban=...,
+// iban ...) the whole candidate is redacted whatever its checksum or
+// country: the key already says what the value is, and redacting only
+// its first group would leak the rest.
 
-var ibanCandidateRe = regexp.MustCompile(`\b[A-Za-z]{2}\d{2}(?:[ .-]?[A-Za-z0-9]{4}){2,7}(?:[ .-]?[A-Za-z0-9]{1,3})?`)
+// ibanSepAlt separates IBAN groups: a run of whitespace (spaces, tabs,
+// non-breaking spaces, a line wrap; double space included), or one
+// hyphen/dot.
+const ibanSepAlt = `(?:[ \t\r\n\x{00A0}\x{202F}]+|[-.])`
+
+const ibanCandidateAlt = `[A-Za-z]{2}\d{2}(?:` + ibanSepAlt + `?[A-Za-z0-9]{4}){2,7}(?:` + ibanSepAlt + `?[A-Za-z0-9]{1,3})?`
+
+var ibanCandidateRe = regexp.MustCompile(`\b` + ibanCandidateAlt)
+
+// Keyed IBAN: IBAN: <candidate>, iban=<candidate>, iban <candidate>,
+// with an optional quoted key/value. The candidate is captured whole so
+// a bad checksum cannot leak its tail groups.
+var ibanKeyedRe = regexp.MustCompile(`(?i)\b(iban)(?:["']?[ \t\r\n\x{00A0}]*[:=][ \t\r\n\x{00A0}]*["']?|[ \t\x{00A0}]+)(` + ibanCandidateAlt + `)`)
 
 var ibanCountryLengths = map[string]int{
 	"AD": 24, "AE": 23, "AT": 20, "BE": 16, "BH": 22, "BR": 29,
@@ -755,27 +848,16 @@ var ibanCountryLengths = map[string]int{
 	"QA": 29, "SA": 24, "SE": 24, "SK": 24, "SM": 27, "TR": 26,
 }
 
-func validIBAN(compact string) bool {
+// plausibleIBAN reports whether a compact (separator-free, uppercase)
+// candidate is IBAN-shaped enough to redact bare: known country at its
+// exact length (checksum not required, see above), or any country with
+// valid mod-97 check digits at length 15-34.
+func plausibleIBAN(compact string) bool {
 	if len(compact) < 15 || len(compact) > 34 {
 		return false
 	}
-	if want, ok := ibanCountryLengths[compact[:2]]; ok && len(compact) != want {
-		return false
-	}
-	if compact[:2] == "BR" && len(compact) == 29 {
-		// BR structure: check digits + 8-digit bank + 5-digit branch +
-		// 10-digit account are numeric; only the last two characters
-		// (account type and owner type) may be letters.
-		structured := true
-		for i := 2; i < 27; i++ {
-			if compact[i] < '0' || compact[i] > '9' {
-				structured = false
-				break
-			}
-		}
-		if structured {
-			return true
-		}
+	if want, ok := ibanCountryLengths[compact[:2]]; ok {
+		return len(compact) == want
 	}
 	// mod-97 over the rearranged number, letters expanded A=10..Z=35.
 	rem := 0
@@ -801,17 +883,47 @@ func compactIBAN(s string) string {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		switch {
-		case c == ' ' || c == '-' || c == '.':
 		case c >= 'a' && c <= 'z':
 			b.WriteByte(c - 'a' + 'A')
-		default:
+		case c >= 'A' && c <= 'Z' || c >= '0' && c <= '9':
 			b.WriteByte(c)
 		}
 	}
 	return b.String()
 }
 
+// ibanRedactLen returns how many bytes of a candidate to redact. The
+// candidate may have swallowed a trailing 4-char word ("BE68 5390 0754
+// 7034 bank"): try prefixes from longest to shortest, cutting at group
+// separators (or by length when unspaced), and take the longest one
+// that is plausible. A keyed candidate with no plausible prefix is
+// still redacted whole; a bare one is left alone.
+func ibanRedactLen(match string, keyed bool) int {
+	for cut := len(match); cut >= 15; {
+		if plausibleIBAN(compactIBAN(match[:cut])) {
+			return cut
+		}
+		if i := strings.LastIndexAny(match[:cut], " \t\r\n\u00a0\u202f-."); i > 0 {
+			cut = i
+		} else {
+			cut--
+		}
+	}
+	if keyed {
+		return len(match)
+	}
+	return 0
+}
+
 func redactIBANs(s string) string {
+	// Keyed forms first, so a bad-checksum value is taken whole before
+	// the bare pass (or the generic key rules) can redact only part.
+	s = ibanKeyedRe.ReplaceAllStringFunc(s, func(m string) string {
+		parts := ibanKeyedRe.FindStringSubmatch(m)
+		candidate := parts[2]
+		n := ibanRedactLen(candidate, true)
+		return parts[1] + "=[REDACTADO]" + candidate[n:]
+	})
 	locs := ibanCandidateRe.FindAllStringIndex(s, -1)
 	if len(locs) == 0 {
 		return s
@@ -822,23 +934,7 @@ func redactIBANs(s string) string {
 		if loc[0] < pos {
 			continue
 		}
-		match := s[loc[0]:loc[1]]
-		// The candidate may have swallowed a trailing 4-char word
-		// ("BE68 5390 0754 7034 bank"): try prefixes from longest to
-		// shortest, cutting at group separators (or by length when
-		// unspaced), and redact the longest one that validates.
-		best := 0
-		for cut := len(match); cut >= 15; {
-			if validIBAN(compactIBAN(match[:cut])) {
-				best = cut
-				break
-			}
-			if i := strings.LastIndexAny(match[:cut], " -."); i > 0 {
-				cut = i
-			} else {
-				cut--
-			}
-		}
+		best := ibanRedactLen(s[loc[0]:loc[1]], false)
 		if best == 0 {
 			continue
 		}
@@ -863,7 +959,10 @@ func redactIBANs(s string) string {
 // (51 9 9999-8888), and the one-digit mobile prefix in international
 // form (+55 51 9 9999-8888, +54 9 11 1234-5678, +52 1 55 1234 5678):
 // the single digit only counts when a subscriber group follows it, so
-// "+54 9 11 manzanas" and a bare order number stay.
+// "+54 9 11 manzanas" and a bare order number stay. Dots separate the
+// Brazilian groups too ((51) 99999.8888, 51.99999.8888, (51)
+// 3333.4444, bare 99999.8888), and a phone word takes a parenthesized
+// area code (telefone: (51) 99999.8888).
 
 var (
 	phoneIntlBareRe    = regexp.MustCompile(`\+\d{8,15}\b`)
@@ -871,10 +970,10 @@ var (
 	phoneIntl00Re      = regexp.MustCompile(`\b00\d{1,3}(?:[ .-](?:\(?\d{2,11}\)?|[19][ .-]\d{2,11}\)?)){1,5}(?:[ .-]\d{4})?`)
 	phoneBRTollFreeRe  = regexp.MustCompile(`\b0(?:800|300|500|900)[ .-]\d{3,4}[ .-]\d{4}\b`)
 	phoneWhatsAppRe    = regexp.MustCompile(`(?i)\bwa\.me/\+?\d{8,15}\b`)
-	phoneBRRe          = regexp.MustCompile(`(?:\(\d{2}\)(?:\s|[ .-])?|\b\d{2}[ .-])(?:9[ .-]?\d{4}[- ]?\d{4}|[2-5]\d{3}[- ]\d{4})\b`)
-	phoneBRMobileRe    = regexp.MustCompile(`\b9(?:\d{4}[- ]\d{4}|[ .-]\d{4}[- ]\d{4})\b`)
+	phoneBRRe          = regexp.MustCompile(`(?:\(\d{2}\)(?:\s|[ .-])?|\b\d{2}[ .-])(?:9[ .-]?\d{4}[- .]?\d{4}|[2-5]\d{3}[- .]\d{4})\b`)
+	phoneBRMobileRe    = regexp.MustCompile(`\b9(?:\d{4}[- .]\d{4}|[ .-]\d{4}[- .]\d{4})\b`)
 	phoneUSRe          = regexp.MustCompile(`(?:\(\d{3}\)\s?|\b\d{3}[-. ])\d{3}[-. ]\d{4}\b`)
-	phoneContextRe     = regexp.MustCompile(`(?i)\b(phone|telefone|teléfono|telefono|celular|whatsapp|mobile|fone|tel|contato|contacto)\b((?:\s+(?:number|número|numero|de))?\s*[:=]?\s*)(\+?\d[\d\s().-]{5,}\d)`)
+	phoneContextRe     = regexp.MustCompile(`(?i)\b(phone|telefone|teléfono|telefono|celular|whatsapp|mobile|fone|tel|contato|contacto)\b((?:\s+(?:number|número|numero|de))?\s*[:=]?\s*)(\+?\(?\d[\d\s().-]{5,}\d)`)
 )
 
 func countDigits(s string) int {
@@ -955,7 +1054,8 @@ func redactPhones(s string) string {
 // RedactJevSecrets removes known secret/token/credential formats and sensitive
 // paths/emails. Used for tightly constrained fields and as the first pass.
 func RedactJevSecrets(s string) string {
-	out := redactPercentEncodedSecrets(s)
+	out := redactUnicodeEscapedSecrets(s)
+	out = redactPercentEncodedSecrets(out)
 	out = redactEscapedJSONSecrets(out)
 	out = redactEntityJSONSecrets(out)
 	out = redactXMLSecrets(out)
