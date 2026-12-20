@@ -16,6 +16,7 @@ func TestClientGlobalAssistant(t *testing.T) {
 	var resendBody map[string]any
 	var replyDecision string
 	var presenceBody map[string]any
+	clearExpected := ""
 	undoCalled := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.EscapedPath() {
@@ -36,6 +37,7 @@ func TestClientGlobalAssistant(t *testing.T) {
 				"job":  map[string]any{"id": "j1", "status": "running", "started_at": "2026-12-13T10:01:00Z"},
 			})
 		case "DELETE /api/assistant/global/messages":
+			clearExpected = r.URL.Query().Get("expected_last_id")
 			w.WriteHeader(http.StatusNoContent)
 		case "POST /api/assistant/global/messages/m1/resend":
 			_ = json.NewDecoder(r.Body).Decode(&resendBody)
@@ -127,8 +129,11 @@ func TestClientGlobalAssistant(t *testing.T) {
 	if err := client.UndoGlobalAssistant(ctx, "m1"); err != nil || !undoCalled {
 		t.Fatalf("undo called=%v err=%v", undoCalled, err)
 	}
-	if err := client.ClearGlobalAssistant(ctx); err != nil {
+	if err := client.ClearGlobalAssistant(ctx, "m2"); err != nil {
 		t.Fatalf("clear (204): %v", err)
+	}
+	if clearExpected != "m2" {
+		t.Fatalf("expected_last_id enviado = %q, quiero m2", clearExpected)
 	}
 	if err := client.Presence(ctx, true, "nexus-desktop-test"); err != nil {
 		t.Fatalf("presence (204): %v", err)

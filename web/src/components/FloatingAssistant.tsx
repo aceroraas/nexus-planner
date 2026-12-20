@@ -55,9 +55,11 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
         } else {
           failures.push(errorWithDetail(messagesResult.reason))
         }
-        if (jobResult.status === 'fulfilled') setSending(jobResult.value.job.status === 'running')
-        else failures.push(errorWithDetail(jobResult.reason))
-        setPollError(failures[0] ?? null)
+        if (pollEpochRef.current === epoch) {
+          if (jobResult.status === 'fulfilled') setSending(jobResult.value.job.status === 'running')
+          else failures.push(errorWithDetail(jobResult.reason))
+          setPollError(failures[0] ?? null)
+        }
       } finally {
         if (first && !cancelled) {
           first = false
@@ -134,6 +136,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
       created_at: new Date().toISOString(),
     }
     forceScroll.current = true
+    pollEpochRef.current += 1
     setPosting(true)
     postingRef.current = true
     setError(null)
@@ -156,9 +159,11 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
       setSending(result.job.status === 'running')
     } catch (err) {
       setMessages((prev) => prev.filter((msg) => msg.id !== pending.id))
-      setText(content)
+      // Restore the failed text only if no new draft was typed meanwhile.
+      setText((prev) => (prev.trim() ? prev : content))
       setError(errorWithDetail(err))
     } finally {
+      pollEpochRef.current += 1
       postingRef.current = false
       setPosting(false)
     }
@@ -172,6 +177,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
     const discard = messages.length - index
     const preview = target.content.length > 140 ? `${target.content.slice(0, 140)}…` : target.content
     if (!window.confirm(`¿Reenviar este mensaje?\n\n"${preview}"\n\nSe descartan ${discard} mensaje(s) del chat desde este turno (incluido el mensaje y sus respuestas posteriores) y se rebobina el contexto de opencode. Se reenvía el texto${target.attachments?.length ? ' con sus imágenes' : ''} como un turno nuevo. No se deshacen archivos del proyecto ni acciones de Nexus ya aplicadas.`)) return
+    pollEpochRef.current += 1
     mutatingRef.current = true
     setMutating(true)
     setError(null)
@@ -192,6 +198,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
     } catch (err) {
       setError(errorWithDetail(err))
     } finally {
+      pollEpochRef.current += 1
       mutatingRef.current = false
       setMutating(false)
     }
@@ -205,6 +212,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
     const discard = messages.length - index
     const preview = target.content.length > 140 ? `${target.content.slice(0, 140)}…` : target.content
     if (!window.confirm(`¿Deshacer este turno?\n\n"${preview}"\n\nSe eliminarán ${discard} mensaje(s) del chat desde este turno y se rebobina el contexto de opencode. El texto vuelve al composer si está vacío. No se deshacen archivos del proyecto ni acciones de Nexus ya aplicadas.`)) return
+    pollEpochRef.current += 1
     mutatingRef.current = true
     setMutating(true)
     setError(null)
@@ -218,6 +226,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
     } catch (err) {
       setError(errorWithDetail(err))
     } finally {
+      pollEpochRef.current += 1
       mutatingRef.current = false
       setMutating(false)
     }
@@ -225,6 +234,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
 
   const clear = async () => {
     if (posting || sending || mutating || clearing || postingRef.current || mutatingRef.current || clearingRef.current) return
+    const expectedLastId = messages.length > 0 ? messages[messages.length - 1].id : ''
     if (!window.confirm('¿Limpiar todo el chat del asistente?')) return
     clearingRef.current = true
     pollEpochRef.current += 1
@@ -232,7 +242,7 @@ export function FloatingAssistant({ embedded = false, onClose, getPageContext, d
     setError(null)
     setPollError(null)
     try {
-      await api.clearGlobalAssistantChat()
+      await api.clearGlobalAssistantChat(expectedLastId)
       setMessages([])
       setSending(false)
       stickToBottom.current = true

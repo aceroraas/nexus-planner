@@ -118,6 +118,18 @@ func fakeAssistantNexusd(t *testing.T) (*httptest.Server, func() string, func(st
 				_ = json.NewEncoder(w).Encode(map[string]any{"error": "el asistente está respondiendo"})
 				return
 			}
+			lastID := ""
+			if len(messages) > 0 {
+				lastID, _ = messages[len(messages)-1]["id"].(string)
+			}
+			if !r.URL.Query().Has("expected_last_id") || r.URL.Query().Get("expected_last_id") != lastID {
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"error":  "el historial cambió mientras se confirmaba la limpieza",
+					"detail": "no borré nada; revisá el chat y volvé a intentar",
+				})
+				return
+			}
 			messages = []map[string]any{}
 			jobStatus = "idle"
 			w.WriteHeader(http.StatusNoContent)
@@ -350,6 +362,8 @@ func TestAssistantDoubleClearAndConfirmClearedByNewTurn(t *testing.T) {
 
 	// Two synchronous clear calls before the UI frame processes state must
 	// issue only one DELETE thanks to the latch.
+	a.requestClearAssistant()
+	waitStateFrame(t, tt, a, "confirmación de limpiar abierta", func(st state) bool { return st.confirmClear })
 	a.clearAssistant()
 	a.clearAssistant()
 	waitText(t, tt, "Historial limpio.")
@@ -395,7 +409,7 @@ func TestAssistantClearRejectsHistoryChangedAtConfirm(t *testing.T) {
 	defer proxy.Close()
 
 	a := New(nexusapi.New(proxy.URL, "nexus", ""))
-	a.pollInterval = time.Hour // sin refresh: prueba la sonda al confirmar
+	a.pollInterval = time.Hour // sin refresh: prueba el DELETE condicional al confirmar
 	a.watchInterval = time.Hour
 	tt := ui.NewTester(a.View, 1280, 1800)
 	waitText(t, tt, "Nexus Planner")
@@ -410,10 +424,10 @@ func TestAssistantClearRejectsHistoryChangedAtConfirm(t *testing.T) {
 
 	addExternal("turno externo nuevo")
 	a.clearAssistant()
-	waitStateFrame(t, tt, a, "sonda de limpieza terminada", func(st state) bool { return !st.busy })
+	waitStateFrame(t, tt, a, "limpieza condicional terminada", func(st state) bool { return !st.busy })
 	waitText(t, tt, "no borré nada")
 	waitText(t, tt, "turno externo nuevo")
-	if got := clears(); got != 0 {
-		t.Fatalf("confirmación obsoleta envió %d DELETE", got)
+	if got := clears(); got != 1 {
+		t.Fatalf("limpieza condicional envió %d DELETE, quiero 1 (409 sin borrar)", got)
 	}
 }

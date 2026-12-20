@@ -26,7 +26,30 @@ const (
 var (
 	errSessionBusy    = errors.New("sesión de opencode ocupada")
 	errSessionPending = errors.New("sesión de opencode con pedido pendiente")
+	// errRewindVerifyTransient marks a verification failure that may heal on
+	// retry (5xx/network/timeout, busy/pending session). The persisted intent
+	// must survive it: dropping it after the external commit applied would
+	// leave Nexus intact with no way to retry the finalize.
+	errRewindVerifyTransient = errors.New("verificación del rebobinado transitoria")
 )
+
+// transientVerifyError classifies a client error during rewind verification:
+// 5xx and status-less failures (network/timeout) are transient; a definitive
+// 4xx is not.
+func transientVerifyError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if status, ok := opencode.HTTPStatus(err); ok && status < 500 {
+		return err
+	}
+	return fmt.Errorf("%w: %v", errRewindVerifyTransient, err)
+}
+
+func isTransientVerifyError(err error) bool {
+	return errors.Is(err, errRewindVerifyTransient) ||
+		errors.Is(err, errSessionBusy) || errors.Is(err, errSessionPending)
+}
 
 func uuidString() string { return uuid.NewString() }
 
@@ -57,7 +80,7 @@ func (s *Service) ensureSessionIdle(ctx context.Context, sessionID string) error
 	if err != nil {
 		// Fail closed: an unknown active-state (including 404) must not be
 		// treated as an idle session.
-		return fmt.Errorf("%w: no pude verificar si la sesión está ocupada: %v", ErrRewindBoundary, err)
+		return fmt.Errorf("%w: no pude verificar si la sesión está ocupada: %w", ErrRewindBoundary, transientVerifyError(err))
 	}
 	if active[sessionID] {
 		return fmt.Errorf("%w: la sesión de opencode está ocupada por un turno externo: %w", ErrRewindBoundary, errSessionBusy)
@@ -66,7 +89,7 @@ func (s *Service) ensureSessionIdle(ctx context.Context, sessionID string) error
 	if err != nil {
 		// A 404 from the permission endpoint is also fail-closed: it may mean
 		// the session/server changed, not that there are no pending permissions.
-		return fmt.Errorf("%w: no pude verificar permisos pendientes: %v", ErrRewindBoundary, err)
+		return fmt.Errorf("%w: no pude verificar permisos pendientes: %w", ErrRewindBoundary, transientVerifyError(err))
 	}
 	for _, item := range perms {
 		if item.SessionID == sessionID {
@@ -75,7 +98,7 @@ func (s *Service) ensureSessionIdle(ctx context.Context, sessionID string) error
 	}
 	forms, err := s.client.Forms(ctx, sessionID)
 	if err != nil {
-		return fmt.Errorf("%w: no pude verificar formularios pendientes: %v", ErrRewindBoundary, err)
+		return fmt.Errorf("%w: no pude verificar formularios pendientes: %w", ErrRewindBoundary, transientVerifyError(err))
 	}
 	if len(forms) > 0 {
 		return fmt.Errorf("%w: la sesión tiene un formulario pendiente: %w", ErrRewindBoundary, errSessionPending)
@@ -130,7 +153,7 @@ func (s *Service) newestUserMessage(ctx context.Context, sessionID string) (open
 func (s *Service) verifyRewindStillLatest(ctx context.Context, sessionID, boundaryID string) error {
 	latest, ok, err := s.newestUserMessage(ctx, sessionID)
 	if err != nil {
-		return fmt.Errorf("%w: no pude verificar el último turno de opencode: %v", ErrRewindBoundary, err)
+		return fmt.Errorf("%w: no pude verificar el último turno de opencode: %w", ErrRewindBoundary, transientVerifyError(err))
 	}
 	if !ok || latest.ID != boundaryID {
 		return fmt.Errorf("%w: el último turno de opencode cambió; no se revierte un turno externo", ErrRewindBoundary)
@@ -147,25 +170,60 @@ func (s *Service) verifyRewindStillCurrent(ctx context.Context, sessionID, bound
 	return s.verifyRewindStillLatest(ctx, sessionID, boundaryID)
 }
 
-func (s *Service) verifyRewindCommitted(ctx context.Context, sessionID, boundaryID string, target planner.AssistantMessage) error {
-	if err := s.ensureSessionIdle(ctx, sessionID); err != nil {
+func (s *Service) verifyRewindCommitted(ctx context.Context, rw planner.GlobalAssistantRewind, target planner.AssistantMessage) error {
+	if err := s.ensureSessionIdle(ctx, rw.SessionID); err != nil {
 		return err
 	}
-	return s.verifyRewindBoundaryGone(ctx, planner.GlobalAssistantRewind{
-		SessionID: sessionID, BoundaryID: boundaryID,
-	}, target)
+	return s.verifyRewindBoundaryGone(ctx, rw, target)
+}
+
+// localPreviousOpencodeID returns the opencode id of the Nexus user turn
+// right before target, when linked. It identifies the legitimate prior turn
+// for intents persisted before PreviousID existed.
+func (s *Service) localPreviousOpencodeID(ctx context.Context, target planner.AssistantMessage) string {
+	msgs, err := s.store.ListGlobalAssistantMessages(ctx, 200)
+	if err != nil {
+		return ""
+	}
+	previous := ""
+	for _, msg := range msgs {
+		if msg.ID == target.ID {
+			return previous
+		}
+		if msg.Role == "user" {
+			previous = strings.TrimSpace(msg.OpencodeMessageID)
+		}
+	}
+	return ""
 }
 
 func (s *Service) verifyRewindBoundaryGone(ctx context.Context, rw planner.GlobalAssistantRewind, target planner.AssistantMessage) error {
 	latest, ok, err := s.newestUserMessage(ctx, rw.SessionID)
 	if err != nil {
-		return fmt.Errorf("%w: no pude verificar el último turno tras el revert: %v", ErrRewindBoundary, err)
+		return fmt.Errorf("%w: no pude verificar el último turno tras el revert: %w", ErrRewindBoundary, transientVerifyError(err))
 	}
 	if !ok {
+		if strings.TrimSpace(rw.PreviousID) != "" {
+			return fmt.Errorf("%w: el turno previo esperado ya no está en opencode", ErrRewindBoundary)
+		}
 		return nil
 	}
 	if latest.ID == rw.BoundaryID {
 		return fmt.Errorf("%w: el boundary %s sigue presente en opencode", ErrRewindBoundary, rw.BoundaryID)
+	}
+	// Identity first: the remaining newest turn must be exactly the prior
+	// turn captured before the commit (or the linked prior Nexus turn). A
+	// legitimate prior turn <1s older than the target shares its second
+	// timestamp and must not block finalize forever.
+	expectedPrevious := strings.TrimSpace(rw.PreviousID)
+	if expectedPrevious == "" {
+		expectedPrevious = s.localPreviousOpencodeID(ctx, target)
+	}
+	if expectedPrevious != "" {
+		if latest.ID == expectedPrevious {
+			return nil
+		}
+		return fmt.Errorf("%w: queda un turno de opencode distinto del previo esperado", ErrRewindBoundary)
 	}
 	created := opencodeMessageTime(latest.Time.Created)
 	if created.IsZero() || target.CreatedAt.IsZero() {
@@ -183,10 +241,13 @@ func (s *Service) verifyRewindBoundaryGone(ctx context.Context, rw planner.Globa
 	return nil
 }
 
-func (s *Service) dropPendingRewindIntent(rw planner.GlobalAssistantRewind, sessionMatches bool) error {
-	if sessionMatches {
+// dropPendingRewindIntent deletes a corrupt intent. It clears the staged
+// revert only when clearOwnStaged proves the boundary is ours; a foreign
+// boundary must never cancel someone else's legitimate staged revert.
+func (s *Service) dropPendingRewindIntent(rw planner.GlobalAssistantRewind, clearOwnStaged bool) error {
+	if clearOwnStaged {
 		if sid := strings.TrimSpace(rw.SessionID); sid != "" {
-			s.clearStagedRevert(sid)
+			s.clearStagedRevert(sid, strings.TrimSpace(rw.BoundaryID))
 		}
 	}
 	_ = s.store.DeleteGlobalAssistantRewind(context.Background(), strings.TrimSpace(rw.TargetID))
@@ -204,26 +265,59 @@ func (s *Service) validatePendingRewindIntent(ctx context.Context, rw planner.Gl
 		return err
 	}
 	sessionMatches := sessionID != "" && sessionID == strings.TrimSpace(currentSession)
-	if strings.TrimSpace(rw.TargetID) == "" || sessionID == "" || strings.TrimSpace(rw.BoundaryID) == "" ||
+	boundary := strings.TrimSpace(rw.BoundaryID)
+	linked := strings.TrimSpace(target.OpencodeMessageID)
+	ownBoundary := linked != "" && boundary == linked
+	if strings.TrimSpace(rw.TargetID) == "" || sessionID == "" || boundary == "" ||
 		(rw.Action != "undo" && rw.Action != "resend") ||
 		target.ID == "" || target.ID != strings.TrimSpace(rw.TargetID) || target.Role != "user" {
-		return s.dropPendingRewindIntent(rw, sessionMatches)
+		// Only a boundary proven to be the target's own may clear a
+		// staged revert; a corrupt intent with a foreign boundary must
+		// not cancel someone else's staged revert.
+		return s.dropPendingRewindIntent(rw, sessionMatches && ownBoundary)
 	}
 	if !sessionMatches {
 		return s.dropPendingRewindIntent(rw, false)
 	}
-	if rw.Action == "resend" {
-		if strings.TrimSpace(rw.ReplacementID) == "" ||
-			strings.TrimSpace(rw.ReplacementText) == "" ||
-			strings.TrimSpace(rw.ReplacementText) != strings.TrimSpace(target.Content) {
-			return s.dropPendingRewindIntent(rw, true)
+	if linked != "" && boundary != linked {
+		// Foreign boundary: drop without touching opencode at all.
+		return s.dropPendingRewindIntent(rw, false)
+	}
+	if previous := strings.TrimSpace(rw.PreviousID); previous != "" &&
+		(previous == boundary || previous == strings.TrimSpace(rw.TargetID)) {
+		return s.dropPendingRewindIntent(rw, ownBoundary)
+	}
+	if strings.TrimSpace(rw.PageJSON) != "" {
+		var page PageContext
+		if json.Unmarshal([]byte(rw.PageJSON), &page) != nil {
+			return s.dropPendingRewindIntent(rw, ownBoundary)
 		}
 	}
-	boundary := strings.TrimSpace(rw.BoundaryID)
-	if linked := strings.TrimSpace(target.OpencodeMessageID); linked != "" {
-		if boundary != linked {
-			return s.dropPendingRewindIntent(rw, true)
+	if rw.Action == "undo" {
+		if strings.TrimSpace(rw.ReplacementID) != "" || strings.TrimSpace(rw.ReplacementText) != "" {
+			return s.dropPendingRewindIntent(rw, ownBoundary)
 		}
+	}
+	if rw.Action == "resend" {
+		replacementID := strings.TrimSpace(rw.ReplacementID)
+		if replacementID == "" ||
+			replacementID == strings.TrimSpace(rw.TargetID) ||
+			replacementID == boundary ||
+			replacementID == sessionID ||
+			strings.TrimSpace(rw.ReplacementText) == "" ||
+			strings.TrimSpace(rw.ReplacementText) != strings.TrimSpace(target.Content) {
+			return s.dropPendingRewindIntent(rw, ownBoundary)
+		}
+		// A replacement id colliding with an existing chat message would
+		// only fail at finalize, after the external revert already
+		// committed. Reject it here, before touching opencode.
+		if _, err := s.store.GetGlobalAssistantMessage(ctx, replacementID); err == nil {
+			return s.dropPendingRewindIntent(rw, ownBoundary)
+		} else if !errors.Is(err, planner.ErrNotFound) {
+			return err
+		}
+	}
+	if ownBoundary {
 		return nil
 	}
 	// Legacy targets predate the stored opencode message id. Verify the
@@ -235,33 +329,45 @@ func (s *Service) validatePendingRewindIntent(ctx context.Context, rw planner.Gl
 		if isNotFoundError(msgErr) {
 			return nil
 		}
-		return fmt.Errorf("%w: no pude verificar el boundary del intento pendiente: %v", ErrRewindBoundary, msgErr)
+		return fmt.Errorf("%w: no pude verificar el boundary del intento pendiente: %w", ErrRewindBoundary, transientVerifyError(msgErr))
 	}
 	if (msg.ID != "" && msg.ID != boundary) || (msg.Type != "" && msg.Type != "user") {
-		return s.dropPendingRewindIntent(rw, true)
+		return s.dropPendingRewindIntent(rw, false)
 	}
 	suffix := "\nMensaje de la persona:\n" + strings.TrimSpace(target.Content)
 	if !strings.HasSuffix(msg.Text, suffix) ||
 		!withinLocalOnlyWindow(target.CreatedAt, opencodeMessageTime(msg.Time.Created)) {
-		return s.dropPendingRewindIntent(rw, true)
+		return s.dropPendingRewindIntent(rw, false)
 	}
 	attachmentsOK, matchErr := s.localOnlyAttachmentsMatch(target, msg)
 	if matchErr != nil {
 		return matchErr
 	}
 	if !attachmentsOK {
-		return s.dropPendingRewindIntent(rw, true)
+		return s.dropPendingRewindIntent(rw, false)
 	}
 	return nil
 }
 
-func (s *Service) verifyPendingRewindCommit(ctx context.Context, rw planner.GlobalAssistantRewind, target planner.AssistantMessage) error {
-	sessionID := strings.TrimSpace(rw.SessionID)
-	boundary := strings.TrimSpace(rw.BoundaryID)
-	if err := s.verifyRewindCommitted(ctx, sessionID, boundary, target); err != nil {
-		s.clearStagedRevert(sessionID)
-		_ = s.store.DeleteGlobalAssistantRewind(context.Background(), rw.TargetID)
+// abandonPendingRewind decides the intent's fate after a failed resolve:
+// transient verification failures preserve it for retry; definitive failures
+// clear only our own staged revert and drop the intent so it cannot block
+// the chat forever.
+func (s *Service) abandonPendingRewind(rw planner.GlobalAssistantRewind, err error) error {
+	if isTransientVerifyError(err) {
 		return err
+	}
+	s.clearStagedRevert(strings.TrimSpace(rw.SessionID), strings.TrimSpace(rw.BoundaryID))
+	_ = s.store.DeleteGlobalAssistantRewind(context.Background(), rw.TargetID)
+	return err
+}
+
+func (s *Service) verifyPendingRewindCommit(ctx context.Context, rw planner.GlobalAssistantRewind, target planner.AssistantMessage) error {
+	if err := s.verifyRewindCommitted(ctx, rw, target); err != nil {
+		// Post-commit verification: a transient 500 here must not delete
+		// the intent while local history is still intact, or the retry
+		// that would finalize it becomes impossible.
+		return s.abandonPendingRewind(rw, err)
 	}
 	return nil
 }
@@ -277,7 +383,7 @@ func (s *Service) resolvePendingRewindExternal(ctx context.Context, rw planner.G
 	}
 	exists, err := s.rewindBoundaryExists(ctx, sessionID, boundary)
 	if err != nil {
-		return fmt.Errorf("%w: no pude verificar el revert de opencode: %v", ErrRewindBoundary, err)
+		return fmt.Errorf("%w: no pude verificar el revert de opencode: %w", ErrRewindBoundary, transientVerifyError(err))
 	}
 	if !exists {
 		// The boundary may be absent because the commit was applied or because
@@ -285,12 +391,45 @@ func (s *Service) resolvePendingRewindExternal(ctx context.Context, rw planner.G
 		// and boundary absence before finalizing instead of assuming success.
 		return s.verifyPendingRewindCommit(ctx, rw, target)
 	}
+	// Capture/verify the prior turn identity before committing, healing
+	// intents persisted before PreviousID existed.
+	{
+		callCtx, cancel := context.WithTimeout(ctx, rewindTimeout)
+		msgs, listErr := s.client.UserMessages(callCtx, sessionID, 500)
+		cancel()
+		if listErr != nil {
+			return fmt.Errorf("%w: no pude verificar el turno previo: %w", ErrRewindBoundary, transientVerifyError(listErr))
+		}
+		previous := ""
+		seenBoundary := false
+		for _, msg := range msgs {
+			if msg.Type != "" && msg.Type != "user" {
+				continue
+			}
+			if !seenBoundary {
+				if msg.ID == boundary {
+					seenBoundary = true
+				}
+				continue
+			}
+			previous = msg.ID
+			break
+		}
+		if seenBoundary {
+			if strings.TrimSpace(rw.PreviousID) == "" && previous != "" {
+				rw.PreviousID = previous
+				if err := s.store.SaveGlobalAssistantRewind(ctx, rw); err != nil {
+					return err
+				}
+			} else if strings.TrimSpace(rw.PreviousID) != "" && strings.TrimSpace(rw.PreviousID) != previous {
+				return s.abandonPendingRewind(rw, fmt.Errorf("%w: el turno previo de opencode cambió", ErrRewindBoundary))
+			}
+		}
+	}
 	// Re-verify idle + latest immediately before commit; never commit a staged
 	// revert for an old boundary if opencode moved on to another user turn.
 	if err := s.verifyRewindStillCurrent(ctx, sessionID, boundary); err != nil {
-		s.clearStagedRevert(sessionID)
-		_ = s.store.DeleteGlobalAssistantRewind(context.Background(), rw.TargetID)
-		return err
+		return s.abandonPendingRewind(rw, err)
 	}
 	commitCtx, cancel := context.WithTimeout(ctx, rewindTimeout)
 	commitErr := s.client.RevertCommit(commitCtx, sessionID)
@@ -303,23 +442,19 @@ func (s *Service) resolvePendingRewindExternal(ctx context.Context, rw planner.G
 		return s.verifyPendingRewindCommit(ctx, rw, target)
 	}
 	if checkErr != nil {
-		return fmt.Errorf("%w: estado del revert de opencode incierto: %v", ErrRewindBoundary, checkErr)
+		return fmt.Errorf("%w: estado del revert de opencode incierto: %w", ErrRewindBoundary, transientVerifyError(checkErr))
 	}
 	// A daemon restart may have lost the staged marker: re-stage once and retry,
 	// but re-check idle/latest again before both stage and commit.
 	if err := s.verifyRewindStillCurrent(ctx, sessionID, boundary); err != nil {
-		s.clearStagedRevert(sessionID)
-		_ = s.store.DeleteGlobalAssistantRewind(context.Background(), rw.TargetID)
-		return err
+		return s.abandonPendingRewind(rw, err)
 	}
 	stageCtx, stageCancel := context.WithTimeout(ctx, rewindTimeout)
 	stageErr := s.client.RevertStage(stageCtx, sessionID, boundary, false)
 	stageCancel()
 	if stageErr == nil {
 		if err := s.verifyRewindStillCurrent(ctx, sessionID, boundary); err != nil {
-			s.clearStagedRevert(sessionID)
-			_ = s.store.DeleteGlobalAssistantRewind(context.Background(), rw.TargetID)
-			return err
+			return s.abandonPendingRewind(rw, err)
 		}
 		commitCtx, cancel = context.WithTimeout(ctx, rewindTimeout)
 		commitErr = s.client.RevertCommit(commitCtx, sessionID)
@@ -332,12 +467,12 @@ func (s *Service) resolvePendingRewindExternal(ctx context.Context, rw planner.G
 			return s.verifyPendingRewindCommit(ctx, rw, target)
 		}
 		if checkErr != nil {
-			return fmt.Errorf("%w: estado del revert de opencode incierto: %v", ErrRewindBoundary, checkErr)
+			return fmt.Errorf("%w: estado del revert de opencode incierto: %w", ErrRewindBoundary, transientVerifyError(checkErr))
 		}
 	}
-	s.clearStagedRevert(sessionID)
-	_ = s.store.DeleteGlobalAssistantRewind(context.Background(), rw.TargetID)
-	return fmt.Errorf("%w: no se pudo confirmar el revert de opencode: %v", ErrRewindBoundary, commitErr)
+	// Boundary proven still present: the commit did not apply, so dropping
+	// the intent is safe and a fresh attempt can re-stage.
+	return s.abandonPendingRewind(rw, fmt.Errorf("%w: no se pudo confirmar el revert de opencode: %v", ErrRewindBoundary, commitErr))
 }
 
 func opencodeMessageTime(v float64) time.Time {
@@ -554,6 +689,11 @@ func (s *Service) recoverPendingResend(ctx context.Context, rw planner.GlobalAss
 	}()
 	target, err := s.globalUserTarget(ctx, rw.TargetID)
 	if err != nil {
+		if errors.Is(err, planner.ErrNotFound) {
+			// The target is gone; the intent can never finalize. Drop it
+			// (clearing only our own staged revert) instead of blocking.
+			_ = s.dropPendingRewindIntent(rw, false)
+		}
 		return planner.AssistantMessage{}, GlobalJob{}, err
 	}
 	text := strings.TrimSpace(rw.ReplacementText)
@@ -586,6 +726,9 @@ func (s *Service) recoverPendingUndo(ctx context.Context, rw planner.GlobalAssis
 	defer s.endTurn()
 	target, err := s.globalUserTarget(ctx, rw.TargetID)
 	if err != nil {
+		if errors.Is(err, planner.ErrNotFound) {
+			_ = s.dropPendingRewindIntent(rw, false)
+		}
 		return err
 	}
 	if err := s.resolvePendingRewindExternal(ctx, rw, target); err != nil {

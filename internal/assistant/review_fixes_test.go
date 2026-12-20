@@ -145,6 +145,8 @@ func TestUndoRollsBackDbWhenRevertCommitFails(t *testing.T) {
 			commitCalls++
 			mu.Unlock()
 			http.Error(w, "commit failed", http.StatusInternalServerError)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1":
+			_, _ = w.Write([]byte(`{"data":{"id":"ses_1","revert":{"messageID":"msg_u1"}}}`))
 		case r.Method == http.MethodDelete && r.URL.Path == "/api/session/ses_1/revert":
 			mu.Lock()
 			clearCalls++
@@ -206,6 +208,8 @@ func TestResendRollsBackOnCommitFailureAndValidatesBeforeDestroying(t *testing.T
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_1/revert/commit":
 			commitCalls++
 			http.Error(w, "commit failed", http.StatusInternalServerError)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1":
+			_, _ = w.Write([]byte(`{"data":{"id":"ses_1","revert":{"messageID":"msg_u1"}}}`))
 		case r.Method == http.MethodDelete && r.URL.Path == "/api/session/ses_1/revert":
 			clearCalls++
 			w.WriteHeader(http.StatusNoContent)
@@ -485,6 +489,8 @@ func TestUndoIsIdempotentAndDoesNotDeleteNewerTurnsOnRetry(t *testing.T) {
 			commitCalls++
 			committed = true
 			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1":
+			_, _ = w.Write([]byte(`{"data":{"id":"ses_1","revert":{"messageID":"msg_u1"}}}`))
 		case r.Method == http.MethodDelete && r.URL.Path == "/api/session/ses_1/revert":
 			clearCalls++
 			w.WriteHeader(http.StatusNoContent)

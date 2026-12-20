@@ -298,6 +298,8 @@ func TestRewindRevalidatesBeforeCommitWhenExternalTurnAppears(t *testing.T) {
 			commits++
 			mu.Unlock()
 			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1":
+			_, _ = w.Write([]byte(`{"data":{"id":"ses_1","revert":{"messageID":"msg_u1"}}}`))
 		case r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/revert"):
 			mu.Lock()
 			clears++
@@ -551,6 +553,8 @@ func TestRewindBusyFailClosedOn404UnknownActiveAnd500NotFound(t *testing.T) {
 				committed = true
 				mu.Unlock()
 				http.Error(w, "commit failed", http.StatusInternalServerError)
+			case r.Method == http.MethodGet && r.URL.Path == "/api/session/ses_1":
+				_, _ = w.Write([]byte(`{"data":{"id":"ses_1","revert":{"messageID":"msg_u1"}}}`))
 			case r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/revert"):
 				w.WriteHeader(http.StatusNoContent)
 			default:

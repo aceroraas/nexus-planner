@@ -150,7 +150,11 @@ export const api = {
     request<Channel>(`/api/channels/${id}`, { method: 'PATCH', body: JSON.stringify(input) }),
   deleteChannel: (id: string) => request<void>(`/api/channels/${id}`, { method: 'DELETE' }),
   globalAssistantMessages: (signal?: AbortSignal) => request<{ data: AssistantMessage[] }>('/api/assistant/global/messages', { signal }),
-  clearGlobalAssistantChat: () => request<void>('/api/assistant/global/messages', { method: 'DELETE' }),
+  // Conditional clear: expectedLastId is the newest message the person saw
+  // when confirming ('' for an empty chat); the server 409s and deletes
+  // nothing if the history changed since.
+  clearGlobalAssistantChat: (expectedLastId: string) =>
+    request<void>(`/api/assistant/global/messages?expected_last_id=${encodeURIComponent(expectedLastId)}`, { method: 'DELETE' }),
   globalAssistantJob: (signal?: AbortSignal) => request<{ job: AssistantJob }>('/api/assistant/global/job', { signal }),
   globalAssistantPermissions: (signal?: AbortSignal) => request<{ data: PermissionRequest[] }>('/api/assistant/global/permissions', { signal }),
   replyGlobalAssistantPermission: (requestID: string, decision: 'once' | 'always' | 'reject') =>

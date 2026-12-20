@@ -74,9 +74,11 @@ export function AssistantPage({ projects, onNewProject }: { projects: Project[];
         } else {
           failures.push(errorWithDetail(messagesResult.reason))
         }
-        if (jobResult.status === 'fulfilled') setSending(jobResult.value.job.status === 'running')
-        else failures.push(errorWithDetail(jobResult.reason))
-        setLoadError(failures[0] ?? null)
+        if (pollEpochRef.current === epoch) {
+          if (jobResult.status === 'fulfilled') setSending(jobResult.value.job.status === 'running')
+          else failures.push(errorWithDetail(jobResult.reason))
+          setLoadError(failures[0] ?? null)
+        }
       } finally {
         if (first && !cancelled) {
           first = false
@@ -203,6 +205,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
       created_at: new Date().toISOString(),
     }
     forceScroll.current = true
+    pollEpochRef.current += 1
     setPosting(true)
     postingRef.current = true
     setActionError(null)
@@ -220,10 +223,13 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
       setSending(result.job.status === 'running')
     } catch (err) {
       setMessages((prev) => prev.filter((msg) => msg.id !== pending.id))
-      setText(content)
+      // Restore the failed draft only if nothing new was typed/attached
+      // while the send was in flight.
+      setText((prev) => (prev.trim() ? prev : content))
       setActionError(errorWithDetail(err))
-      setFiles(outgoing)
+      setFiles((prev) => (prev.length > 0 ? prev : outgoing))
     } finally {
+      pollEpochRef.current += 1
       postingRef.current = false
       setPosting(false)
     }
@@ -237,6 +243,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
     const discard = messages.length - index
     const preview = target.content.length > 140 ? `${target.content.slice(0, 140)}…` : target.content
     if (!window.confirm(`¿Reenviar este mensaje?\n\n"${preview}"\n\nSe descartan ${discard} mensaje(s) del chat desde este turno (incluido el mensaje y sus respuestas posteriores) y se rebobina el contexto de opencode. Se reenvía el texto${target.attachments?.length ? ' con sus imágenes' : ''} como un turno nuevo. No se deshacen archivos del proyecto ni acciones de Nexus ya aplicadas.`)) return
+    pollEpochRef.current += 1
     mutatingRef.current = true
     setMutating(true)
     setActionError(null)
@@ -254,6 +261,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
     } catch (err) {
       setActionError(errorWithDetail(err))
     } finally {
+      pollEpochRef.current += 1
       mutatingRef.current = false
       setMutating(false)
     }
@@ -267,6 +275,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
     const discard = messages.length - index
     const preview = target.content.length > 140 ? `${target.content.slice(0, 140)}…` : target.content
     if (!window.confirm(`¿Deshacer este turno?\n\n"${preview}"\n\nSe eliminarán ${discard} mensaje(s) del chat desde este turno y se rebobina el contexto de opencode. El texto vuelve al composer si está vacío. No se deshacen archivos del proyecto ni acciones de Nexus ya aplicadas.`)) return
+    pollEpochRef.current += 1
     mutatingRef.current = true
     setMutating(true)
     setActionError(null)
@@ -279,6 +288,7 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
     } catch (err) {
       setActionError(errorWithDetail(err))
     } finally {
+      pollEpochRef.current += 1
       mutatingRef.current = false
       setMutating(false)
     }
@@ -299,13 +309,14 @@ ${projects.length === 0 ? 'Empezá creando tu primer proyecto.' : 'Abrí un proy
 
   const clear = async () => {
     if (clearing || posting || sending || mutating || clearingRef.current || postingRef.current || mutatingRef.current) return
+    const expectedLastId = messages.length > 0 ? messages[messages.length - 1].id : ''
     if (!window.confirm('¿Limpiar todo el chat del asistente? También se reinicia el contexto de opencode.')) return
     clearingRef.current = true
     pollEpochRef.current += 1
     setClearing(true)
     setActionError(null)
     try {
-      await api.clearGlobalAssistantChat()
+      await api.clearGlobalAssistantChat(expectedLastId)
       setMessages([])
       setSending(false)
       stickToBottom.current = true

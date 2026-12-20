@@ -266,6 +266,7 @@ CREATE TABLE IF NOT EXISTS global_assistant_rewinds (
   action TEXT NOT NULL,
   session_id TEXT NOT NULL,
   boundary_id TEXT NOT NULL,
+  previous_id TEXT NOT NULL DEFAULT '',
   replacement_id TEXT NOT NULL DEFAULT '',
   replacement_text TEXT NOT NULL DEFAULT '',
   page_json TEXT NOT NULL DEFAULT '',
@@ -338,6 +339,7 @@ CREATE TABLE IF NOT EXISTS secrets (
 		{"run_steps", "jev_permissions", "TEXT NOT NULL DEFAULT '[]'"},
 		{"runs", "jev_analysis", "TEXT NOT NULL DEFAULT ''"},
 		{"global_assistant_messages", "opencode_message_id", "TEXT NOT NULL DEFAULT ''"},
+		{"global_assistant_rewinds", "previous_id", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := s.ensureColumn(ctx, col.table, col.name, col.def); err != nil {
 			return err
@@ -1876,6 +1878,14 @@ func (s *Store) SetGlobalAssistantSession(ctx context.Context, sessionID string)
 	return s.SetSetting(ctx, "assistant_global_session", sessionID)
 }
 
+// ClearGlobalAssistantSessionIfCurrent resets the global session pointer only
+// if it still holds expected, so a turn that started after a clear never
+// loses its fresh session pointer.
+func (s *Store) ClearGlobalAssistantSessionIfCurrent(ctx context.Context, expected string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE app_settings SET value='' WHERE key='assistant_global_session' AND value=?`, expected)
+	return err
+}
+
 func (s *Store) AddGlobalAssistantMessage(ctx context.Context, msg AssistantMessage) (AssistantMessage, error) {
 	if msg.ID == "" {
 		msg.ID = newID()
@@ -2119,10 +2129,15 @@ func (s *Store) ReplaceGlobalAssistantFrom(ctx context.Context, targetID string,
 }
 
 type GlobalAssistantRewind struct {
-	TargetID        string
-	Action          string
-	SessionID       string
-	BoundaryID      string
+	TargetID   string
+	Action     string
+	SessionID  string
+	BoundaryID string
+	// PreviousID is the opencode user turn right before BoundaryID, captured
+	// before the revert commit. After the commit the newest remaining turn
+	// must be exactly this one; identity, not timestamps, proves no external
+	// turn appeared (a legitimate prior turn can be <1s older).
+	PreviousID      string
 	ReplacementID   string
 	ReplacementText string
 	PageJSON        string
@@ -2139,12 +2154,12 @@ func (s *Store) SaveGlobalAssistantRewind(ctx context.Context, rw GlobalAssistan
 		rw.CreatedAt = now()
 	}
 	rw.UpdatedAt = now()
-	_, err := s.db.ExecContext(ctx, `INSERT INTO global_assistant_rewinds(target_id,action,session_id,boundary_id,replacement_id,replacement_text,page_json,created_at,updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO global_assistant_rewinds(target_id,action,session_id,boundary_id,previous_id,replacement_id,replacement_text,page_json,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(target_id) DO UPDATE SET action=excluded.action, session_id=excluded.session_id,
-		boundary_id=excluded.boundary_id, replacement_id=excluded.replacement_id,
+		boundary_id=excluded.boundary_id, previous_id=excluded.previous_id, replacement_id=excluded.replacement_id,
 		replacement_text=excluded.replacement_text, page_json=excluded.page_json, updated_at=excluded.updated_at`,
-		rw.TargetID, rw.Action, rw.SessionID, rw.BoundaryID, rw.ReplacementID, rw.ReplacementText, rw.PageJSON,
+		rw.TargetID, rw.Action, rw.SessionID, rw.BoundaryID, rw.PreviousID, rw.ReplacementID, rw.ReplacementText, rw.PageJSON,
 		stamp(rw.CreatedAt), stamp(rw.UpdatedAt))
 	return err
 }
@@ -2152,9 +2167,9 @@ func (s *Store) SaveGlobalAssistantRewind(ctx context.Context, rw GlobalAssistan
 func (s *Store) GetGlobalAssistantRewind(ctx context.Context, targetID string) (GlobalAssistantRewind, bool, error) {
 	var rw GlobalAssistantRewind
 	var created, updated string
-	err := s.db.QueryRowContext(ctx, `SELECT target_id,action,session_id,boundary_id,replacement_id,replacement_text,page_json,created_at,updated_at
+	err := s.db.QueryRowContext(ctx, `SELECT target_id,action,session_id,boundary_id,previous_id,replacement_id,replacement_text,page_json,created_at,updated_at
 		FROM global_assistant_rewinds WHERE target_id=?`, strings.TrimSpace(targetID)).
-		Scan(&rw.TargetID, &rw.Action, &rw.SessionID, &rw.BoundaryID, &rw.ReplacementID, &rw.ReplacementText, &rw.PageJSON, &created, &updated)
+		Scan(&rw.TargetID, &rw.Action, &rw.SessionID, &rw.BoundaryID, &rw.PreviousID, &rw.ReplacementID, &rw.ReplacementText, &rw.PageJSON, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return rw, false, nil
 	}
@@ -2223,23 +2238,79 @@ func (s *Store) GetGlobalAssistantMessage(ctx context.Context, id string) (Assis
 }
 
 func (s *Store) ClearGlobalAssistantMessages(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM global_assistant_messages`)
-	if err == nil {
-		var ids []string
-		for rows.Next() {
-			var id string
-			if rows.Scan(&id) == nil {
-				ids = append(ids, id)
-			}
-		}
-		rows.Close()
-		_ = s.DeleteMessageAttachments(ctx, ids)
-	}
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM global_assistant_receipts`)
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM global_assistant_rewinds`)
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM global_assistant_local_only`)
-	_, err = s.db.ExecContext(ctx, `DELETE FROM global_assistant_messages`)
+	_, err := s.clearGlobalAssistantMessages(ctx, "", false)
 	return err
+}
+
+// ClearGlobalAssistantMessagesIfLast clears the history only if the newest
+// message is still expectedLastID ("" means the history must be empty). The
+// check and the delete are one transaction, so a turn that arrives while the
+// person confirms the clear is never silently deleted: it reports false and
+// deletes nothing.
+func (s *Store) ClearGlobalAssistantMessagesIfLast(ctx context.Context, expectedLastID string) (bool, error) {
+	return s.clearGlobalAssistantMessages(ctx, strings.TrimSpace(expectedLastID), true)
+}
+
+func (s *Store) clearGlobalAssistantMessages(ctx context.Context, expectedLastID string, conditional bool) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if conditional {
+		var lastID string
+		err := tx.QueryRowContext(ctx, `SELECT id FROM global_assistant_messages ORDER BY rowid DESC LIMIT 1`).Scan(&lastID)
+		if errors.Is(err, sql.ErrNoRows) {
+			lastID = ""
+		} else if err != nil {
+			return false, err
+		}
+		if lastID != expectedLastID {
+			return false, nil
+		}
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT attachment_id FROM assistant_attachments
+		WHERE message_id IN (SELECT id FROM global_assistant_messages)`)
+	if err != nil {
+		return false, err
+	}
+	var attachmentIDs []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return false, err
+		}
+		attachmentIDs = append(attachmentIDs, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return false, err
+	}
+	rows.Close()
+	for _, stmt := range []string{
+		`DELETE FROM assistant_attachments WHERE message_id IN (SELECT id FROM global_assistant_messages)`,
+		`DELETE FROM global_assistant_receipts`,
+		`DELETE FROM global_assistant_rewinds`,
+		`DELETE FROM global_assistant_local_only`,
+		`DELETE FROM global_assistant_messages`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return false, err
+		}
+	}
+	for _, id := range attachmentIDs {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM attachments WHERE id=?`, id); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	for _, id := range attachmentIDs {
+		_ = os.Remove(s.AttachmentPath(id))
+	}
+	return true, nil
 }
 
 func (s *Store) ListGlobalAssistantMessages(ctx context.Context, limit int) ([]AssistantMessage, error) {

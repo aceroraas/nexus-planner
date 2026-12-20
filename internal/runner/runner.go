@@ -641,10 +641,20 @@ func (r *Runner) runStepAttempt(ctx context.Context, plan planner.Plan, project 
 	perr := r.oc.Prompt(promptCtx, session.ID, prompt, rs.Skills, files)
 	promptCancel()
 	if perr != nil {
-		// The HTTP response may be lost after opencode accepted the prompt;
-		// interrupt so the agent cannot keep running invisibly.
-		_ = r.oc.Interrupt(context.Background(), session.ID)
 		cleanup()
+		if opencode.PromptDefinitivelyRejected(perr) {
+			// Rejected before any turn started: interrupting would kill an
+			// unrelated legitimate turn on this session.
+			return fmt.Errorf("enviar prompt: %w", perr)
+		}
+		// The HTTP response may be lost after opencode accepted the prompt;
+		// capture a pending question, then interrupt so the agent cannot
+		// keep running invisibly.
+		formPoller.captureFinal()
+		_ = r.oc.Interrupt(context.Background(), session.ID)
+		if len(formPoller.questions) > 0 {
+			return &stepFormError{Questions: append([]string{}, formPoller.questions...), Cause: perr}
+		}
 		return fmt.Errorf("enviar prompt: %w", perr)
 	}
 
@@ -883,6 +893,10 @@ var (
 	runnerFormBaseBackoff  = 200 * time.Millisecond
 	runnerFormMaxBackoff   = 5 * time.Second
 	runnerFormMaxFailures  = 3
+	// A question form may appear a few hundred ms after Wait already
+	// reported idle; the final poll keeps checking for this bounded grace.
+	runnerFormFinalGrace     = 900 * time.Millisecond
+	runnerFormFinalGracePoll = 100 * time.Millisecond
 )
 
 func formErrorNotFound(err error) bool {
@@ -1078,19 +1092,36 @@ func (p *runnerFormPoller) poll(ctx context.Context) (time.Duration, error) {
 
 // finalPoll checks once more after Wait reports completion so a form that
 // appeared after the last timer tick fails the step instead of being lost.
+// It keeps polling for a bounded grace: a question may appear a few hundred
+// ms after Wait already reported idle.
 func (p *runnerFormPoller) finalPoll(ctx context.Context) error {
 	if p == nil || p.disabled {
 		return nil
 	}
+	var graceDeadline time.Time
 	for {
 		delay, err := p.poll(ctx)
 		if err != nil {
 			return err
 		}
-		if p.disabled || p.failures == 0 {
+		if p.disabled {
 			return nil
 		}
-		if delay <= 0 {
+		if p.failures == 0 {
+			if runnerFormFinalGrace <= 0 {
+				return nil
+			}
+			if graceDeadline.IsZero() {
+				graceDeadline = time.Now().Add(runnerFormFinalGrace)
+			}
+			if !time.Now().Before(graceDeadline) {
+				return nil
+			}
+			delay = runnerFormFinalGracePoll
+			if remaining := time.Until(graceDeadline); remaining < delay {
+				delay = remaining
+			}
+		} else if delay <= 0 {
 			return nil
 		}
 		timer := time.NewTimer(delay)
@@ -1104,6 +1135,18 @@ func (p *runnerFormPoller) finalPoll(ctx context.Context) error {
 		case <-timer.C:
 		}
 	}
+}
+
+// captureFinal makes one last bounded attempt to capture a pending question
+// before the step is abandoned, with a fresh context so cancellation or the
+// step timeout does not lose a question that was never polled.
+func (p *runnerFormPoller) captureFinal() {
+	if p == nil || p.disabled {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = p.finalPoll(ctx)
 }
 
 func (r *Runner) waitStep(ctx context.Context, sessionID, directory, projectID, runID string, rs *planner.RunStep) error {
@@ -1151,10 +1194,16 @@ func (r *Runner) waitStepWithPoller(ctx context.Context, sessionID, directory, p
 	for {
 		select {
 		case err := <-done:
-			if formPoller != nil && waitCtx.Err() == nil {
-				if finalErr := formPoller.finalPoll(waitCtx); finalErr != nil {
-					cancel()
-					return finalErr
+			if formPoller != nil {
+				if waitCtx.Err() == nil && err == nil {
+					if finalErr := formPoller.finalPoll(waitCtx); finalErr != nil {
+						cancel()
+						return finalErr
+					}
+				} else {
+					// Timeout/cancel/Wait failure: capture a pending
+					// question that was never polled before abandoning.
+					formPoller.captureFinal()
 				}
 			}
 			if formPoller != nil && len(formPoller.questions) > 0 {
@@ -1162,6 +1211,9 @@ func (r *Runner) waitStepWithPoller(ctx context.Context, sessionID, directory, p
 			}
 			return err
 		case <-ctx.Done():
+			if formPoller != nil {
+				formPoller.captureFinal()
+			}
 			if formPoller != nil && len(formPoller.questions) > 0 {
 				return &stepFormError{Questions: formPoller.questions, Cause: ctx.Err()}
 			}

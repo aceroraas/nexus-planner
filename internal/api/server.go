@@ -2287,23 +2287,39 @@ func (s *Server) globalAssistantJob(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"job": s.assistant.GlobalJobStatus()})
 }
 
+// clearGlobalAssistant is conditional: the client sends the last message id
+// it saw when the person confirmed (expected_last_id, "" for an empty chat).
+// If the history changed since, nothing is deleted and the conflict is
+// visible instead of silently deleting an unseen external turn.
 func (s *Server) clearGlobalAssistant(w http.ResponseWriter, r *http.Request) {
-	if s.assistant != nil && s.assistant.GlobalJobRunning() {
-		writeError(w, http.StatusConflict, "el asistente está respondiendo", "esperá a que termine antes de limpiar el chat")
+	if !r.URL.Query().Has("expected_last_id") {
+		writeError(w, http.StatusBadRequest, "falta expected_last_id", "la limpieza es condicional al último mensaje visto al confirmar")
 		return
 	}
-	if s.oc.Client() != nil {
-		if id, err := s.store.GlobalAssistantSession(r.Context()); err == nil && id != "" {
-			callCtx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-			_ = s.oc.Client().DeleteSession(callCtx, id)
-			cancel()
+	expectedLastID := r.URL.Query().Get("expected_last_id")
+	if s.assistant != nil {
+		if !s.assistant.ClaimGlobalIdle() {
+			writeError(w, http.StatusConflict, "el asistente está respondiendo", "esperá a que termine antes de limpiar el chat")
+			return
 		}
+		defer s.assistant.ReleaseGlobalClaim()
 	}
-	if err := s.store.ClearGlobalAssistantMessages(r.Context()); err != nil {
+	sessionID, _ := s.store.GlobalAssistantSession(r.Context())
+	cleared, err := s.store.ClearGlobalAssistantMessagesIfLast(r.Context(), expectedLastID)
+	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	if err := s.store.SetGlobalAssistantSession(r.Context(), ""); err != nil {
+	if !cleared {
+		writeError(w, http.StatusConflict, "el historial cambió mientras se confirmaba la limpieza", "no borré nada; revisá el chat y volvé a intentar")
+		return
+	}
+	if s.oc.Client() != nil && sessionID != "" {
+		callCtx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		_ = s.oc.Client().DeleteSession(callCtx, sessionID)
+		cancel()
+	}
+	if err := s.store.ClearGlobalAssistantSessionIfCurrent(r.Context(), sessionID); err != nil {
 		s.fail(w, err)
 		return
 	}

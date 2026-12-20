@@ -50,12 +50,34 @@ func assistantMessagesLastID(messages []nexusapi.AssistantMessage) string {
 	return messages[len(messages)-1].ID
 }
 
+func clearAssistantConfirm(st *state) {
+	st.assistantConfirmMode, st.assistantConfirmID, st.assistantConfirmPreview, st.assistantConfirmDiscard, st.assistantConfirmLastID = "", "", "", 0, ""
+}
+
+// invalidateStaleAssistantConfirm drops an open resend/undo (or clear)
+// confirmation when the chat moved under it: a newer last message or a
+// running job means confirming would act on a turn the person did not see.
+func invalidateStaleAssistantConfirm(st *state) {
+	if st.assistantConfirmMode != "" &&
+		(st.assistantJob.Running() || assistantMessagesLastID(st.assistantMessages) != st.assistantConfirmLastID) {
+		clearAssistantConfirm(st)
+		st.err = "El chat cambió mientras se confirmaba; cancelé la confirmación. Revisá el último turno y volvé a intentar."
+	}
+	if st.confirmClear &&
+		(st.assistantJob.Running() || assistantMessagesLastID(st.assistantMessages) != st.assistantClearLastID) {
+		st.confirmClear = false
+		st.assistantClearLastID = ""
+		st.err = "El historial cambió mientras se confirmaba la limpieza; no borré nada. Revisá el chat y volvé a intentar."
+	}
+}
+
 func (a *App) openAssistant() {
+	epoch := a.assistantEpoch.Add(1)
 	a.post(func(st *state) {
 		st.screen, st.loading, st.err, st.notice = screenAssistant, true, "", ""
 		st.confirmClear = false
 		st.assistantClearLastID = ""
-		st.assistantConfirmMode, st.assistantConfirmID, st.assistantConfirmPreview, st.assistantConfirmDiscard = "", "", "", 0
+		clearAssistantConfirm(st)
 	})
 	go func() {
 		ctx, cancel := apiCtx()
@@ -65,6 +87,12 @@ func (a *App) openAssistant() {
 		perms, permErr := a.client.GlobalAssistantPermissions(ctx)
 		a.post(func(st *state) {
 			if st.screen != screenAssistant {
+				return
+			}
+			if a.assistantEpoch.Load() != epoch {
+				// A mutation (or a newer open) superseded this load; keep
+				// its state, just don't leave the screen loading forever.
+				st.loading = false
 				return
 			}
 			st.loading = false
@@ -77,6 +105,7 @@ func (a *App) openAssistant() {
 			if permErr == nil {
 				st.assistantPerms = perms
 			}
+			invalidateStaleAssistantConfirm(st)
 			switch {
 			case msgErr != nil && jobErr != nil:
 				st.connected = false
@@ -104,6 +133,7 @@ func (a *App) refreshAssistant() {
 		return
 	}
 	wasRunning := st.assistantJob.Running()
+	epoch := a.assistantEpoch.Load()
 	ctx, cancel := apiCtx()
 	defer cancel()
 	job, jobErr := a.client.GlobalAssistantJob(ctx)
@@ -113,11 +143,13 @@ func (a *App) refreshAssistant() {
 	// While the clear confirmation is open, always re-read the history: an
 	// external turn may arrive without a running Nexus job and the obsolete
 	// card must disappear before it can delete that turn.
-	if wasRunning || (jobErr == nil && job.Running()) || st.confirmClear {
+	if wasRunning || (jobErr == nil && job.Running()) || st.confirmClear || st.assistantConfirmMode != "" {
 		messages, msgErr = a.client.GlobalAssistantMessages(ctx)
 	}
 	a.post(func(st *state) {
-		if st.screen != screenAssistant {
+		if st.screen != screenAssistant || a.assistantEpoch.Load() != epoch {
+			// A mutation landed while polling: never overwrite its state
+			// with this stale snapshot.
 			return
 		}
 		if jobErr == nil {
@@ -128,12 +160,9 @@ func (a *App) refreshAssistant() {
 			st.assistantPerms = perms
 		}
 		if messages != nil && msgErr == nil {
-			if st.confirmClear && assistantMessagesLastID(st.assistantMessages) != assistantMessagesLastID(messages) {
-				st.confirmClear = false
-				st.assistantClearLastID = ""
-			}
 			st.assistantMessages = messages
 		}
+		invalidateStaleAssistantConfirm(st)
 	})
 }
 
@@ -145,14 +174,18 @@ func (a *App) sendAssistant() {
 		return
 	}
 	if st.busy || st.assistantJob.Running() || !a.beginAssistantAction() {
+		if st.assistantJob.Running() {
+			a.post(func(st *state) { st.err = "El asistente está respondiendo; esperá a que termine para enviar." })
+		}
 		return
 	}
+	a.assistantEpoch.Add(1)
 	files := append([]nexusapi.Attachment{}, st.assistantFiles...)
 	a.post(func(st *state) {
 		st.busy, st.err, st.notice = true, "", ""
 		st.confirmClear = false
 		st.assistantClearLastID = ""
-		st.assistantConfirmMode, st.assistantConfirmID, st.assistantConfirmPreview, st.assistantConfirmDiscard = "", "", "", 0
+		clearAssistantConfirm(st)
 		a.assistantDraft.Set("")
 		st.assistantFiles = nil
 	})
@@ -160,13 +193,19 @@ func (a *App) sendAssistant() {
 		ctx, cancel := apiCtx()
 		defer cancel()
 		user, job, err := a.client.SendGlobalAssistantWithFiles(ctx, text, promptFiles(files))
+		a.assistantEpoch.Add(1)
 		a.post(func(st *state) {
 			st.busy = false
 			a.endAssistantAction()
 			if err != nil {
-				// Give the text and images back so nothing typed is lost.
-				a.assistantDraft.Set(text)
-				st.assistantFiles = files
+				// Give the text and images back, but never overwrite a new
+				// draft typed while the send was in flight.
+				if strings.TrimSpace(a.assistantDraft.Peek()) == "" {
+					a.assistantDraft.Set(text)
+				}
+				if len(st.assistantFiles) == 0 {
+					st.assistantFiles = files
+				}
 				st.err = "No pude enviar el mensaje: " + err.Error()
 				return
 			}
@@ -184,6 +223,7 @@ func (a *App) replyAssistantPermission(requestID, decision string) {
 	if a.snapshot().busy || !a.beginAssistantAction() {
 		return
 	}
+	a.assistantEpoch.Add(1)
 	a.post(func(st *state) { st.busy, st.err, st.notice = true, "", "" })
 	go func() {
 		ctx, cancel := apiCtx()
@@ -194,6 +234,7 @@ func (a *App) replyAssistantPermission(requestID, decision string) {
 		if err == nil {
 			perms, permErr = a.client.GlobalAssistantPermissions(ctx)
 		}
+		a.assistantEpoch.Add(1)
 		a.post(func(st *state) {
 			st.busy = false
 			a.endAssistantAction()
@@ -227,6 +268,11 @@ func (a *App) replyAssistantPermission(requestID, decision string) {
 func (a *App) requestClearAssistant() {
 	st := a.snapshot()
 	if st.busy || st.assistantJob.Running() || st.confirmClear {
+		if st.assistantJob.Running() {
+			a.post(func(st *state) {
+				st.err = "El asistente está respondiendo; esperá a que termine para limpiar el historial."
+			})
+		}
 		return
 	}
 	baseline := assistantMessagesLastID(st.assistantMessages)
@@ -234,52 +280,51 @@ func (a *App) requestClearAssistant() {
 		st.err, st.notice = "", ""
 		st.confirmClear = true
 		st.assistantClearLastID = baseline
-		st.assistantConfirmMode, st.assistantConfirmID, st.assistantConfirmPreview, st.assistantConfirmDiscard = "", "", "", 0
+		clearAssistantConfirm(st)
 	})
 }
 
 func (a *App) clearAssistant() {
 	st := a.snapshot()
-	if st.busy || st.assistantJob.Running() || !a.beginAssistantAction() {
+	if st.busy || st.assistantJob.Running() || !st.confirmClear {
+		if st.assistantJob.Running() {
+			a.post(func(st *state) {
+				st.confirmClear = false
+				st.assistantClearLastID = ""
+				st.err = "El asistente está respondiendo; no limpié el historial. Esperá a que termine y volvé a intentar."
+			})
+		}
 		return
 	}
-	baseline := strings.TrimSpace(st.assistantClearLastID)
-	if baseline == "" {
-		baseline = assistantMessagesLastID(st.assistantMessages)
+	if !a.beginAssistantAction() {
+		return
 	}
+	a.assistantEpoch.Add(1)
+	// Baseline captured when the confirmation opened; the server deletes
+	// only if it is still the newest message.
+	baseline := st.assistantClearLastID
 	a.post(func(st *state) {
 		st.busy, st.err, st.notice, st.confirmClear = true, "", "", false
 		st.assistantClearLastID = ""
-		st.assistantConfirmMode, st.assistantConfirmID, st.assistantConfirmPreview, st.assistantConfirmDiscard = "", "", "", 0
+		clearAssistantConfirm(st)
 	})
 	go func() {
 		ctx, cancel := apiCtx()
 		defer cancel()
-		// Probe the live history before deleting: the confirmation card may
-		// be obsolete because an external turn arrived after it opened.
-		messages, msgErr := a.client.GlobalAssistantMessages(ctx)
-		if msgErr != nil {
-			a.post(func(st *state) {
-				st.busy = false
-				a.endAssistantAction()
-				st.err = "No pude verificar el historial antes de limpiarlo: " + msgErr.Error()
-			})
-			return
+		err := a.client.ClearGlobalAssistant(ctx, baseline)
+		var messages []nexusapi.AssistantMessage
+		if err != nil {
+			// Show the current (possibly changed) history with the error.
+			messages, _ = a.client.GlobalAssistantMessages(ctx)
 		}
-		if assistantMessagesLastID(messages) != baseline {
-			a.post(func(st *state) {
-				st.busy = false
-				a.endAssistantAction()
-				st.assistantMessages = messages
-				st.err = "El historial cambió mientras se confirmaba la limpieza; no borré nada. Revisá el chat y volvé a intentar."
-			})
-			return
-		}
-		err := a.client.ClearGlobalAssistant(ctx)
+		a.assistantEpoch.Add(1)
 		a.post(func(st *state) {
 			st.busy = false
 			a.endAssistantAction()
 			if err != nil {
+				if messages != nil {
+					st.assistantMessages = messages
+				}
 				st.err = "No pude limpiar el historial: " + err.Error()
 				return
 			}
@@ -294,6 +339,11 @@ func (a *App) clearAssistant() {
 func (a *App) requestAssistantAction(mode, messageID string) {
 	st := a.snapshot()
 	if st.busy || st.assistantJob.Running() {
+		if st.assistantJob.Running() {
+			a.post(func(st *state) {
+				st.err = "El asistente está respondiendo; esperá a que termine para reenviar o deshacer."
+			})
+		}
 		return
 	}
 	idx := -1
@@ -309,6 +359,7 @@ func (a *App) requestAssistantAction(mode, messageID string) {
 	msg := st.assistantMessages[idx]
 	preview := truncate(strings.TrimSpace(msg.Content), 180)
 	discard := len(st.assistantMessages) - idx
+	lastID := assistantMessagesLastID(st.assistantMessages)
 	a.post(func(st *state) {
 		st.confirmClear = false
 		st.assistantClearLastID = ""
@@ -316,23 +367,36 @@ func (a *App) requestAssistantAction(mode, messageID string) {
 		st.assistantConfirmID = messageID
 		st.assistantConfirmPreview = preview
 		st.assistantConfirmDiscard = discard
+		st.assistantConfirmLastID = lastID
 	})
 }
 
 func (a *App) cancelAssistantAction() {
 	a.post(func(st *state) {
-		st.assistantConfirmMode, st.assistantConfirmID, st.assistantConfirmPreview, st.assistantConfirmDiscard = "", "", "", 0
+		clearAssistantConfirm(st)
 	})
 }
 
 func (a *App) confirmAssistantAction() {
 	st := a.snapshot()
 	mode, id := st.assistantConfirmMode, st.assistantConfirmID
-	if mode == "" || id == "" || st.busy || st.assistantJob.Running() {
+	if mode == "" || id == "" {
+		return
+	}
+	if st.busy || st.assistantJob.Running() ||
+		assistantMessagesLastID(st.assistantMessages) != st.assistantConfirmLastID {
+		a.post(func(st *state) {
+			clearAssistantConfirm(st)
+			if st.assistantJob.Running() {
+				st.err = "El asistente está respondiendo; cancelé la confirmación. Esperá a que termine y volvé a intentar."
+			} else {
+				st.err = "El chat cambió mientras se confirmaba; cancelé la confirmación. Revisá el último turno y volvé a intentar."
+			}
+		})
 		return
 	}
 	a.post(func(st *state) {
-		st.assistantConfirmMode, st.assistantConfirmID, st.assistantConfirmPreview, st.assistantConfirmDiscard = "", "", "", 0
+		clearAssistantConfirm(st)
 	})
 	switch mode {
 	case "resend":
@@ -345,13 +409,18 @@ func (a *App) confirmAssistantAction() {
 func (a *App) resendAssistant(messageID string) {
 	st := a.snapshot()
 	if st.busy || st.assistantJob.Running() || !a.beginAssistantAction() {
+		if st.assistantJob.Running() {
+			a.post(func(st *state) { st.err = "El asistente está respondiendo; no reenvié el mensaje." })
+		}
 		return
 	}
+	a.assistantEpoch.Add(1)
 	a.post(func(st *state) { st.busy, st.err, st.notice = true, "", "" })
 	go func() {
 		ctx, cancel := apiCtx()
 		defer cancel()
 		user, job, err := a.client.ResendGlobalAssistant(ctx, messageID)
+		a.assistantEpoch.Add(1)
 		a.post(func(st *state) {
 			st.busy = false
 			a.endAssistantAction()
@@ -382,8 +451,12 @@ func (a *App) resendAssistant(messageID string) {
 func (a *App) undoAssistant(messageID string) {
 	st := a.snapshot()
 	if st.busy || st.assistantJob.Running() || !a.beginAssistantAction() {
+		if st.assistantJob.Running() {
+			a.post(func(st *state) { st.err = "El asistente está respondiendo; no deshice el turno." })
+		}
 		return
 	}
+	a.assistantEpoch.Add(1)
 	restoreContent := ""
 	for _, msg := range st.assistantMessages {
 		if msg.ID == messageID {
@@ -396,6 +469,7 @@ func (a *App) undoAssistant(messageID string) {
 		ctx, cancel := apiCtx()
 		defer cancel()
 		err := a.client.UndoGlobalAssistant(ctx, messageID)
+		a.assistantEpoch.Add(1)
 		a.post(func(st *state) {
 			st.busy = false
 			a.endAssistantAction()
@@ -489,7 +563,7 @@ func (a *App) assistantView(st state) {
 			ui.Column().Style(card).Children(func() {
 				ui.Text("¿Limpiar todo el historial del asistente? También se reinicia su contexto de opencode.").Style(body)
 				ui.Row().Style(rowGap).Children(func() {
-					ui.PrimaryButton("Sí, limpiar historial").Disabled(st.busy).
+					ui.PrimaryButton("Sí, limpiar historial").Disabled(st.busy || st.assistantJob.Running()).
 						OnClick(func() { a.clearAssistant() })
 					ui.Button("Cancelar").Disabled(st.busy).
 						OnClick(func() {
@@ -520,7 +594,7 @@ func (a *App) assistantView(st state) {
 				}
 				ui.Text(fmt.Sprintf("%s %d mensaje(s) del chat desde este turno y se rebobina el contexto de opencode.%s No se deshacen archivos del proyecto ni acciones de Nexus ya aplicadas.", action, st.assistantConfirmDiscard, extra)).Style(body)
 				ui.Row().Style(rowGap).Children(func() {
-					ui.PrimaryButton(confirmLabel).Disabled(st.busy).
+					ui.PrimaryButton(confirmLabel).Disabled(st.busy || st.assistantJob.Running()).
 						OnClick(func() { a.confirmAssistantAction() })
 					ui.Button("Cancelar").Disabled(st.busy).
 						OnClick(func() { a.cancelAssistantAction() })

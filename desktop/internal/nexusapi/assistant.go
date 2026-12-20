@@ -149,10 +149,13 @@ func (c *Client) UndoGlobalAssistant(ctx context.Context, messageID string) erro
 	return c.do(ctx, http.MethodPost, path, map[string]any{}, nil)
 }
 
-// ClearGlobalAssistant deletes the history and resets the opencode session.
-// The daemon answers 409 while a turn is running.
-func (c *Client) ClearGlobalAssistant(ctx context.Context) error {
-	return c.do(ctx, http.MethodDelete, "/api/assistant/global/messages", nil, nil)
+// ClearGlobalAssistant deletes the history and resets the opencode session,
+// conditionally on expectedLastID still being the newest message ("" for an
+// empty chat). The daemon answers 409 while a turn is running or when the
+// history changed since the person confirmed, deleting nothing.
+func (c *Client) ClearGlobalAssistant(ctx context.Context, expectedLastID string) error {
+	path := "/api/assistant/global/messages?expected_last_id=" + url.QueryEscape(expectedLastID)
+	return c.do(ctx, http.MethodDelete, path, nil, nil)
 }
 
 func (c *Client) GlobalAssistantJob(ctx context.Context) (AssistantJob, error) {

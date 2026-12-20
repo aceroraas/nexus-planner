@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"nexus/desktop/internal/nexusapi"
@@ -88,6 +89,7 @@ type state struct {
 	assistantConfirmID      string
 	assistantConfirmPreview string
 	assistantConfirmDiscard int
+	assistantConfirmLastID  string // last message id when the confirmation opened
 
 	// Ajustes: diagnóstico de conexión/daemon/opencode/keyring.
 	settingsDiag string
@@ -279,6 +281,10 @@ type App struct {
 	// send two DELETE/POST requests before the first state update landed.
 	assistantActionMu   sync.Mutex
 	assistantActionBusy bool
+	// assistantEpoch is bumped by every assistant mutation (and open), so a
+	// poll/open response that started before the mutation can never overwrite
+	// the post-mutation state (resurrected history, job running -> idle).
+	assistantEpoch atomic.Uint64
 
 	mu          sync.Mutex
 	stateMu     sync.Mutex // guards state signal Peek/Set across goroutines

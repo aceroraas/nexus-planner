@@ -482,7 +482,9 @@ Documentación completa: [`docs/como-arrancar.md`](docs/como-arrancar.md).
   turno en opencode y reenvía el texto e imágenes descartando lo posterior;
   deshacer quita el último turno del chat y del contexto de opencode con su
   revert nativo y devuelve el texto al composer si está vacío, sin tocar archivos
-  del proyecto ni acciones ya aplicadas.
+  del proyecto ni acciones ya aplicadas. Limpiar el historial es condicional al
+  último mensaje visto al confirmar: si llegó un turno nuevo, no se borra nada y
+  el conflicto se muestra.
 - Los turnos corren en segundo plano: navegar o recargar no los corta.
 - Aviso en la app al terminar y mensaje por Telegram si la ventana no está
   visible/enfocada.

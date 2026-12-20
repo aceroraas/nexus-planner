@@ -515,7 +515,12 @@ bloquea, y un 500 cuyo texto diga `not found` no se confunde con un 404. El
 revert guarda un intento persistente antes del commit externo y lo reconcilia
 ante una respuesta perdida o un reinicio; idle y último turno se re-verifican
 inmediatamente antes de cada stage/commit, un boundary ausente o intent corrupto
-solo finaliza si el último turno restante es verificablemente anterior, y una
+solo finaliza si el último turno restante es exactamente el turno previo
+capturado antes del commit (identidad, no timestamp: un turno previo legítimo a
+menos de un segundo no bloquea), una verificación post-commit transitoria
+(5xx/red/timeout) preserva el intento para reintentar la finalización local, un
+intent corrupto (acción inválida, IDs en colisión, boundary/sesión ajenos) se
+descarta sin tocar opencode ni cancelar un revert staged ajeno, y una
 respuesta recuperada solo se acepta con sesión ociosa y `finish` terminado (nunca
 registra ni ejecuta acciones de texto parcial o externo). Un receipt sin link
 consulta opencode antes de repostear y el atajo local-only también verifica si el
@@ -529,11 +534,21 @@ termine el turno. Cada sesión de proyecto/run serializa sus turnos para que dos
 pollers no cancelen o peguen el mismo formulario. Los formularios interactivos
 (`question`) propios del turno se cancelan e interrumpen la sesión —los
 preexistentes o de sesión hija no se tocan—, hay un poll final tras Wait para no
-perder un formulario tardío, un error al enviar el prompt interrumpe la sesión, y
-la pregunta queda registrada también en cancelación/timeout, fallos posteriores
+perder un formulario tardío —con una gracia acotada tras cancelar uno, por si
+opencode pregunta de nuevo unos cientos de ms después de que la re-espera ya dio
+idle—, un error ambiguo al enviar el prompt (5xx/red/timeout) captura la pregunta
+pendiente e interrumpe la sesión, pero un rechazo definitivo 4xx
+(400/401/403/404/409/422/429) no interrumpe porque ningún turno empezó, y
+la pregunta queda registrada también en cancelación/timeout (captura final antes
+de abandonar el turno), fallos posteriores
 de Messages y cancelación del runner; el formulario vacío falla con marca, y en
 un paso de run el paso falla para revisión humana incluso si el formulario no
-tiene texto y un Forms caído aborta antes del prompt con backoff.
+tiene texto y un Forms caído aborta antes del prompt con backoff. Una sesión
+guardada solo se reemplaza ante un 404 real al leerla; un error transitorio no
+crea una sesión nueva ni pisa el puntero. **Limpiar historial** es condicional:
+web y desktop envían `expected_last_id` (el último mensaje visto al confirmar) y
+el servidor responde `409` sin borrar nada si el historial cambió mientras se
+confirmaba.
 
 El modelo se elige en **Asistente → Modelo**. Tiene buscador y filtros:
 

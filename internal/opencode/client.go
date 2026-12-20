@@ -423,7 +423,7 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		if len(detail) > 600 {
 			detail = detail[:600]
 		}
-		return fmt.Errorf("opencode %s %s: HTTP %d: %s", method, path, resp.StatusCode, detail)
+		return &HTTPError{Method: method, Path: path, Status: resp.StatusCode, Detail: detail}
 	}
 	if out != nil && len(raw) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -431,6 +431,64 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		}
 	}
 	return nil
+}
+
+// HTTPError is a non-2xx response from opencode. The status is typed so
+// callers never have to guess it from the body text.
+type HTTPError struct {
+	Method string
+	Path   string
+	Status int
+	Detail string
+}
+
+func (e *HTTPError) Error() string {
+	return fmt.Sprintf("opencode %s %s: HTTP %d: %s", e.Method, e.Path, e.Status, e.Detail)
+}
+
+// HTTPStatus extracts the opencode HTTP status from err, if any. It also
+// understands the legacy "HTTP <code>" text form fakes and wrapped errors use.
+func HTTPStatus(err error) (int, bool) {
+	if err == nil {
+		return 0, false
+	}
+	var httpErr *HTTPError
+	if errors.As(err, &httpErr) {
+		return httpErr.Status, true
+	}
+	msg := strings.ToLower(err.Error())
+	if idx := strings.Index(msg, "http "); idx >= 0 {
+		rest := msg[idx+5:]
+		code, digits := 0, 0
+		for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+			code = code*10 + int(rest[digits]-'0')
+			digits++
+		}
+		if digits > 0 {
+			return code, true
+		}
+	}
+	return 0, false
+}
+
+// PromptDefinitivelyRejected reports whether a prompt error proves opencode
+// did NOT accept the prompt: the request was rejected before any turn could
+// start, so interrupting the session would kill an unrelated legitimate turn.
+// Ambiguous failures (5xx, network, timeout, decode after 2xx, unknown 4xx)
+// may mean the prompt was accepted and its response was lost; those must
+// still interrupt so the agent never runs invisibly.
+func PromptDefinitivelyRejected(err error) bool {
+	status, ok := HTTPStatus(err)
+	if !ok {
+		return false
+	}
+	switch status {
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
+		http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity,
+		http.StatusTooManyRequests:
+		return true
+	}
+	return false
 }
 
 // IsNotFound reports whether an error is a real HTTP 404 from opencode.
